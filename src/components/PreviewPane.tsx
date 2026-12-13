@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { readLog, type LogEntry } from "@/lib/preview-log";
 import { Icon } from "./StudioIcons";
+import ProjectInsights, { type InsightOptions } from "./ProjectInsights";
 
-export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, progress, failure, retry }: {
+export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, progress, failure, retry, insights }: {
+  insights?: InsightOptions;
   webLabel?: string; progress?: string; failure?: string; retry?: () => void;
   url: string | null; report?: (status: number, reason?: string) => void; onDiagnose?: () => void;
   onLog?: (entry: LogEntry) => void;
@@ -75,6 +77,7 @@ export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, 
           <button className={"tab" + (mobile ? " active" : "")} aria-pressed={mobile} onClick={() => setMobile(true)}><Icon name="phone" size={15}/>手机</button>
         </div>
         <span className="url" title={webLabel}>{webLabel || (url ? "预览数据与线上分开" : "")}</span>
+        {insights && <ProjectInsights key={src + String(mobile)} options={insights} frame={ref} ready={ready}/>}
         {error ? (
           onDiagnose ? <button className="btn btn-sm badge-red" onClick={onDiagnose}>查看诊断</button> :
             <span className="badge badge-red">预览异常</span>

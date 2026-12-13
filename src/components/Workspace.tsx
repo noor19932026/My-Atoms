@@ -650,6 +650,22 @@ export default function Workspace(props: {
           </div>
           <div className="preview-slot" hidden={tab !== "preview"}>
             <PreviewPane key={reload} url={preview} webLabel={webLabel}
+              insights={project.draftVersionId && tab === "preview" ? {
+                url: projectUrl, version: project.draftVersionId, number: versionNumber(project.draftVersionId),
+                enabled: capabilities.diagnostics, blocked: !props.modelEnabled || locked || !!proposal || !!questions.length || discussing,
+                remaining: 4000 - (input.trim() ? input.trimEnd().length + 1 : 0),
+                locate: (file, line) => {
+                  if (!Object.hasOwn(files, file) || !Number.isSafeInteger(line) || line < 1) return;
+                  setLocation({ scope: logScope, frame: { file, line, column: 1 } });
+                  setTab("code");
+                },
+                insert: text => {
+                  setFocus(false);
+                  if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
+                  suggest(text);
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                },
+              } : undefined}
               progress={running ? STATUS[run.status] : undefined} failure={failure}
               retry={() => { setFocus(false); suggest(run?.prompt || project.prompt); }}
               report={capabilities.diagnostics ? report : undefined}

@@ -34,6 +34,34 @@ export function previewMap(outputs: OutputFile[] = []): PreviewMap | undefined {
 // 仅用于已授权的当前草稿。函数会原样内联到沙箱，不捕获服务端的闭包或数据。
 function monitor(map: PreviewMap | null, offset: number, clean: typeof redactLog) {
   if (parent === window) return;
+  // 仅响应作者预览的单次检查。只读取几何和枚举状态，不访问页面文本、属性值或表单内容。
+  window.addEventListener("message", event => {
+    const data = event.data;
+    if (event.source !== parent || data?.type !== "atoms:inspect" || typeof data.id !== "string" ||
+        !/^[a-z0-9-]{1,64}$/i.test(data.id)) return;
+    const root = document.getElementById("root");
+    if (!root || !innerWidth || !innerHeight) return;
+    const interactive = 'button,input:not([type="password"]):not([type="file"]),textarea,select,a,canvas';
+    const selector = interactive + ",svg,form,h1,h2,h3,img,table,output,p";
+    const visible = Array.from(root.querySelectorAll(selector)).slice(0, 600).filter(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.width && rect.height && getComputedStyle(el).visibility === "visible";
+    });
+    const types = visible.map(el => el.localName);
+    let selected;
+    if ([data.x, data.y].every(n => typeof n === "number" && n >= 0 && n < 1)) {
+      const target = document.elementFromPoint(data.x * innerWidth, data.y * innerHeight);
+      const el = target?.closest(interactive) ?? target?.closest(selector);
+      if (el && visible.includes(el)) {
+        const rect = el.getBoundingClientRect();
+        selected = { tag: el.localName, order: visible.filter(n => n.localName === el.localName).indexOf(el) + 1,
+          disabled: el.matches(":disabled"), width: Math.round(rect.width), height: Math.round(rect.height) };
+      }
+    }
+    parent.postMessage({ type: "atoms:inspection", id: data.id, types, selected, width: innerWidth,
+      height: innerHeight, overflow: document.documentElement.scrollWidth > innerWidth + 1,
+      disabled: visible.filter(el => el.matches(":disabled")).length }, "*");
+  });
   const scriptUrl = location.href.split("#")[0] + ":";
   function position(line: number, column: number, name?: string): RuntimeFrame | null {
     const y = line - offset - 1, x = column - 1;
