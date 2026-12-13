@@ -1,5 +1,5 @@
 import { renderPreviewHtml } from "./builder";
-import { getArtifact, getVersion, issueGrant, type Environment } from "./store";
+import { communityPreview, getArtifact, getVersion, issueGrant, type Environment } from "./store";
 import type { Project } from "./types";
 
 export function applicationPage(project: Project, subject: string, env: Environment) {
@@ -15,6 +15,15 @@ export function applicationPage(project: Project, subject: string, env: Environm
     artifact, projectId: project.id, title: version.spec.appName, accent: version.spec.accent,
     token: issueGrant(project.id, subject, env, binding),
   });
+  return serveApp(html, preview);
+}
+
+export function resourcePage(id: string, subject: string) {
+  const html = renderPreviewHtml(communityPreview(id, subject));
+  return serveApp(html, true);
+}
+
+function serveApp(html: string, embeddable: boolean) {
   return new Response(html, {
     headers: {
       "content-type": "text/html; charset=utf-8",
@@ -24,7 +33,7 @@ export function applicationPage(project: Project, subject: string, env: Environm
         "sandbox allow-scripts allow-forms allow-modals",
         "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
         "img-src data: blob:", "connect-src 'self'", "base-uri 'none'", "form-action 'none'",
-        preview ? "frame-ancestors 'self'" : "frame-ancestors 'none'",
+        embeddable ? "frame-ancestors 'self'" : "frame-ancestors 'none'",
       ].join("; "),
     },
   });

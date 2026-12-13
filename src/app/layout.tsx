@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "./workspace.css";
+import "./trials.css";
+import "./community.css";
 
 export const metadata: Metadata = {
   title: "Atoms Mini · 一句话生成可用的 Web 应用",

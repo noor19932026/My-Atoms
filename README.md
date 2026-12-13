@@ -2,7 +2,7 @@
 
 Atoms Mini 是一个面向表单、登记与数据台账的对话式应用工作台。用中文描述需求，查看生成的 React 源码，在预览中录入数据，再通过对话调整草稿。发布后，访客使用独立的应用页面。
 
-[产品需求与实现进度](docs/requirements.md) · [开发计划与阶段验收](docs/development-plan.md) · [P0 验收记录](docs/p0.md)
+[产品需求与实现进度](docs/requirements.md) · [A0.5 模块化架构设计](docs/Project_Architecture_Blueprint.md) · [开发计划与阶段验收](docs/development-plan.md) · [P0](docs/p0.md) · [P1](docs/p1.md)
 
 ![工作台的变更确认卡与预览记录统计](docs/p1-checks/review.png)
 
@@ -67,4 +67,4 @@ npm run test:m1 -- --browser
 
 适合演示数据和单实例部署。对外长期运行前应补齐 HTTPS、入口流量控制、数据备份与恢复演练。
 
-已支持修改影响分析、版本对比和错误诊断。后续计划包括项目需求保护、自动验收、智能模拟数据、预览内点选修改和访客反馈。
+P1 已支持修改确认、影响统计、版本对比和错误诊断。下一阶段 A0.5 计划采用静态注册的内置模块，保留核心的授权、确认与事务复查。接着迁移 P1，增加项目需求保护、自动验收和智能模拟数据。预览内点选修改与访客反馈列为后续范围。

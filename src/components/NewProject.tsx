@@ -1,79 +1,91 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { examples, starters } from "./catalog";
+import { Icon } from "./StudioIcons";
+import { saveDraft } from "./studioState";
+import StudioDialog from "./StudioDialog";
 
-const EXAMPLES = [
-  ["健身房预约", "做一个健身房预约系统，包含预约记录和会员管理"],
-  ["客户跟进", "帮我做一个客户跟进 CRM，记录线索和成交金额"],
-  ["课程管理", "做一个学习课程管理后台，管理课程和学员"],
-  ["日常记账", "做一个记账应用，记录每天的收入和支出"],
-];
-
-export default function NewProject() {
+export default function NewProject({ prompt, update, browse }: {
+  prompt: string; update: (s: string) => void; browse: () => void;
+}) {
   const router = useRouter();
-  const [prompt, setPrompt] = useState("");
+  const box = useRef<HTMLTextAreaElement>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [plan, setPlan] = useState(false);
+  const [audience, setAudience] = useState("");
+  const [fields, setFields] = useState("");
+  const [goals, setGoals] = useState("");
+  const details = [prompt.trim(), audience && "使用者：" + audience.trim(), fields && "需要记录：" + fields.trim(),
+    goals && "主要功能：" + goals.trim()].filter(Boolean).join("\n");
 
-  async function create(text: string) {
-    const value = text.trim();
+  async function create() {
+    const value = prompt.trim();
     if (value.length < 2 || loading) return;
     setLoading(true);
-    setError(null);
+    setError("");
     try {
       const res = await fetch("/api/projects", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ prompt: value }),
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: value }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "创建失败");
-      router.push(`/w/${data.project.slug}`);
+      saveDraft("");
+      router.push("/w/" + data.project.slug);
     } catch (e) {
       setError((e as Error).message);
       setLoading(false);
     }
   }
 
-  return (
-    <div>
-      <div className="composer-box">
-        <textarea
-          value={prompt}
-          maxLength={4000}
-          aria-label="应用需求"
-          onChange={(e) => setPrompt(e.target.value)}
-          placeholder="描述你想做的应用，例如：做一个健身房预约系统，包含课程预约和会员管理…"
-          onKeyDown={(e) => {
-            if (!e.nativeEvent.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) void create(prompt);
-          }}
-        />
-        <div className="composer-foot">
-          <span className="muted">⌘ / Ctrl + Enter</span>
-          <button
-            className="btn btn-primary"
-            onClick={() => void create(prompt)}
-            disabled={loading || prompt.trim().length < 2}
-          >
-            {loading ? <span className="spinner" /> : null}
-            {loading ? "正在创建…" : "开始生成 →"}
-          </button>
-        </div>
-      </div>
+  function fill(s: string) {
+    setError("");
+    update(s);
+    box.current?.focus();
+  }
 
-      {error ? (
-        <div style={{ color: "var(--red)", fontSize: 12.5, marginTop: 10, textAlign: "center" }}>
-          {error}
-        </div>
-      ) : null}
-
-      <div className="chips examples">
-        {EXAMPLES.map(([name, text]) => (
-          <button key={name} className="chip" type="button" disabled={loading}
-            onClick={() => setPrompt(text)}>{name}</button>
-        ))}
+  return <div className="launch">
+    <div className="composer-box">
+      <textarea ref={box} value={prompt} disabled={loading} maxLength={4000} aria-label="应用需求"
+        onChange={e => { update(e.target.value); setError(""); }}
+        placeholder="描述你想做的应用，例如：为我的工作室做一个预约系统…"
+        onKeyDown={e => {
+          if (!e.nativeEvent.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void create();
+          }
+        }}/>
+      <div className="composer-foot">
+        <button className="icon-btn add-example" title="从模板开始" aria-label="从模板开始" disabled={loading} onClick={browse}><Icon name="plus" size={20}/></button>
+        <button className="plain-btn" onClick={() => setPlan(true)} disabled={loading}><Icon name="plan" size={16}/>整理需求</button>
+        <div className="spacer"/>
+        {prompt.length > 3500 && <small>{prompt.length}/4000</small>}
+        <button className="btn btn-primary launch-btn" disabled={loading || prompt.trim().length < 2} onClick={() => void create()} title="Ctrl / ⌘ + Enter">
+          {loading ? <><i className="spinner"/>正在创建…</> : "开始生成 →"}
+        </button>
       </div>
     </div>
-  );
+    {error && <p className="launch-error" role="alert">{error}</p>}
+    <div className="chips examples">
+      {starters.map(item => <button key={item.id} className="chip" type="button" disabled={loading}
+        onClick={() => fill(examples.find(ex => ex.id === item.id)!.prompt)}>
+        <Icon name={item.icon} size={16}/>{item.label}
+      </button>)}
+    </div>
+    {plan && <StudioDialog title="整理需求" close={() => setPlan(false)}>
+      <div className="brief">
+        <p className="muted">补充几项关键信息，整理后可以继续编辑。这一步只在本地进行。</p>
+        <label>给谁使用？<input value={audience} onChange={e => setAudience(e.target.value)} placeholder="例如，工作室前台" /></label>
+        <label>需要记录什么？<input value={fields} onChange={e => setFields(e.target.value)} placeholder="例如，会员姓名、课程、预约日期" /></label>
+        <label>希望完成哪些操作？<input value={goals} onChange={e => setGoals(e.target.value)} placeholder="例如，按日期查询、登记会员" /></label>
+        <div className="brief-preview">{details || "这里将显示整理好的需求"}</div>
+        {details.length > 4000 && <span role="alert">需求超过 4000 字，请精简内容。</span>}
+        <button className="btn btn-primary" disabled={!details || details.length > 4000 || details === prompt} onClick={() => {
+          setPlan(false); setAudience(""); setFields(""); setGoals(""); fill(details);
+        }}>填入输入框</button>
+      </div>
+    </StudioDialog>}
+  </div>;
 }

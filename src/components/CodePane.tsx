@@ -1,36 +1,43 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { Icon } from "./StudioIcons";
 
 /** 只读代码视图：目录树 + 内容，让"生成的是真代码"这件事可见 */
 export default function CodePane({ files }: { files: Record<string, string> }) {
   const paths = useMemo(() => Object.keys(files).sort(), [files]);
   const [active, setActive] = useState<string>(() => paths.find((p) => p === "src/App.tsx") ?? paths[0] ?? "");
 
-  const current = files[active] ?? "";
+  const [query, setQuery] = useState("");
+  const selected = paths.includes(active) ? active : paths[0] || "";
+  const current = files[selected] ?? "";
   const groups = useMemo(() => {
     const map = new Map<string, string[]>();
     for (const p of paths) {
+      if (!p.toLowerCase().includes(query.trim().toLowerCase())) continue;
       const dir = p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "/";
       const list = map.get(dir) ?? [];
       list.push(p);
       map.set(dir, list);
     }
     return Array.from(map.entries());
-  }, [paths]);
+  }, [paths, query]);
 
   const lines = current.split("\n");
 
-  return (
+  return <>
+    <div className="code-heading"><Icon name="code" size={15}/>{selected || "源代码"} · 只读</div>
     <div className="code-split">
       <div className="tree">
+        <label className="find"><Icon name="search" size={15}/><input type="search" aria-label="搜索文件" placeholder="搜索文件" value={query} onChange={e => setQuery(e.target.value)}/></label>
+        {!groups.length && <p className="muted">没有匹配的文件</p>}
         {groups.map(([dir, list]) => (
           <div key={dir}>
             <div className="tree-dir mono">{dir}</div>
             {list.map((p) => (
               <button
                 key={p}
-                className={"tree-item" + (p === active ? " active" : "")}
+                className={"tree-item" + (p === selected ? " active" : "")}
                 onClick={() => setActive(p)}
                 title={p}
               >
@@ -53,7 +60,7 @@ export default function CodePane({ files }: { files: Record<string, string> }) {
                     flex: "0 0 34px",
                     textAlign: "right",
                     paddingRight: 12,
-                    color: "#3b3b4a",
+                    color: "#939bae",
                     userSelect: "none",
                   }}
                 >
@@ -70,5 +77,5 @@ export default function CodePane({ files }: { files: Record<string, string> }) {
         )}
       </div>
     </div>
-  );
+  </>;
 }

@@ -1,0 +1,138 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import type { ChatLine, Run, RunEvent } from "@/lib/types";
+import { Icon } from "./StudioIcons";
+
+export interface VersionLite {
+  id: string;
+  label: string;
+  createdAt: number;
+  fileCount: number;
+  runId?: string;
+}
+
+export const STATUS: Record<string, string> = {
+  queued: "排队中", planning: "理解需求", scaffolding: "整理结构", implementing: "生成文件",
+  verifying: "编译校验", repairing: "修复中", ready: "已就绪", failed: "生成失败",
+  cancelled: "已取消", deployed: "已发布",
+};
+
+// Dialogue contains non-building exchanges too. Match completed pairs in chronological
+// order, never assign a version to an unrelated answer merely by message index.
+export function linkResults(messages: ChatLine[], runs: Run[], versions: VersionLite[]) {
+  const result = new Map<number, { task: Run; version?: VersionLite; index: number }>();
+  let cursor = 0;
+  for (const task of runs) {
+    if (!task.finishedAt) continue;
+    const answer = task.summary || task.error || (task.status === "cancelled" ? "已取消，草稿保持不变。" : "");
+    const pos = messages.findIndex((line, i) => i >= cursor && line.role === "ai" &&
+      messages[i - 1]?.role === "me" && messages[i - 1].text === task.prompt &&
+      (answer ? line.text === answer : !!line.source));
+    if (pos < 0) continue;
+    cursor = pos + 1;
+    // The refresh endpoint returns compact snapshots. A successful commit has
+    // exactly one successor to its base in the linear draft history.
+    let index = -1;
+    if (task.status === "ready" && !task.unchanged) {
+      index = versions.findIndex(v => v.runId === task.id);
+      if (index < 0) {
+        const base = task.baseVersionId ? versions.findIndex(v => v.id === task.baseVersionId) : versions.length;
+        if (base > 0 && !versions[base - 1].runId) index = base - 1;
+      }
+    }
+    result.set(pos, { task, version: versions[index], index });
+  }
+  return result;
+}
+
+type Step = { title: string; note?: string; files?: string[]; error?: boolean };
+function stepsOf(events: RunEvent[], run: Run) {
+  const rows: Step[] = [];
+  const files = new Set<string>();
+  for (const { type, data } of events) {
+    switch (type) {
+      case "run.status": {
+        const status = String(data.status);
+        if (["planning", "scaffolding", "implementing", "verifying", "repairing"].includes(status)) {
+          rows.push({ title: run.mode === "restore" ? "检查历史版本" : STATUS[status] });
+        }
+        break;
+      }
+      case "assistant.reply":
+        rows.push({ title: data.source === "llm" ? "模型规划 · " + run.model :
+          run.model === "本地引擎" ? "本地规则" : "已回退到本地规则" });
+        break;
+      case "file.updated": files.add(String(data.path)); break;
+      case "build.passed":
+        rows.push({ title: run.mode === "restore" ? "历史产物校验通过" : "构建产物已生成",
+          note: data.ms + " ms · " + Math.round(Number(data.bytes) / 1024) + " KB" });
+        break;
+      case "preview.ready": rows.push({ title: "预览已更新" }); break;
+      case "run.done":
+        if (data.unchanged) rows.push({ title: "没有变化，保留原版" });
+        else if (data.status !== "ready") rows.push({ title: String(data.error || "任务已取消"), error: true });
+        break;
+    }
+  }
+  if (files.size) {
+    const step = rows.find(row => row.title === "生成文件");
+    if (step) { step.title = "生成 " + files.size + " 个文件"; step.files = [...files]; }
+  }
+  return rows;
+}
+
+export function TaskSteps({ task, events, running = false, expanded = false }: {
+  task: Run; events?: RunEvent[]; running?: boolean; expanded?: boolean;
+}) {
+  const [open, setOpen] = useState(expanded);
+  const [past, setPast] = useState<RunEvent[]>();
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!open || events || past || running) return;
+    const abort = new AbortController();
+    setFailed(false);
+    // Completed tasks replay a finite SSE stream. Do not subscribe every old
+    // turn when opening a long project.
+    void fetch("/api/runs/" + task.id + "/stream", { signal: abort.signal, cache: "no-store" })
+      .then(async r => {
+        if (!r.ok) throw Error();
+        const history: RunEvent[] = (await r.text()).split("\n")
+          .filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
+        if (!history.some(e => e.type === "run.done")) throw Error();
+        if (!abort.signal.aborted) setPast(history);
+      }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    return () => abort.abort();
+  }, [open, task.id, events, past, running, retry]);
+  const steps = stepsOf(events ?? past ?? [], task);
+  const passed = (events ?? past)?.some(e => e.type === "build.passed");
+  return <div className="task-steps">
+    <button className="step-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {running ? <i className="spinner"/> : <Icon name={task.status === "ready" ? "check" : "history"} size={15}/>}
+      {running ? STATUS[task.status] : steps.length ? steps.length + " 个步骤" : "查看执行过程"}
+      {passed && task.mode !== "restore" && <span>编译通过</span>}
+      <Icon name="down" size={14}/>
+    </button>
+    {open && <div className="step-list">
+      {steps.map((step, i) => <div className={step.error ? "step danger" : "step"} key={i}>
+        {step.files ? <details><summary>{step.title}</summary>{step.files.map(path => <div className="mono" key={path}>{path}</div>)}</details> :
+          <>{step.title} {step.note && <small>{step.note}</small>}</>}
+      </div>)}
+      {!steps.length && (failed ? <button className="plain-btn" onClick={() => setRetry(retry + 1)}>加载失败，重试</button> : "正在读取执行记录…")}
+    </div>}
+  </div>;
+}
+
+export function VersionCard({ number, current, live, version, inspect, history }: {
+  number: number; current: boolean; live: boolean; version: VersionLite; inspect: () => void; history: () => void;
+}) {
+  return <div className="version-card">
+    <button onClick={inspect}>
+      <span><Icon name="layers" size={16}/>版本 V{number}{current && <small>当前草稿</small>}{live && <small>线上</small>}</span>
+      <strong>{version.label}</strong>
+      <span>{version.fileCount} 个文件 · {current ? "查看预览" : "与草稿对比"}<Icon name="arrow" size={14}/></span>
+    </button>
+    <button className="icon-btn" title="查看版本历史" aria-label={"查看 V" + number + " 的版本历史"} onClick={history}><Icon name="history" size={16}/></button>
+  </div>;
+}

@@ -1,12 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Icon } from "./StudioIcons";
 
 export default function PreviewPane({ url, report, onDiagnose }: {
   url: string | null; report: (status: number, reason?: string) => void; onDiagnose: () => void;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
+  const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 沙箱 iframe 是跨源的，父页面不能调 contentWindow.location.reload()；
   // 用改变 src 的方式触发重载，同时兼作缓存穿透。
@@ -25,7 +27,9 @@ export default function PreviewPane({ url, report, onDiagnose }: {
         report(d.type === "atoms:error" ? 0 : d.status, d.reason);
       }
     }
+    // A restored preview can finish before hydration. Install the bridge first.
     window.addEventListener("message", onMessage);
+    setListening(true);
     return () => window.removeEventListener("message", onMessage);
   }, [report]);
 
@@ -38,10 +42,10 @@ export default function PreviewPane({ url, report, onDiagnose }: {
     <div className="frame-wrap">
       <div className="browser">
         <div className="tabs">
-          <button className={"tab" + (!mobile ? " active" : "")} onClick={() => setMobile(false)}>桌面</button>
-          <button className={"tab" + (mobile ? " active" : "")} onClick={() => setMobile(true)}>手机</button>
+          <button className={"tab" + (!mobile ? " active" : "")} aria-pressed={!mobile} onClick={() => setMobile(false)}><Icon name="desktop" size={15}/>桌面</button>
+          <button className={"tab" + (mobile ? " active" : "")} aria-pressed={mobile} onClick={() => setMobile(true)}><Icon name="phone" size={15}/>手机</button>
         </div>
-        <span className="url">预览数据 · 与线上分开</span>
+        <span className="url">预览数据与线上分开</span>
         {error ? (
           <button className="btn btn-sm badge-red" onClick={onDiagnose}>查看诊断</button>
         ) : ready ? (
@@ -56,7 +60,7 @@ export default function PreviewPane({ url, report, onDiagnose }: {
           </span>
         ) : null}
         <button
-          className="btn btn-ghost btn-sm"
+          className="icon-btn" disabled={!src} aria-label="重新加载"
           onClick={() => {
             setReady(false);
             setError(null);
@@ -64,11 +68,11 @@ export default function PreviewPane({ url, report, onDiagnose }: {
           }}
           title="重新加载"
         >
-          ⟳
+          <Icon name="refresh" size={16}/>
         </button>
       </div>
 
-      {src ? (
+      {src && listening ? (
         <div className={"frame" + (mobile ? " mobile" : "")}>
           <iframe
             key={src}
@@ -81,9 +85,8 @@ export default function PreviewPane({ url, report, onDiagnose }: {
         </div>
       ) : (
         <div className="preview-empty">
-          生成完成后
-          <br />
-          这里会出现可以真实点击的应用
+          <Icon name="layers" size={36}/><strong>等待应用预览</strong>
+          <span>构建通过后，应用会显示在这里。</span>
         </div>
       )}
 

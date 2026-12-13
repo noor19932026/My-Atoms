@@ -80,6 +80,7 @@ export function decide(project: Project, input: string) {
 
 export function sourceLabel(run: Run) {
   if (run.mode === "restore") return "历史快照";
+  if (run.source === "snapshot") return "社区快照";
   if (run.source === "llm") return run.model;
   if (run.source === "rules") return run.model === "本地引擎" ? "本地规则" : "模型未采用 · 本地规则";
   return undefined;

@@ -29,14 +29,17 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
 
   return (
     <Workspace
+      key={project.id}
       project={project}
       initialFiles={files}
       initialVersions={versions.map((v) => ({
         id: v.id,
+        runId: v.runId,
         label: v.label,
         createdAt: v.createdAt,
         fileCount: v.fileCount,
       }))}
+      initialRuns={runs}
       initialRun={lastRun}
       initialHistory={history}
       initialProposal={store.pendingReview(project.id)}

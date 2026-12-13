@@ -154,3 +154,26 @@ export interface Version {
   files: Record<string, string>;
   createdAt: number;
 }
+
+export const RESOURCE_CATEGORIES = ["办公", "电商", "生活", "内容", "教育", "工具", "其他"] as const;
+
+export interface ShareMetadata {
+  title: string;
+  description: string;
+  category: typeof RESOURCE_CATEGORIES[number];
+  author: string;
+  allowRemix: boolean;
+}
+
+export interface Resource extends ShareMetadata {
+  id: string;
+  updatedAt: number;
+  accent: string;
+  version: number;
+  remixCount: number;
+  revision: string;
+}
+
+export type ShareCommand =
+  | ({ action: "share"; expectedDeploymentId: string; expectedRevision: string | null } & ShareMetadata)
+  | { action: "unshare"; expectedRevision: string };

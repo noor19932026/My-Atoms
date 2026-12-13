@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BuildArtifact } from "./builder";
-import type { Diagnostic, Exchange, Project, Run, RunEvent, RunEventType, Version } from "./types";
+import type { Diagnostic, Exchange, Project, Resource, Run, RunEvent, RunEventType, ShareCommand, Spec, Version } from "./types";
 import type { Candidate, Change, Impact, Proposal } from "./review";
 
 const root = process.env.ATOMS_DATA_DIR || path.join(process.cwd(), ".data");
@@ -61,6 +61,20 @@ function db() {
       hash TEXT PRIMARY KEY, pid TEXT, subject TEXT, env TEXT, binding TEXT, expires INTEGER
     );
     CREATE INDEX IF NOT EXISTS grant_expiry ON grants(expires);
+    CREATE TABLE IF NOT EXISTS community_resources (
+      id TEXT PRIMARY KEY, pid TEXT NOT NULL UNIQUE REFERENCES projects(id),
+      revision TEXT NOT NULL UNIQUE, updated INTEGER NOT NULL, copies INTEGER NOT NULL DEFAULT 0,
+      metadata TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS by_community_update ON community_resources(updated DESC);
+    CREATE TABLE IF NOT EXISTS community_snapshots (
+      rid TEXT PRIMARY KEY REFERENCES community_resources(id) ON DELETE CASCADE,
+      spec TEXT NOT NULL, files TEXT NOT NULL, artifact TEXT NOT NULL, checksum TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS community_remixes (
+      owner TEXT NOT NULL, request_id TEXT NOT NULL, rid TEXT NOT NULL, revision TEXT NOT NULL,
+      pid TEXT NOT NULL UNIQUE REFERENCES projects(id), PRIMARY KEY(owner,request_id)
+    );
   `);
   connection = sql;
   return sql;
@@ -320,7 +334,7 @@ export function publish(pid: string, versionId: string, expected: string | null)
 
 export type Environment = "preview" | "live";
 
-export function issueGrant(pid: string, subject: string, env: Environment, binding: string) {
+export function issueGrant(pid: string, subject: string, env: Environment | "community", binding: string) {
   const token = randomBytes(32).toString("hex");
   db().prepare("DELETE FROM grants WHERE expires<=?").run(Date.now());
   db().prepare("INSERT INTO grants VALUES(?,?,?,?,?,?)")
@@ -335,19 +349,34 @@ export function withRecords(pid: string, token: string, collection: string,
     const grant = db().prepare("SELECT subject,env,binding FROM grants WHERE hash=? AND pid=? AND expires>?")
       .get(digest(token), pid, Date.now());
     if (!grant) return 401;
-    const project = projectById(pid)!;
-    const preview = grant.env === "preview";
-    const version = preview ? project.draftVersionId : project.publishedVersionId;
-    if (!version || grant.binding !== (preview ? version : project.deploymentId)) return 409;
-    const row = db().prepare("SELECT spec FROM versions WHERE pid=? AND id=?").get(pid, version);
+    let row: Row | undefined;
+    let dir: string;
+    let filename: string;
+    if (grant.env === "community") {
+      // 此处的 pid 是公开资源 ID，授权只指向本次公开修订。旧授权不能回退读取线上版本。
+      row = db().prepare(`SELECT s.spec FROM community_resources r JOIN community_snapshots s ON s.rid=r.id
+        WHERE r.id=? AND r.revision=?`).get(pid, grant.binding);
+      if (!row) return 409;
+      dir = path.join(root, "community", pid);
+      filename = String(grant.binding) + ".sqlite";
+    } else {
+      if (grant.env !== "preview" && grant.env !== "live") return 401;
+      const project = projectById(pid);
+      if (!project) return 409;
+      const preview = grant.env === "preview";
+      const version = preview ? project.draftVersionId : project.publishedVersionId;
+      if (!version || grant.binding !== (preview ? version : project.deploymentId)) return 409;
+      row = db().prepare("SELECT spec FROM versions WHERE pid=? AND id=?").get(pid, version);
+      dir = path.join(root, "apps", project.id);
+      filename = preview ? "preview.sqlite" : "live.sqlite";
+    }
     if (!row) return 409;
     const spec: Version["spec"] = JSON.parse(String(row.spec));
     const col = spec.collections.find(c => c.name === collection);
     if (!col) return 400;
 
-    const dir = path.join(root, "apps", project.id);
     mkdirSync(dir, { recursive: true });
-    const records = new DatabaseSync(path.join(dir, preview ? "preview.sqlite" : "live.sqlite"));
+    const records = new DatabaseSync(path.join(dir, filename));
     try {
       records.exec(`CREATE TABLE IF NOT EXISTS records (
         subject TEXT, collection TEXT, id TEXT, body TEXT, PRIMARY KEY(subject,collection,id)
@@ -461,4 +490,169 @@ export function recordDiagnostic(pid: string, item: Diagnostic) {
 export function diagnostics(pid: string) {
   return db().prepare("SELECT body FROM diagnostics WHERE pid=? ORDER BY rowid DESC LIMIT 20")
     .all(pid).map(row => decode<Diagnostic>(row)!);
+}
+
+// 社区目录、发布快照和 Remix 共用平台事务。仅在这里关联公开 ID 与私有项目。
+export class CommunityError extends Error {
+  readonly status: 400 | 403 | 404 | 409 | 429;
+
+  constructor(status: CommunityError["status"], message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const resourceColumns = "id,revision,updated,copies,metadata";
+
+function resourceView(row: Row): Resource {
+  const data = JSON.parse(String(row.metadata));
+  return {
+    id: String(row.id), title: data.title, description: data.description, category: data.category,
+    author: data.author, allowRemix: data.allowRemix === true, updatedAt: Number(row.updated),
+    accent: data.accent, version: data.version, remixCount: Number(row.copies), revision: String(row.revision),
+  };
+}
+
+export function listResources(): Resource[] {
+  return db().prepare("SELECT " + resourceColumns + " FROM community_resources WHERE json_valid(metadata) ORDER BY updated DESC, rowid DESC")
+    .all().map(resourceView);
+}
+
+export function getResource(id: string): Resource {
+  const row = db().prepare("SELECT " + resourceColumns + " FROM community_resources WHERE id=?").get(id);
+  if (!row) throw new CommunityError(404, "作品不存在或已撤下");
+  return resourceView(row);
+}
+
+function currentShare(pid: string): Resource | null {
+  const row = db().prepare("SELECT " + resourceColumns + " FROM community_resources WHERE pid=?").get(pid);
+  return row ? resourceView(row) : null;
+}
+
+export function projectResource(pid: string, owner: string): Resource | null {
+  if (!ownedProject(owner, pid)) throw new CommunityError(404, "项目不存在");
+  return currentShare(pid);
+}
+
+export function changeShare(pid: string, owner: string, command: ShareCommand): Resource | null {
+  return transaction(() => {
+    const project = ownedProject(owner, pid);
+    if (!project) throw new CommunityError(404, "项目不存在");
+    const current = currentShare(pid);
+    if ((current?.revision ?? null) !== command.expectedRevision) {
+      throw new CommunityError(409, "社区分享已变化，请刷新后再试");
+    }
+    if (command.action === "unshare") {
+      if (!current) throw new CommunityError(404, "作品已撤下");
+      db().prepare("DELETE FROM community_snapshots WHERE rid=?").run(current.id);
+      db().prepare("DELETE FROM community_resources WHERE id=? AND pid=?").run(current.id, pid);
+      return null;
+    }
+    if (!project.publishedVersionId || project.deploymentId !== command.expectedDeploymentId) {
+      throw new CommunityError(409, "请先发布应用，或刷新后确认当前线上版本");
+    }
+    const published = db().prepare("SELECT version FROM deployments WHERE id=? AND pid=?").get(command.expectedDeploymentId, pid);
+    if (published?.version !== project.publishedVersionId) throw new CommunityError(409, "线上版本已变化");
+    const version = getVersion(pid, project.publishedVersionId);
+    const artifact = version && getArtifact(pid, version.artifactHash);
+    if (!version || !artifact || artifact.hash !== digest(JSON.stringify(version.files))) {
+      throw new CommunityError(409, "线上版本不完整，请重新生成并发布");
+    }
+    const number = db().prepare(`SELECT count(*) AS n FROM versions WHERE pid=? AND rowid <=
+      (SELECT rowid FROM versions WHERE pid=? AND id=?)`).get(pid, pid, version.id);
+    const id = current?.id ?? uid("res_");
+    const revision = uid("rev_");
+    const updated = Math.max(Date.now(), (current?.updatedAt ?? 0) + 1);
+    const { title, description, category, author, allowRemix } = command;
+    const metadata = { title, description, category, author, allowRemix,
+      accent: version.spec.accent, version: Number(number?.n) };
+    db().prepare(`INSERT INTO community_resources(id,pid,revision,updated,metadata) VALUES(?,?,?,?,?)
+      ON CONFLICT(pid) DO UPDATE SET revision=excluded.revision, updated=excluded.updated, metadata=excluded.metadata`)
+      .run(id, pid, revision, updated, JSON.stringify(metadata));
+    // 独立拷贝纯应用内容。原项目的版本标签、任务、部署及会话不属于社区快照。
+    const spec = JSON.stringify(version.spec);
+    const files = JSON.stringify(version.files);
+    const built = JSON.stringify(artifact);
+    db().prepare(`INSERT INTO community_snapshots(rid,spec,files,artifact,checksum) VALUES(?,?,?,?,?)
+      ON CONFLICT(rid) DO UPDATE SET spec=excluded.spec, files=excluded.files, artifact=excluded.artifact, checksum=excluded.checksum`)
+      .run(id, spec, files, built, digest(spec + files + built));
+    return getResource(id);
+  });
+}
+
+function readSnapshot(id: string) {
+  const row = db().prepare("SELECT spec,files,artifact,checksum FROM community_snapshots WHERE rid=?").get(id);
+  if (!row || row.checksum !== digest(String(row.spec) + String(row.files) + String(row.artifact))) {
+    throw new CommunityError(409, "作品快照不可用，请联系作者重新分享");
+  }
+  return {
+    spec: JSON.parse(String(row.spec)) as Spec,
+    files: JSON.parse(String(row.files)) as Version["files"],
+    artifact: JSON.parse(String(row.artifact)) as BuildArtifact,
+  };
+}
+
+export function communityPreview(id: string, subject: string) {
+  return transaction(() => {
+    const resource = getResource(id);
+    const { spec, artifact } = readSnapshot(id);
+    const token = issueGrant(id, subject, "community", resource.revision);
+    return { artifact, projectId: id, title: resource.title, accent: spec.accent, token };
+  });
+}
+
+export function remixResource(id: string, owner: string, expectedRevision: string, requestId: string): Project {
+  return transaction(() => {
+    const resource = getResource(id);
+    if (resource.revision !== expectedRevision) throw new CommunityError(409, "作品已更新，请刷新后再试");
+    if (!resource.allowRemix) throw new CommunityError(403, "作者未允许 Remix");
+    const previous = db().prepare("SELECT rid,revision,pid FROM community_remixes WHERE owner=? AND request_id=?")
+      .get(owner, requestId);
+    if (previous) {
+      if (previous.rid !== id || previous.revision !== expectedRevision) {
+        throw new CommunityError(409, "该请求编号已用于其他作品或修订");
+      }
+      const copy = ownedProject(owner, String(previous.pid));
+      if (!copy) throw new CommunityError(404, "副本不存在");
+      return copy;
+    }
+    const now = Date.now();
+    db().prepare("DELETE FROM requests WHERE ts < ?").run(now - 86_400_000);
+    const count = db().prepare("SELECT count(*) AS n FROM requests WHERE owner=? AND ts>?").get(owner, now - 60_000);
+    if (Number(count?.n) >= limit("ATOMS_REQUESTS_PER_MINUTE", 30)) {
+      throw new CommunityError(429, "操作过于频繁，请稍后重试");
+    }
+    db().prepare("INSERT INTO requests VALUES(?,?,0)").run(owner, now);
+    const { spec, files, artifact } = readSnapshot(id);
+    const pid = uid("p_");
+    const runId = uid("run_");
+    const versionId = uid("v_");
+    const project: Project = {
+      id: pid, slug: uid("").slice(0, 16), name: resource.title + " · Remix",
+      prompt: "从社区作品「" + resource.title + "」创建独立副本", spec,
+      draftVersionId: versionId, status: "preview_ready", createdAt: now, updatedAt: now,
+    };
+    const run: Run = {
+      id: runId, projectId: pid, prompt: project.prompt, mode: "create", status: "ready", phase: "done",
+      source: "snapshot", model: "snapshot", costUsd: 0, credits: 0, repairRound: 0, cancelRequested: false,
+      startedAt: now, finishedAt: now, heartbeatAt: now, summary: "已从社区快照创建可编辑的草稿，未复制任何业务记录。",
+    };
+    const built = JSON.stringify(artifact);
+    const version: VersionSummary = {
+      id: versionId, projectId: pid, runId, label: "Remix 初始版本", artifactHash: digest(built),
+      createdAt: now, fileCount: Object.keys(files).length,
+    };
+    createProject(owner, project);
+    db().prepare("INSERT INTO runs VALUES(?,?,0,?)").run(runId, pid, JSON.stringify(run));
+    db().prepare("INSERT INTO artifacts VALUES(?,?,?)").run(pid, version.artifactHash, built);
+    db().prepare("INSERT INTO versions VALUES(?,?,?,?,?,?,?)")
+      .run(pid, versionId, runId, version.artifactHash, JSON.stringify(version), JSON.stringify(spec), JSON.stringify(files));
+    event(runId, "preview.ready", { versionId, url: "/api/preview/" + pid + "?v=" + versionId });
+    event(runId, "run.status", { status: "ready", phase: "done" });
+    event(runId, "run.done", { status: "ready", versionId });
+    db().prepare("INSERT INTO community_remixes(owner,request_id,rid,revision,pid) VALUES(?,?,?,?,?)")
+      .run(owner, requestId, id, expectedRevision, pid);
+    db().prepare("UPDATE community_resources SET copies=copies+1 WHERE id=?").run(id);
+    return project;
+  });
 }
