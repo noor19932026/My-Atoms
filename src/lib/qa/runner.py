@@ -67,23 +67,20 @@ def switch(page, root, flip):
     return result("passed", "正反面分别可见，翻回后恢复原文" if flip else "下一张正文改变，上一张恢复原文")
 
 
-def compute(page, root, paper):
+def compute_paper(page, root):
     fields = root.locator("input:visible")
     calc = button(root, r"计算|求和|相加|等于|^=$|calculate")
     if fields.count() != 2 or not calc.count():
         return result("skipped", "无法可靠识别两项输入和计算按钮")
-    if paper:
-        fields = [root.get_by_label(re.compile(k)).first for k in ["页数", "份数"]]
-        if not all(f.count() for f in fields):
-            labels = root.inner_text()
-            if not re.search(r"页数[\s\S]*份数", labels):
-                return result("skipped", "无法确认页数和份数的输入顺序")
-            fields = root.locator("input:visible").all()
-    else:
-        fields = fields.all()
+    fields = [root.get_by_label(re.compile(k)).first for k in ["页数", "份数"]]
+    if not all(f.count() for f in fields):
+        labels = root.inner_text()
+        if not re.search(r"页数[\s\S]*份数", labels):
+            return result("skipped", "无法确认页数和份数的输入顺序")
+        fields = root.locator("input:visible").all()
     for a, b in [(17, 3), (37, 11)]:
-        expected = ((a + 3) // 4) * b if paper else a + b
-        pattern = re.compile(r"(?<![\d.])" + str(expected) + r"(?![\d.])" + (r"\s*张" if paper else ""))
+        expected = ((a + 3) // 4) * b
+        pattern = re.compile(r"(?<![\d.])" + str(expected) + r"(?![\d.])\s*张")
         old = " ".join(root.evaluate(VISIBLE))
         fields[0].fill(str(a))
         fields[1].fill(str(b))
@@ -211,8 +208,11 @@ def run(browser, data):
         try:
             if key in ("cue", "flip"):
                 checks[key] = switch(page, root, key == "flip")
-            elif key in ("paper", "add"):
-                checks[key] = compute(page, root, key == "paper")
+            elif key == "paper":
+                checks[key] = compute_paper(page, root)
+            elif key in ("add", "divide", "split") and data.get("numeric", {}).get("kind") == key:
+                from arithmetic import run_numeric
+                run_numeric(page, root, data["numeric"], checks)
             elif key == "json":
                 checks[key] = json_format(page, root)
             elif key == "chars":

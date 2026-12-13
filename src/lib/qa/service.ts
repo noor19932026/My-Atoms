@@ -7,7 +7,8 @@ import { getFrozenPrompt } from "../design/store";
 import { webResponse } from "../web/render";
 
 const names = {
-  load: "应用加载", cue: "切换提词并返回", paper: "核对用纸量", add: "核对两次加法",
+  load: "应用加载", cue: "切换提词并返回", paper: "核对用纸量", add: "核对加法", split: "核对均摊金额", divide: "核对除法",
+  examples: "方案示例独立复算", precision: "精度与舍入边界", invalid: "无效输入与纠正", reset: "重置状态",
   json: "格式化、错误提示与恢复", chars: "字符计数与清空",
   flip: "翻牌与还原", unknown: "核心操作", mobile: "手机布局", runtime: "运行异常",
 };
@@ -23,7 +24,9 @@ function rules(text: string): Rule[] {
   if (/提词|演讲卡|提示卡|cue card/i.test(text)) found.push("cue");
   if (/页数/.test(text) && /份数/.test(text) && /(?:4|四)\s*页|页数.{0,4}(?:4|四)/.test(text) &&
       /向上取整|不足.{0,5}页|单独装订/.test(text)) found.push("paper");
-  if (/加法|两数之和|两个数.{0,4}相加/.test(text)) found.push("add");
+  if (/加法|两数之和|两个数.{0,4}相加|addition calculator/i.test(text)) found.push("add");
+  if (/均摊|平摊|人均金额|AA制|split bill/i.test(text)) found.push("split");
+  else if (/除法|被除数|除数|两数相除|division calculator/i.test(text)) found.push("divide");
   if (/翻牌|翻面|翻转卡|正反面|闪卡|flashcard/i.test(text)) found.push("flip");
   if (/json.{0,32}(?:格式化|美化|排版|缩进|format|prettify)|(?:格式化|美化|排版|缩进|format|prettify).{0,32}json/i.test(text))
     found.push("json");
@@ -31,9 +34,29 @@ function rules(text: string): Rule[] {
   return found;
 }
 
+type Numeric = { kind: string; constraints: string[]; examples: string[] };
+function numericSpec(selected: Set<Rule>, prompts: string[], approved?: string): Numeric | undefined {
+  const kinds = [...selected].filter(r => r === "add" || r === "split" || r === "divide");
+  if (!kinds.length) return;
+  const lines = (approved ?? "").split("\n");
+  const examples = lines.filter(line => /\d/.test(line) && /验收|例如|示例|[=→]/.test(line));
+  // 最新明确精度优先。只传给本机规则解析器，不把讨论内容注入网页。
+  const constraints = prompts.map(p => p.split("\n")
+    .filter(s => !/^验收时/.test(s) && /小数|取整|舍入|四舍|截断|截尾|精确到|进一|round|decimal|floor|ceil/i.test(s))
+    .join(" ")).filter(Boolean);
+  const compound = prompts.some(p => /加减乘除|四则运算|加权均摊|按比例分摊|带余(?:数|除法)|多步运算/.test(p));
+  const kind = kinds.length === 1 && !selected.has("paper") && !compound ? kinds[0] : "ambiguous";
+  if (examples.length) selected.add("examples");
+  if (constraints.length || examples.some(s => /小数|舍入|四舍/.test(s))) selected.add("precision");
+  selected.add("invalid");
+  selected.add("reset");
+  return { kind, constraints, examples };
+}
+
 // 只沿实际草稿的继承链，恢复版本跳到恢复源。未确认的提案和废弃分支不参与回归。
 function plan(pid: string, version: string, approved?: string) {
   const selected = new Set<Rule>();
+  const prompts: string[] = [];
   let cursor: string | undefined = version;
   const seen = new Set<string>();
   while (cursor && !seen.has(cursor)) {
@@ -43,13 +66,16 @@ function plan(pid: string, version: string, approved?: string) {
     const task = getRun(v.runId);
     if (task?.projectId === pid && task.status === "ready" && task.source === "llm") {
       const input = task.mode === "create" ? approved ?? task.prompt : task.prompt;
+      prompts.push(input);
       for (const rule of rules(input)) selected.add(rule);
     }
     cursor = v.restoredFrom ?? v.parentVersionId;
   }
   if (!selected.size) selected.add("unknown");
-  return (["load", ...selected, "mobile", "runtime"] as Rule[]).map((id): Check =>
+  const numeric = numericSpec(selected, prompts, approved);
+  const checks = (["load", ...selected, "mobile", "runtime"] as Rule[]).map((id): Check =>
     ({ id, title: names[id], status: "pending" }));
+  return { checks, numeric };
 }
 
 function transaction<T>(fn: (db: DatabaseSync) => T) {
@@ -119,7 +145,7 @@ function save(owner: string, pid: string, next: Report) {
 }
 
 // 只把 Web 产物和受控的规则编号传入临时浏览器，不传用户会话或模型密钥。
-function runBrowser(html: string, policy: string, checks: Check[]): Promise<Check[]> {
+function runBrowser(html: string, policy: string, checks: Check[], numeric?: Numeric): Promise<Check[]> {
   const env: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV };
   for (const key of ["PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT",
     "TEMP", "TMP", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME", "LANG"]) {
@@ -148,11 +174,11 @@ function runBrowser(html: string, policy: string, checks: Check[]): Promise<Chec
         }));
       } catch { reject(new Error("浏览器不可用")); }
     });
-    child.stdin.end(JSON.stringify({ html, policy, checks: checks.map(c => c.id) }));
+    child.stdin.end(JSON.stringify({ html, policy, numeric, checks: checks.map(c => c.id) }));
   });
 }
 
-async function execute(owner: string, pid: string, job: Report) {
+async function execute(owner: string, pid: string, job: Report, numeric?: Numeric) {
   if (!save(owner, pid, { ...job, status: "running" })) return;
   const v = getVersion(pid, job.versionId);
   if (!v) return save(owner, pid, unavailable(job, "版本不可读取"));
@@ -164,13 +190,14 @@ async function execute(owner: string, pid: string, job: Report) {
   const page = webResponse({ artifact, title: v.spec.appName, accent: v.spec.accent }, true);
   const policy = page.headers.get("content-security-policy");
   if (!page.ok || !policy) throw Error();
-  const checks = await runBrowser(await page.text(), policy, job.checks);
+  const checks = await runBrowser(await page.text(), policy, job.checks, numeric);
   save(owner, pid, finish(job, checks));
 }
 
 export function acceptance(owner: string, pid: string, expected?: string) {
   const approved = expected ? getFrozenPrompt(owner, pid)?.prompt : undefined;
   let start: Report | undefined;
+  let numeric: Numeric | undefined;
   const response = transaction(db => {
     const project = draft(db, owner, pid);
     if (!project) return null;
@@ -184,8 +211,9 @@ export function acceptance(owner: string, pid: string, expected?: string) {
     const busy = db.prepare(`SELECT count(*) n FROM qa_reports
       WHERE CASE WHEN json_valid(body) THEN json_extract(body,'$.status') END IN ('queued','running')`).get();
     if (Number(busy?.n) >= 2) return { error: "浏览器正在验收其他项目，请稍后重试" };
-    start = { id: randomUUID(), versionId, status: "queued", startedAt: Date.now(),
-      checks: plan(pid, versionId, approved) };
+    const suite = plan(pid, versionId, approved);
+    numeric = suite.numeric;
+    start = { id: randomUUID(), versionId, status: "queued", startedAt: Date.now(), checks: suite.checks };
     db.prepare("INSERT OR REPLACE INTO qa_reports VALUES(?,?,?,?,?)")
       .run(owner, pid, versionId, start.id, JSON.stringify(start));
     return { report: start };
@@ -196,7 +224,7 @@ export function acceptance(owner: string, pid: string, expected?: string) {
       try { save(owner, pid, interrupted(job, "timed_out")); } catch { /* 下次读取时重试清理 */ }
     }, leaseMs);
     timeout.unref();
-    void execute(owner, pid, job).catch(error => {
+    void execute(owner, pid, job, numeric).catch(error => {
       save(owner, pid, error instanceof BrowserTimeout ? interrupted(job, "timed_out") :
         unavailable(job, "请检查 Python、Playwright 和 Chromium 是否可用"));
     }).then(() => clearTimeout(timeout)).catch(() => { /* 写入中断由计时器或下次读取收尾 */ });
