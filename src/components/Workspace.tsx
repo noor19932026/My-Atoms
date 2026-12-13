@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodePane from "./CodePane";
 import PreviewPane from "./PreviewPane";
+import DebugCard, { DebugMode } from "./debug/DebugCard";
+import { useDebug, type Mode } from "./debug/useDebug";
 import { usePreviewLogs } from "./usePreviewLogs";
 import type { RuntimeFrame, RuntimeLog } from "@/lib/preview-log";
 import type { ChatLine, Diagnostic, Project, Run, RunEvent } from "@/lib/types";
@@ -99,7 +101,9 @@ export default function Workspace(props: {
   const [disconnected, setDisconnected] = useState(false);
   const chatRef = useRef<HTMLDivElement>(null);
   const running = !!run && !TERMINAL.has(run.status);
-  const locked = busy || running;
+  const [mode, setMode] = useState<Mode>("auto");
+  const [issueId, setIssueId] = useState<string>();
+  const [loadedVersion, setLoadedVersion] = useState<string>();
   const last = messages.at(-1);
   const turn = props.modelEnabled && last?.role === "ai" ? last : undefined;
   const questions = turn?.questions?.length ? turn.questions : turn?.choices?.length
@@ -107,9 +111,9 @@ export default function Workspace(props: {
   const scope = `${project.id}:${project.draftVersionId}:${turn?.exchangeId ?? messages.length}`;
   const answering = !!questions.length && skipped !== scope;
   const draft = useAnswers(scope, answering ? questions : [], input);
-  const discussing = !!project.spec && !answering && (discuss ?? shouldPlan(input));
-  const manual = answering || discussing;
-  const canSend = props.modelEnabled && !locked && !!draft.message && draft.message.length <= 4000;
+  const debugMode = !questions.length && project.draftVersionId ? mode : "auto";
+  const discussing = debugMode === "auto" && !!project.spec && !answering && (discuss ?? shouldPlan(input));
+  const manual = answering || discussing || debugMode !== "auto";
   const repairBlocked = !web ? "数据应用使用平台固定代码，暂不支持自动修复。请根据诊断建议检查数据和授权。" :
     !props.modelEnabled ? "模型未配置，暂时无法生成修复方案。" :
     proposal ? "已有待确认方案，请先应用或取消，再从当前草稿发起修复。" :
@@ -183,6 +187,18 @@ export default function Workspace(props: {
     setRun(latest);
   }, [projectUrl, applyProtection]);
 
+  const debug = useDebug(projectUrl, project.draftVersionId, refresh);
+  const locked = busy || running || debug.busy;
+  const canSend = props.modelEnabled && !locked && !!draft.message && draft.message.length <= 4000 &&
+    !(debugMode !== "auto" && proposal);
+  const debugMismatch = !!proposal?.debugJobId && (debug.job?.id !== proposal.debugJobId ||
+    debug.job.status !== "pending_confirmation" || debug.job.proposalId !== proposal.id ||
+    debug.job.baseVersionId !== project.draftVersionId || proposal.baseVersionId !== project.draftVersionId);
+  useEffect(() => {
+    setMode("auto");
+    setIssueId(undefined);
+  }, [project.draftVersionId, project.id]);
+
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 3800);
@@ -206,7 +222,7 @@ export default function Workspace(props: {
         target?.scrollIntoView({ block: proposal?.repair ? "start" : "nearest" });
       }
     }
-  }, [messages, last, busy, running, responding, messageError, focus, reading, answering, proposal, recheck, protection?.pending?.id, protection?.revision, release]);
+  }, [messages, last, busy, running, responding, messageError, focus, reading, answering, proposal, recheck, protection?.pending?.id, protection?.revision, release, debug.job?.id, debug.job?.status]);
 
   useEffect(() => {
     rememberProject(props.project.id);
@@ -365,10 +381,12 @@ export default function Workspace(props: {
   }
 
   async function review(action: ReviewAction) {
-    if (!proposal || locked || (action === "confirm" && proposal.conflicts?.length)) return;
+    if (!proposal || locked || posting.current || (action === "confirm" && (proposal.conflicts?.length || debugMismatch))) return;
+    posting.current = true;
     setBusy(true);
     try {
       const data = await post(projectUrl + "/proposals/" + proposal.id, { action });
+      if (proposal.debugJobId) debug.sync();
       setRecheck(false);
       if (data.run && !data.replay) {
         setProposal(null);
@@ -378,14 +396,31 @@ export default function Workspace(props: {
         if (action === "cancel") setToast("已取消，草稿未改变");
         if (action === "adjust" && data.proposal) setToast("方案已调整，请确认保留的修改");
       }
-    } catch (error) { showError(error); } finally { setBusy(false); }
+    } catch (error) { showError(error); } finally { posting.current = false; setBusy(false); }
+  }
+
+  async function replayDebug() {
+    const job = debug.job;
+    if (!job?.plan || posting.current || locked || proposal || project.draftVersionId !== job.baseVersionId) return;
+    posting.current = true;
+    setBusy(true);
+    try {
+      const data = await post(projectUrl + "/debug", {
+        prompt: job.prompt, ...debug.payload("reproduce", job.prompt, job.issueId),
+      });
+      if (!data.debugJob) throw new Error("未收到复现任务，请重新同步。");
+      debug.accepted(data.debugJob);
+    } catch (error) { showError(error); } finally { posting.current = false; setBusy(false); }
   }
 
   async function send() {
     if (!canSend || posting.current) return;
     posting.current = true;
     const prompt = draft.message;
-    const mode = answering ? { replyTo: turn?.exchangeId } : { discuss: discussing };
+    const explicit = debugMode !== "auto";
+    const options = answering ? { replyTo: turn?.exchangeId } : { discuss: discussing };
+    const extra = project.draftVersionId && !discussing && !questions.length
+      ? debug.payload(debugMode, prompt, issueId) : {};
     setBusy(true);
     setToast("");
     setRelease(undefined);
@@ -394,15 +429,21 @@ export default function Workspace(props: {
     if (!manual) setInput("");
     let accepted = false;
     try {
-      const data = await post(projectUrl + "/runs", { prompt, ...mode });
-      if (!data.proposal && !data.exchange && !data.protection && !data.run) throw new Error("未收到处理结果");
+      const data = await post(projectUrl + (explicit ? "/debug" : "/runs"),
+        explicit ? { prompt, ...extra } : { prompt, ...options, ...extra });
+      if (!data.proposal && !data.exchange && !data.protection && !data.run && !data.debugJob) throw new Error("未收到处理结果");
+      debug.accepted(data.debugJob);
+      setMode("auto");
+      setIssueId(undefined);
       accepted = true;
       if (manual) setInput("");
       draft.clear();
       setDiscuss(undefined);
       setSkipped(undefined);
       if (data.protection) applyProtection(data.protection);
-      if (data.proposal || data.exchange || data.protection) {
+      if (data.debugJob) {
+        if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
+      } else if (data.proposal || data.exchange || data.protection) {
         await refresh();
         if (data.proposal) setRecheck(false);
       } else {
@@ -564,9 +605,26 @@ export default function Workspace(props: {
                 </div>;
               })}
               {responding && <div className="msg msg-me"><UserMessage text={sending}/></div>}
+              {debug.issue && <div role="alert">{debug.issue} <button className="btn btn-sm" onClick={debug.sync}>同步调试</button></div>}
+              {debug.job && !responding && <DebugCard key={debug.job.id} job={debug.job} version={project.draftVersionId}
+                name={id => versions.some(v => v.id === id) ? "V" + versionNumber(id) : "历史草稿"}
+                loaded={loadedVersion} cancel={debug.cancel} cancelling={debug.cancelling} proposal={proposal?.id}
+                blocked={locked || !!proposal || !!questions.length || !!input.trim()}
+                replay={!props.modelEnabled ? replayDebug : undefined}
+                sync={() => { debug.sync(); void refresh().catch(showError); }}
+                resume={next => {
+                  setIssueId(debug.job?.issueId);
+                  setMode(next);
+                  setDiscuss(false);
+                  setInput(debug.job?.prompt ?? "");
+                  setReading(window.matchMedia("(max-width: 820px)").matches);
+                  requestAnimationFrame(() => inputRef.current?.focus());
+                }}/>}
+              {debugMismatch && <p role="status">修复方案与当前调试记录不一致，暂时不能应用。
+                <button className="btn btn-sm" onClick={() => { debug.sync(); void refresh().catch(showError); }}>同步方案</button></p>}
               {proposal && !responding && <ProposalCard modelEnabled={props.modelEnabled} web={!!web} proposal={proposal} base={versions.length}
                 currentVersionId={project.draftVersionId} onSync={() => void refresh().catch(showError)}
-                disabled={locked} waitingForAnswers={!!questions.length} recheck={recheck}
+                disabled={locked || debugMismatch} waitingForAnswers={!!questions.length} recheck={recheck}
                 manage={manageRules} protection={protection} onAction={action => void review(action)} onEdit={() => {
                   if (!web) setInput(proposal.prompt);
                   if (web && window.matchMedia("(max-width: 820px)").matches) setReading(true);
@@ -586,7 +644,8 @@ export default function Workspace(props: {
               </section>}
               {messageError && <Issue issue={messageError} busy={locked} dismiss={() => setMessageError(undefined)}
                 sync={() => void refresh().then(() => setMessageError(undefined)).catch(showError)}/>}
-              {busy && !running && !messageError && <RequestFeedback text={repairing ? "正在分析异常并检查修复候选…" : responding ? discussing ?
+              {busy && !running && !messageError && <RequestFeedback text={repairing ? "正在分析异常并检查修复候选…" : responding && debugMode !== "auto" ?
+                "正在提交调试任务…" : responding ? discussing ?
                 "正在整理需要确认的问题…" : answering ? "正在整理你的回答…" : "正在处理本轮消息…" : "正在提交…"}
                 detail={responding && (web || manual) ? "答疑不改变草稿，修改方案需确认后才会应用。" : undefined}/>}
               {running && <div className="msg">
@@ -610,6 +669,8 @@ export default function Workspace(props: {
                 <button className="chip" disabled={locked} onClick={() => suggest("把主题色换成绿色")}>修改主题色</button>
             </div>}
             <div className="chat-box">
+              {debugMode !== "auto" && <small role="status">{proposal ? "请先应用或取消现有方案。" :
+                debugMode === "reproduce" ? "仅复现当前草稿，不生成修改。" : "先复现，再复测修复候选。确认后才应用。"}</small>}
               <textarea ref={inputRef} disabled={!props.modelEnabled} readOnly={responding && manual} value={input} onChange={e => setInput(e.target.value)} maxLength={4000}
                 placeholder={!props.modelEnabled ? "配置 AI 模型后可继续修改" : answering ? "逐题选择或补充想法，点击发送一起提交…" :
                   discussing ? "先讨论要改的内容，确认方案后再应用…" : web && proposal ? "补充待确认方案的修改要求…" : web ?
@@ -627,9 +688,16 @@ export default function Workspace(props: {
                   answering ? <span>点击发送，一起提交</span> : questions.length ?
                     <button className="plain-btn" disabled={locked} onClick={() => setSkipped(undefined)}>继续回答</button> :
                     <button className="plain-btn discuss-toggle" aria-pressed={discussing} disabled={locked}
-                      onClick={() => { setDiscuss(!discussing); inputRef.current?.focus(); }}>
+                      onClick={() => { setMode("auto"); setIssueId(undefined); setDiscuss(!discussing); inputRef.current?.focus(); }}>
                       <Icon name={discussing ? "check" : "plan"} size={14}/>先讨论
                     </button>}
+                {project.draftVersionId && props.modelEnabled && !questions.length &&
+                  <DebugMode mode={debugMode} disabled={locked} change={value => {
+                    setMode(value);
+                    setIssueId(undefined);
+                    setDiscuss(value === "auto" ? undefined : false);
+                    inputRef.current?.focus();
+                  }}/>}
                 {(web || answering || reading) && <button className="plain-btn chat-expand" aria-expanded={reading}
                   onClick={() => setReading(value => !value)} aria-label={reading ? "收起对话" : "展开对话"}>
                   <Icon name={reading ? "down" : "up"} size={14}/>{reading ? "收起" : "对话"}
@@ -652,7 +720,7 @@ export default function Workspace(props: {
             <button className="plain-btn" onClick={() => { setReading(false); setFocus(!focus); }}>{focus ? "退出放大" : "放大 ↗"}</button>
           </div>
           <div className="preview-slot" hidden={tab !== "preview"}>
-            <PreviewPane key={reload} url={preview} webLabel={webLabel}
+            <PreviewPane key={project.draftVersionId + ":" + reload} url={preview} webLabel={webLabel} onLoaded={setLoadedVersion}
               insights={project.draftVersionId && tab === "preview" ? {
                 url: projectUrl, version: project.draftVersionId, number: versionNumber(project.draftVersionId),
                 enabled: capabilities.diagnostics, blocked: !props.modelEnabled || locked || !!proposal || !!questions.length || discussing,

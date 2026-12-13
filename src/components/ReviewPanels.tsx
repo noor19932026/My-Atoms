@@ -134,7 +134,7 @@ export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswe
     <button className={blocked ? "btn" : "btn btn-primary"} disabled={disabled || blocked || recheck || !proposal.impacts}
       onClick={() => onAction("confirm")}>应用到草稿</button>
     <div className="review-buttons">
-      <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={onEdit}>调整方案</button>
+      {!proposal.debugJobId && <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={onEdit}>调整方案</button>}
       {!web && hasRisk && <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={() => onAction("refresh")}>刷新分析</button>}
       <button className="btn btn-ghost btn-sm" disabled={locked} onClick={() => onAction("cancel")}>取消</button>
     </div>

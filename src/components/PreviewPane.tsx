@@ -5,7 +5,8 @@ import { readLog, type LogEntry } from "@/lib/preview-log";
 import { Icon } from "./StudioIcons";
 import ProjectInsights, { type InsightOptions } from "./ProjectInsights";
 
-export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, progress, failure, retry, insights }: {
+export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, progress, failure, retry, insights, onLoaded }: {
+  onLoaded?: (version?: string) => void;
   insights?: InsightOptions;
   webLabel?: string; progress?: string; failure?: string; retry?: () => void;
   url: string | null; report?: (status: number, reason?: string) => void; onDiagnose?: () => void;
@@ -68,6 +69,12 @@ export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, 
     setReady(false);
     setError(null);
   }, [url]);
+
+  useEffect(() => {
+    if (!src || !ready || error || ref.current?.getAttribute("src") !== src) return;
+    onLoaded?.(new URL(src, window.location.href).searchParams.get("v") || undefined);
+    return () => onLoaded?.(undefined);
+  }, [src, ready, error, onLoaded]);
 
   return (
     <div className="frame-wrap">
