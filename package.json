@@ -2,16 +2,23 @@
   "name": "atoms-demo",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
-    "dev": "next dev -p 3000",
+    "setup": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/setup.mjs",
+    "dev": "node scripts/config.mjs dev",
     "build": "next build",
-    "start": "next start -p 3000",
+    "start": "node scripts/config.mjs start",
+    "config:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/config.mjs check",
+    "test:config": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-config.mjs",
     "lint": "next lint",
     "test:m1": "node scripts/test-m1.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@jridgewell/sourcemap-codec": "^1.6.0",
+    "@next/env": "15.5.29",
     "esbuild": "^0.25.0",
     "next": "^15.5.29",
     "react": "19.1.0",

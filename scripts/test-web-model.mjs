@@ -5,7 +5,9 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-for (const name of ["DASHSCOPE_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"]) delete process.env[name];
+for (const name of Object.keys(process.env)) {
+  if (name.endsWith("_API_KEY") || name.startsWith("LLM_")) delete process.env[name];
+}
 Object.assign(process.env, {
   ATOMS_DATA_DIR: await mkdtemp(join(tmpdir(), "atoms-web-model-")),
   ATOMS_LLM_DISABLED: "0", ATOMS_CONCURRENCY: "4",

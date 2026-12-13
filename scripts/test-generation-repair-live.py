@@ -1,6 +1,6 @@
-"""Opt-in live browser check. Run after npm run build with an isolated qwen-plus environment.
+"""Opt-in live browser check. Run after npm run build with an isolated model environment.
 
-python -X utf8 scripts/test-generation-repair-live.py --live-qwen-plus
+python -X utf8 scripts/test-generation-repair-live.py --live
 Uses a new temporary database and a fresh browser author, never publishes or reuses a project.
 """
 import argparse
@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
+from live_model import expected_model
 
 HOST = "127.0.0.1"
 PORT = 3114
@@ -55,7 +56,7 @@ def run(browser, folder):
             break
         time.sleep(1)
     task = initial["runs"][-1]
-    assert task.get("source") == "llm" and task["model"] == "qwen-plus" and len(initial["versions"]) == 1, task.get("error")
+    assert task.get("source") == "llm" and task["model"] == expected_model() and len(initial["versions"]) == 1, task.get("error")
     baseline = initial["project"]["draftVersionId"]
     page.goto(BASE + "/w/" + project["slug"], wait_until="networkidle")
     frame = page.frame_locator('iframe[title="应用预览"]')
@@ -68,7 +69,7 @@ def run(browser, folder):
         expect(frame.locator("pre").first).to_contain_text("42")
 
     valid()
-    print("PASS qwen-plus 直接开发并运行有效输入", flush=True)
+    print("PASS", expected_model(), "直接开发并运行有效输入", flush=True)
     field.fill("{")
     action.click()
     button(page.locator(".tool-list"), "诊断").click()
@@ -110,7 +111,7 @@ def run(browser, folder):
     assert set(params["log"]) == {"level", "kind", "message", "frames"}
     assert all(set(f) == {"file", "line", "column"} for f in params["log"]["frames"])
     proposal = reply.json()["proposal"]
-    assert proposal["model"] == "qwen-plus" and proposal["repair"]["diff"]["path"] == "src/App.tsx"
+    assert proposal["model"] == expected_model() and proposal["repair"]["diff"]["path"] == "src/App.tsx"
     assert "spec" not in proposal and "log" not in proposal and proposal["baseVersionId"] == baseline
     prepared = calls()
     assert prepared > generated
@@ -157,16 +158,21 @@ def run(browser, folder):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live-qwen-plus", required=True, action="store_true")
-    parser.parse_args()
-    if not os.environ.get("DASHSCOPE_API_KEY") or not Path(".next/BUILD_ID").exists():
-        raise SystemExit("需要已授权的 DASHSCOPE_API_KEY 及本地生产构建")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--live", action="store_true", help="使用当前配置的模型，消耗模型额度")
+    legacy_flag = "--live-qwen-plus"
+    group.add_argument(legacy_flag, dest="legacy", action="store_true", help="仅限旧命令指定的模型")
+    args = parser.parse_args()
+    model = expected_model()
+    if args.legacy and f"--live-{model}" != legacy_flag:
+        parser.error("模型与指定验收目标不符，请检查 .env")
+    if not Path(".next/BUILD_ID").exists():
+        raise SystemExit("需要本地生产构建")
     with socket.socket() as sock:
         sock.bind((HOST, PORT))
     target = Path(tempfile.mkdtemp(prefix="atoms-generation-repair-"))
     print("本机隔离测试目录", target, flush=True)
-    env = dict(os.environ, ATOMS_LLM_DISABLED="0", ATOMS_DATA_DIR=str(target), NEXT_TELEMETRY_DISABLED="1",
-               LLM_MODEL="qwen-plus", LLM_BASE_URL="", LLM_API_KEY="", OPENAI_API_KEY="", DEEPSEEK_API_KEY="")
+    env = dict(os.environ, ATOMS_DATA_DIR=str(target), NEXT_TELEMETRY_DISABLED="1")
     server = subprocess.Popen(["node", "node_modules/next/dist/bin/next", "start", "-H", HOST, "-p", str(PORT)],
                               env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:

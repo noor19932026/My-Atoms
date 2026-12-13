@@ -1,4 +1,4 @@
-"""Run explicitly with --live against the isolated qwen-plus service on 3060.
+"""Run explicitly with --live against the isolated model service on 3060.
 
 Uses a fresh browser context, two (at most three) real discussion requests, one
 confirmation and the resulting private preview. No fixture, deployment or retry.
@@ -12,11 +12,11 @@ import time
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
+from live_model import expected_model
 
 
 BASE = "http://127.0.0.1:3060"
 ROOT = BASE + "/api/design-sessions"
-MODEL = "qwen-plus"
 INITIAL = (
     "先讨论一款原创单机游戏，名字叫「月岩跳跃」，给攀岩爱好者玩。"
     "玩家按空格键跳上岩台，每次成功加一分，掉落即结算，重开归零。深紫夜空风格。"
@@ -51,7 +51,7 @@ def get(page, url):
 def checked_turn(response, previous=None):
     assert response.ok, ("discussion HTTP", response.status)
     session = response.json()["session"]
-    assert session["source"] == "llm" and session.get("model") == MODEL
+    assert session["source"] == "llm" and session.get("model") == expected_model()
     assert not session.get("project") and not session.get("runId")
     assert "buildPrompt" not in session
     if previous:
@@ -84,7 +84,7 @@ def wait_for_build(page, run_id):
     deadline = time.monotonic() + 375
     while time.monotonic() < deadline:
         run = get(page, BASE + "/api/runs/" + run_id)["run"]
-        assert run["model"] == MODEL
+        assert run["model"] == expected_model()
         if run["status"] == "ready":
             assert run["source"] == "llm"
             return run
@@ -164,7 +164,7 @@ def run(page, folder):
 
     page.on("request", lambda req: writes.append(req.url) if req.method == "POST" else None)
     page.goto(BASE, wait_until="networkidle")
-    expect(page.locator(".engine")).to_contain_text(MODEL)
+    expect(page.locator(".engine")).to_contain_text(expected_model())
     assert not get(page, BASE + "/api/projects")["projects"]
     button(page, "需求讨论").click()
     page.get_by_label("应用需求").fill(INITIAL)
@@ -220,7 +220,7 @@ def run(page, folder):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--live", action="store_true", help="Use the configured qwen-plus model on local port 3060")
+    parser.add_argument("--live", action="store_true", help="Use the configured model on local port 3060")
     if not __debug__ or not parser.parse_args().live:
         parser.error("需要 --live，运行会消耗模型调用额度")
     folder = Path(tempfile.mkdtemp(prefix="atoms-general-live-"))

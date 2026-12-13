@@ -50,7 +50,7 @@ async function patch(previous: WebContent, evidence: z.infer<typeof request>["lo
     : instructions;
   let raw: unknown;
   try {
-    raw = await chatJson({ system, user, maxTokens: 4200, timeoutMs: 100000 });
+    raw = await chatJson({ system, user, stage: "REPAIR" });
   } catch (error) {
     if (error instanceof Error) {
       if (error.message === "模型输出超长")

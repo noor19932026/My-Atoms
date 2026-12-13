@@ -75,7 +75,7 @@ npm run test:m1 -- --browser
 
 ## 3. A1 · 迁移 P1 并复验影响分析
 
-**迁移进度**　E05 使用 [change-analysis](../src/lib/modules/checks.ts) 复核提案与确认差异。E06 对比仍直接调用 `compareVersions`，后端须补齐停用检查。E07 诊断已有开关和异常隔离，尚未迁入统一执行器。E08 四种开关组合与升级回退待验收。详见[迁移顺序与回退办法](Project_Architecture_Blueprint.md#6-从-p1-逐步迁移)。
+**迁移进度**　E05 使用 [change-analysis](../src/lib/modules/checks.ts) 复核提案与确认差异。E06 对比仍直接调用 `compareVersions`，后端已检查停用开关。E07 诊断已有开关和异常隔离，尚未迁入统一执行器。E08 四种开关组合与升级回退待验收。详见[迁移顺序与回退办法](Project_Architecture_Blueprint.md#6-从-p1-逐步迁移)。
 
 | 用例 | 改造入口 | 可复现的验收标准 |
 |---|---|---|
@@ -148,7 +148,7 @@ npm run test:m1 -- --browser
 
 | 用例 | 操作与通过条件 |
 |---|---|
-| A5-01 核心 | 从拟交付源码干净检出，使用 Node 24，依次执行 `npm ci`、`npm run typecheck`、`npm run build`、`npm run test:m1 -- --browser`。默认组合通过 P0、P1、架构及新增核心断言，停用组合复跑 E08 和 A4-04，故障组合复跑 E03、A2-04、A3-03。无真实凭据也能完成离线演示 |
+| A5-01 核心 | 从拟交付源码干净检出，使用 Node 24 与 Python 3.10+，依次执行 `npm run setup`、`npm run typecheck`、`npm run build`、`npm run test:m1 -- --browser`。默认组合通过 P0、P1、架构及新增核心断言，停用组合复跑 E08 和 A4-04，故障组合复跑 E03、A2-04、A3-03。无真实凭据时检查离线拒绝和已有产物兼容性 |
 | A5-02 核心 | 跑通[主流程六步](requirements.md#8-一次完整体验的验收场景)。1152 宽工作台、390 宽手机视图和独立访客页均可完成关键操作。重启服务后项目、规则、报告、预览和线上数据仍可读 |
 | A5-03 核心 | 在已配置的独立模型测试服务上执行适配新确认流程的 `node scripts/test-ai.mjs` 和 `node scripts/test-tolerance.mjs`，对超出当前档位的请求验证明确提示。另用虚构的陶艺窑烧台账追加数字温度，核对创建和修改均来自模型、旧字段保留、温度类型正确、报告通过。单看脚本退出码或规则回退不足以判定模型通过 |
 | A5-04 核心 | 从外部网络的全新会话进入平台，创建、修改、预览、发布并再次打开。第二会话能使用访客链接，不能打开作者工作台。分别记录平台入口、发布样例、外测时间和结果。核对服务重启或重新部署后数据仍在 |

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { BASE, client } from "./client.mjs";
+import { expectedModel } from "./live-model.mjs";
 
 async function api(who, path, body, status = 200) {
   assert.equal(new URL(BASE).origin, "http://127.0.0.1:3115");
@@ -57,6 +58,7 @@ export async function verify(author, pid, rule, expectedStatus = "passed") {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   assert.ok(process.argv.includes("--live"), "调用模型需要显式传入 --live");
+  const model = expectedModel();
   const author = client();
   const created = await api(author, "/api/projects", {
     prompt: "开发中文演讲提词卡应用，首页显示首张卡。三张卡各有一句原创演讲正文。上一张和下一张按钮切换可见正文，适配手机。",
@@ -66,7 +68,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (run.finishedAt) {
       assert.equal(run.status, "ready");
       assert.equal(run.source, "llm");
-      assert.equal(run.model, "qwen-plus");
+      assert.equal(run.model, model);
       await verify(author, created.project.id, "cue");
       break;
     }

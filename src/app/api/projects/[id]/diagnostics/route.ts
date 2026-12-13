@@ -60,7 +60,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     const output = await chatJson({
       system: "你是应用排错助手。只返回 JSON 对象，text 为不超过 160 字的中文排查建议。区分已知现象和可能原因，列出在工作台中可以验证的操作。不可声称已经修复，不建议清空数据。",
       user: JSON.stringify({ stage: item.stage, code: item.code, evidence: item.evidence, action: item.action }),
-      maxTokens: 400, timeoutMs: 15000,
+      stage: "DIAGNOSTICS",
     }) as { text?: string };
     if (typeof output?.text === "string" && output.text.trim()) {
       return Response.json({ text: output.text.trim().slice(0, 400), source: "模型建议" });

@@ -4,6 +4,37 @@ Atoms Mini 是一个对话式应用工作台。你可以直接描述需求，也
 
 [产品需求与实现进度](docs/requirements.md) · [A0.5 模块化架构设计](docs/Project_Architecture_Blueprint.md) · [开发计划与阶段验收](docs/development-plan.md) · [P0](docs/p0.md) · [P1](docs/p1.md)
 
+## 本地启动
+
+**首次安装**　准备 Node.js 24（含 npm）和 Python 3.10 或更高版本（含 `venv`、`pip`）。在项目根目录打开终端，首次安装需要能访问 npm、Python 软件源和浏览器下载服务，或已有相应缓存。
+
+```sh
+npm run setup
+```
+
+脚本按 [package-lock.json](package-lock.json) 安装 Node.js 依赖，在项目的 `.venv` 中安装 [requirements.txt](requirements.txt) 指定的 Python 依赖，安装或复用 Chromium，最后检查配置并试启无头浏览器。**已有 `.env` 会原样保留**，缺失时才从 [.env.example](.env.example) 创建。安装不调用模型，不创建业务项目，也不会启动常驻服务。
+
+**配置模型**　打开根目录的 `.env`，默认选择 `LLM_PROVIDER=DASHSCOPE`。填写 `DASHSCOPE_API_KEY`，或沿用系统中同名的密钥。密钥缺失时依赖仍可装完，需求讨论、生成和修改须等模型配置完整后才可用。其他服务商见[环境配置](#环境配置)。
+
+**检查并启动**　完成密钥配置后执行以下命令，无需手动激活 Python 虚拟环境。
+
+```sh
+npm run config:check -- --browser
+npm run dev
+```
+
+打开 [http://127.0.0.1:3000](http://127.0.0.1:3000)。使用同一个浏览器和地址访问已创建的项目。需要停止服务时在启动终端按 Ctrl+C。
+
+**生产模式**　使用实际运行服务的账号在目标机器执行一次 `npm run setup`。核对生产环境变量与数据目录，停止同一目录的开发服务，再执行以下命令。
+
+```sh
+npm run config:check -- --production --browser
+npm run build
+npm start
+```
+
+**重复安装**　依赖文件变化或安装中断时，可以重新执行 `npm run setup`。脚本会执行 `npm ci` 重装 `node_modules`，请先停止这个目录的服务。有效的 `.venv` 会复用。若虚拟环境损坏或从另一台机器复制而来，先检查并移走旧目录，再重新安装。脚本不会删除它。已有配置缺少新变量时，按模板手动补充。
+
 ## 从一句话到可分享的 Web 应用
 
 1. 在「直接开发」输入“做一个 25 分钟的番茄钟，支持暂停、继续和重置”并开始生成。也可以选择「需求讨论」，逐轮澄清后确认方案。讨论和生成均可能消耗模型额度。
@@ -26,12 +57,9 @@ Web 项目保存会话、源码、草稿、发布版本。游戏分数和计算�
 
 ## 运行草稿验收
 
-在运行平台的机器上安装 Python、Playwright 和 Chromium。Windows 使用 `python`，其他系统使用 `python3`。部署时保留 [runner.py](src/lib/qa/runner.py)，并从项目根目录启动平台。
+完成 `npm run setup` 后，工作台验收、配置检查与 M1 浏览器测试共用项目虚拟环境。单独执行 Python 脚本时，Windows 使用 `.\.venv\Scripts\python.exe`，macOS 和 Linux 使用 `.venv/bin/python`。部署时保留 [runner.py](src/lib/qa/runner.py)，从项目根目录启动平台。
 
-```sh
-python -m pip install playwright
-python -m playwright install chromium
-```
+若 Linux 缺少 `venv` 或浏览器依赖，请按系统提示安装对应软件包。需要系统库时，由有权限的管理员运行 `.venv/bin/python -m playwright install-deps chromium`，再重试安装。自定义浏览器目录时，安装与运行必须使用同一个 `PLAYWRIGHT_BROWSERS_PATH`。
 
 检查在独立的离线浏览器中执行，不调用模型。当前支持提词卡切换、用纸量计算、两数加法和翻牌还原。其他 Web 草稿仍检查加载、窄屏与运行异常。无法可靠判断的交互和数据应用保留给人工复核。查看[验收与复验说明](docs/p1.md#运行草稿验收)。
 
@@ -44,29 +72,27 @@ python -m playwright install chromium
 5. 在「对比」选择 V1 和 V2，展开改动文件。发布 V2，再从版本菜单恢复 V1。此时草稿为 V3，访客仍然使用 V2。恢复代码不会回滚业务数据。
 6. 如预览保存失败，在「诊断」检查错误类别、版本和处理建议。点击「带入对话」保存相关证据。详见 [P1 操作和验收说明](docs/p1.md)。
 
-## 本地启动
+## 环境配置
 
-使用 Node.js 24。在项目根目录运行以下命令。创建和编辑需要配置模型，服务器读取环境变量。
+要切换模型，修改选中组的 `*_MODEL`。要换服务商，修改 `LLM_PROVIDER` 并核对该组的地址、模型和密钥。平台只读选中组，缺项时关闭模型功能，不尝试其他服务。`npm run config:check` 只检查本地配置，加 `-- --browser` 可同时检查 Chromium 启动。检查不会发起模型请求，也不验证服务商连通性、权限或余额。
 
-```sh
-npm ci
-npm run dev
-```
-
-打开 [本地工作台](http://localhost:3000)。生产启动使用 `npm run build` 和 `npm start`，先停止使用相同端口的开发服务。配置模型时参考 [.env.example](.env.example)，只新增所需配置，避免覆盖现有环境文件。
+修改后重启服务。启动进程中同名环境变量优先于文件，完整顺序见 [Next.js 环境变量说明](https://nextjs.org/docs/15/app/guides/environment-variables#environment-variable-load-order)。切换新机器时，旧机器上的系统密钥不会随仓库迁移。所有密钥仅供服务端使用，不加 `NEXT_PUBLIC_` 前缀。
 
 | 配置 | 用途 |
 |---|---|
-| `DASHSCOPE_API_KEY`、`OPENAI_API_KEY` 或 `DEEPSEEK_API_KEY` | 只配置一个预设 |
-| `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL` | 自定义兼容服务须完整配置三项 |
+| `LLM_PROVIDER` | 选 `DASHSCOPE`、`OPENAI`、`DEEPSEEK` 或自建组名。每组使用同一前缀的 `_MODEL`、`_BASE_URL`、`_API_KEY`。已配置过单个预设密钥的旧环境也要补组名、地址和模型 |
+| `LLM_PROVIDER=CUSTOM` | 使用 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL` 三项。兼容旧版无组名的自定义配置。地址保留版本路径，平台追加 `/chat/completions`。服务须支持 Bearer 鉴权和 JSON 对象输出 |
+| `LLM_TEMPERATURE`、`LLM_MAX_TOKENS`、`LLM_TIMEOUT_MS` | 分别控制采样温度、单次输出上限和超时毫秒数。按阶段配置的输出上限和超时优先，留空则继承全局值 |
+| `ATOMS_HOST`、`PORT` | 模板默认只监听 `127.0.0.1:3000`。开发和生产命令都可用 `-- -H 127.0.0.1 -p 3100` 临时覆盖 |
 | `ATOMS_LLM_DISABLED=1` | 关闭模型，禁止讨论与新生成，仅用于兼容性回归 |
 | `ATOMS_DATA_DIR` | 持久化目录，默认 `.data`。部署时使用独立的持久可写目录 |
 | `ATOMS_REQUESTS_PER_MINUTE` | 仅针对非模型操作（如社区 Remix）的单作者每分钟上限，默认 30 |
 | `ATOMS_CONCURRENCY` | 可选的并行构建数上限，默认为 0，表示不限。保留同一项目的任务互斥 |
 | `ATOMS_DISABLE_DIAGNOSTICS=1` | 关闭工作台附加诊断和相应接口 |
-| `ATOMS_DISABLE_COMPARE=1` | 隐藏工作台对比入口。对比接口仍校验项目权限，尚未同步检查此开关 |
+| `ATOMS_DISABLE_COMPARE=1` | 隐藏工作台对比入口并停用对比接口 |
 | `ATOMS_DISABLE_PROTECTION=1` | 关闭保护检查。已有规则的项目会阻止相关变更，规则不会自动解除 |
 | `ATOMS_BASE_URL` | 本机测试脚本的目标服务，默认 http://localhost:3000 |
+| `PLAYWRIGHT_BROWSERS_PATH` | 自定义 Chromium 安装目录。安装时和启动平台时使用同一绝对路径 |
 
 服务端根据环境选择模型。Web 创建由模型生成 TSX 和 CSS，后续结合当前源码和近期要求提交补丁。语法或文件校验失败时允许一次修复。数据应用由模型生成结构化方案，平台对结构和修改范围进行校验。模型服务不可用时保留原草稿和最新输入。
 
@@ -86,12 +112,13 @@ npm run dev
 
 ```sh
 npm run typecheck
+npm run test:config
 npm run build
 npm run test:m1
 npm run test:m1 -- --browser
 ```
 
-上述离线命令仅验证未配置模型时的拒绝行为、事务、编译与历史版本兼容性。真实模型验收脚本为 `scripts/test-live-game.py`、`scripts/test-live-site.py`、`scripts/test-live-tool.py` 和 `scripts/test-live-general.py`，通过 `--help` 查看参数。仅在明确授权时用 `--live` 对本机已配置的 qwen-plus 启动讨论及确认。测试使用临时的本机端口和数据目录。浏览器用例还需要 Python、Playwright 和 Chromium。设置 `ATOMS_TEST_SCREENSHOTS` 为已存在的目录可以保存截图。参见[迁移与 P0 验收记录](docs/p0.md)。
+上述离线命令检查配置、无模型拒绝、事务、编译与历史版本兼容性。真实模型脚本为 `scripts/test-live-game.py`、`scripts/test-live-site.py`、`scripts/test-live-tool.py` 和 `scripts/test-live-general.py`。仅在明确授权时使用 `--live`，它们按生产环境配置读取预期模型名并消耗模型额度。请确保本机隔离服务使用相同的配置、独立端口和数据目录。单独运行脚本时，测试地址、截图目录等参数在终端设置。参见[迁移与 P0 验收记录](docs/p0.md)。
 
 真实模型测试需单独运行启用模型的本机服务，使用临时数据目录和 `ATOMS_BASE_URL` 指向该服务。执行 `node scripts/test-web-ai.mjs` 创建未预置的应用，提出修改、确认并发布到本机。可通过 `WEB_TEST_CREATE` 和 `WEB_TEST_EDIT` 指定用例。运行 `python -X utf8 scripts/test-web-ai-browser.py` 可从首页验证真实计数逻辑修改和独立访客。数据应用用 `node scripts/test-ai.mjs` 和 `node scripts/test-tolerance.mjs`。这些脚本会调用模型和写入测试项目。
 

@@ -1,4 +1,4 @@
-"""Explicit paid acceptance. Run with --live only against the isolated qwen-plus instance."""
+"""Explicit paid acceptance. Run with --live only against the isolated model instance."""
 import hashlib
 import json
 import os
@@ -9,9 +9,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from live_model import expected_model
 
 BASE = "http://127.0.0.1:3060"
-MODEL = "qwen-plus"
 INITIAL = (
     "先讨论一个叫「岚屿影展」的中文摄影作品集网站，给观众按风光和人像筛选照片，"
     "点开大图可以左右切换。采用深色画廊风格，不需要其他内容。请先整理方案。"
@@ -54,7 +54,7 @@ def shot(page, out, name):
 
 def inspect_plan(session, sid, report):
     assert session["id"] == sid and session["source"] == "llm"
-    assert session.get("model") == MODEL and not session.get("needsRevision") and not session.get("pendingMessage")
+    assert session.get("model") == expected_model() and not session.get("needsRevision") and not session.get("pendingMessage")
     assert "buildPrompt" not in session
     brief = session["brief"]
     report["plans"].append({
@@ -149,12 +149,12 @@ def check_tool(page, out, report):
 def exercise(page, out, report):
     page.set_default_timeout(12000)
     page.goto(BASE, wait_until="networkidle", timeout=30000)
-    expect(page.locator(".engine")).to_have_text(re.compile(r"^qwen-plus\s*已配置$"))
+    expect(page.locator(".engine")).to_have_text(re.compile("^" + re.escape(expected_model()) + r"\s*已配置$"))
     assert not read(page, BASE + "/api/projects")["projects"]
     button(page, "需求讨论").click()
     page.get_by_label("应用需求").fill(INITIAL)
     first = post_by_click(page, PLAN, button(page, "开始讨论"))["session"]
-    assert first["source"] == "llm" and first.get("model") == MODEL and first["brief"]["kind"] == "site"
+    assert first["source"] == "llm" and first.get("model") == expected_model() and first["brief"]["kind"] == "site"
     assert OLD.search(json.dumps(first["brief"], ensure_ascii=False))
     sid = first["id"]
     report["session"] = sid
@@ -187,7 +187,7 @@ def confirm_tool(page, out, report, current):
     assert not OLD.search(brief.inner_text())
     fresh = read(page, url)["session"]
     assert fresh["brief"] == current["brief"] and fresh["revision"] == current["revision"]
-    assert fresh["model"] == MODEL and fresh["source"] == "llm"
+    assert fresh["model"] == expected_model() and fresh["source"] == "llm"
     assert [m["text"] for m in fresh["messages"] if m["role"] == "user"][:2] == [INITIAL, SWITCH]
     assert not read(page, BASE + "/api/projects")["projects"]
     shot(page, out, "02-revised")
@@ -212,7 +212,7 @@ def inspect_project(page, report):
     assert report["projectCount"] == 1 and report["runCount"] == 1 and state["runs"][0]["id"] == report["run"]
     run = state["runs"][0]
     report.update(model=run["model"], status=run["status"], source=run.get("source"), repairs=run.get("repairRound"))
-    assert run["status"] == "ready" and run["source"] == "llm" and run["model"] == MODEL
+    assert run["status"] == "ready" and run["source"] == "llm" and run["model"] == expected_model()
     assert report["versionCount"] == 1 and not report["published"]
     web = state["project"]["spec"]["web"]
     assert web["kind"] == "tool" and not web.get("template")
@@ -220,7 +220,7 @@ def inspect_project(page, report):
     assert web["tsx"] == state["files"]["src/App.tsx"]
     report["tsxSha256"] = hashlib.sha256(web["tsx"].encode()).hexdigest()
     report["title"] = web["title"]
-    print("PASS qwen-plus 真实生成，一个首版，无模板，未发布", flush=True)
+    print("PASS", expected_model(), "真实生成，一个首版，无模板，未发布", flush=True)
 
 
 def verify(report):
@@ -228,7 +228,7 @@ def verify(report):
     assert paths.count(f"/api/design-sessions/{report['session']}/confirm") == 1
     assert not any(path.endswith("/publish") for path in paths)
     assert all(status == 200 for path, status in report["requests"] if path.startswith("/api/design-sessions"))
-    assert report["source"] == "llm" and report["model"] == MODEL and report["status"] == "ready"
+    assert report["source"] == "llm" and report["model"] == expected_model() and report["status"] == "ready"
     assert report["projectCount"] == report["runCount"] == report["versionCount"] == 1 and not report["published"]
     assert len(report["calculations"]) == 8 and len(report["invalid"]) == 4 and report["resets"] == 3
     report["passed"] = True
@@ -236,7 +236,7 @@ def verify(report):
 
 def main():
     if sys.argv[1:] != ["--live"] or not __debug__:
-        raise SystemExit("该测试会调用 qwen-plus 并消耗额度。仅在指定隔离环境使用 --live 执行。")
+        raise SystemExit("该测试会调用已配置的模型 并消耗额度。仅在指定隔离环境使用 --live 执行。")
     if os.environ.get("ATOMS_BASE_URL", BASE).rstrip("/") != BASE:
         raise SystemExit("只允许指定的 3060 隔离验收服务。")
     out = Path(tempfile.mkdtemp(prefix="atoms-live-tool-"))

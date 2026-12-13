@@ -1,4 +1,4 @@
-"""Opt in to one real qwen-plus project discussion in the isolated QA service."""
+"""Opt in to one real model project discussion in the isolated QA service."""
 import argparse
 import json
 import os
@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
+from live_model import expected_model
 
 
 BASE = os.environ.get("ATOMS_BASE_URL", "http://127.0.0.1:3063").rstrip("/")
@@ -35,7 +36,7 @@ def click_post(page, control, url):
 
 def create(page, kind):
     page.goto(BASE, wait_until="networkidle")
-    expect(page.locator(".engine")).to_have_text(re.compile(r"^qwen-plus\s*已配置$"))
+    expect(page.locator(".engine")).to_have_text(re.compile("^" + re.escape(expected_model()) + r"\s*已配置$"))
     assert not page.request.get(BASE + "/api/projects").json()["projects"]
     page.get_by_label("应用需求").fill(PROMPTS[kind])
     project = click_post(page, button(page, "开始生成 →"), BASE + "/api/projects")["project"]
@@ -43,7 +44,7 @@ def create(page, kind):
     expect(page.locator(".version-card")).to_have_count(1, timeout=360000)
     url = BASE + "/api/projects/" + project["id"]
     state = page.request.get(url).json()
-    assert state["runs"][0]["model"] == "qwen-plus" and state["runs"][0]["source"] == "llm"
+    assert state["runs"][0]["model"] == expected_model() and state["runs"][0]["source"] == "llm"
     assert state["project"]["spec"].get("web", {}).get("kind", "data") == kind
     return url
 
@@ -58,7 +59,7 @@ def ask(page, url, posts):
     assert not posts
     note = click_post(page, button(page, "发送"), url + "/runs")["exchange"]
     assert len(posts) == 1 and posts[0] == {"prompt": CHANGE, "discuss": True}
-    assert note["kind"] == "clarify" and note["model"] == "qwen-plus"
+    assert note["kind"] == "clarify" and note["model"] == expected_model()
     assert len(note["questions"]) == 3
     expect(page.locator(".design-question")).to_have_count(3)
     page.reload(wait_until="networkidle")
@@ -133,7 +134,7 @@ def answer(page, url, note, posts, out):
     assert len(page.request.get(BASE + "/api/projects").json()["projects"]) == 1
     assert not any(line.get("exchangeId") == note["id"] for line in after["history"])
     if "proposal" in result:
-        assert result["proposal"]["source"] == "llm" and result["proposal"]["model"] == "qwen-plus"
+        assert result["proposal"]["source"] == "llm" and result["proposal"]["model"] == expected_model()
         expect(page.get_by_role("region", name="待确认方案")).to_be_visible()
         expect(page.locator(".design-question")).to_have_count(0)
     else:
@@ -158,7 +159,7 @@ def confirm(page, url, posts, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", action="store_true", help="Calls qwen-plus and consumes model credits")
+    parser.add_argument("--live", action="store_true", help="Calls the configured model and consumes model credits")
     parser.add_argument("--kind", choices=PROMPTS, required=True)
     parser.add_argument("--confirm", action="store_true", help="Apply the proposed edits to the private test draft")
     args = parser.parse_args()

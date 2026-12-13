@@ -247,10 +247,10 @@ export async function writeWeb(request: WebRequest, repair?: Repair): Promise<We
   const { base, system, user } = webPrompt(request, repair);
   try {
     if (base) {
-      const patch = await chatJson({ system, user, maxTokens: 3600, timeoutMs: 100000 });
+      const patch = await chatJson({ system, user, stage: "WEB_EDIT" });
       return applyEdits(patch, base);
     }
-    const text = await chatText({ system, user, maxTokens: 6500, timeoutMs: 160000 });
+    const text = await chatText({ system, user, stage: "WEB_GENERATE" });
     return parseResponse(text, request.kind);
   } catch (error) {
     if (error instanceof WebOutputError) throw error;

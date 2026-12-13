@@ -1,0 +1,2 @@
+# Python 3.10+ · draft acceptance and browser regression checks
+playwright==1.62.0

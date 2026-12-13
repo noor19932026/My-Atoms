@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { digest, getArtifact, getRun, getVersion } from "../store";
 import { getFrozenPrompt } from "../design/store";
 import { webResponse } from "../web/render";
+import { browserEnvironment, pythonExecutable } from "./python";
 
 const names = {
   load: "应用加载", cue: "切换提词并返回", paper: "核对用纸量", add: "核对两次加法",
@@ -91,13 +92,9 @@ function save(owner: string, pid: string, next: Report) {
 
 // 只把 Web 产物和受控的规则编号传入临时浏览器，不传用户会话或模型密钥。
 function runBrowser(html: string, policy: string, checks: Check[]): Promise<Check[]> {
-  const env: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV };
-  for (const key of ["PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT",
-    "TEMP", "TMP", "TMPDIR", "PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME", "LANG"]) {
-    if (process.env[key]) env[key] = process.env[key];
-  }
+  const env = browserEnvironment();
   return new Promise((resolve, reject) => {
-    const child = spawn(process.platform === "win32" ? "python" : "python3",
+    const child = spawn(pythonExecutable(),
       ["-X", "utf8", path.join(process.cwd(), "src/lib/qa/runner.py")],
       { env, windowsHide: true, timeout: 45000, killSignal: "SIGKILL", stdio: ["pipe", "pipe", "ignore"] });
     let output = "";

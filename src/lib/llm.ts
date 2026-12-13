@@ -1,56 +1,103 @@
-// ─────────────────────────────────────────────────────────────
-// 模型接入层：OpenAI 兼容协议，可换 qwen / gpt / deepseek
-// 数据应用使用 JSON 规划，Web 路径发送独立的源码协议并在宿主侧校验。
-// ─────────────────────────────────────────────────────────────
+// Only the explicitly selected profile may supply credentials. Never search other providers for a missing value.
+const stages = ["INTENT", "PLAN", "ITERATION", "WEB_GENERATE", "WEB_EDIT", "REPAIR", "DIAGNOSTICS"] as const;
+type Stage = typeof stages[number];
+type Env = Record<string, string | undefined>;
+type ChatRequest = { system: string; user: string; stage?: Stage };
 
-// 端点、模型、密钥从同一配置选取，多个预设同时出现时禁止猜测。
-const providers = [
-  { key: process.env.DASHSCOPE_API_KEY, url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
-  { key: process.env.OPENAI_API_KEY, url: "https://api.openai.com/v1", model: "gpt-4.1-mini" },
-  { key: process.env.DEEPSEEK_API_KEY, url: "https://api.deepseek.com/v1", model: "deepseek-chat" },
-].filter(p => p.key);
-const preset = providers.length === 1 && !process.env.LLM_API_KEY ? providers[0] : undefined;
-const BASE_URL = (process.env.LLM_BASE_URL || preset?.url || "").replace(/\/+$/, "");
-const MODEL = process.env.LLM_MODEL || preset?.model || "";
-const API_KEY = process.env.LLM_API_KEY || (preset?.url === BASE_URL ? preset.key : "") || "";
+function resolveConfig(env: Env) {
+  const read = (name: string) => env[name]?.trim() ?? "";
+  if (read("ATOMS_LLM_DISABLED") === "1") return { error: "ATOMS_LLM_DISABLED 已关闭模型" } as const;
+  if (!["", "0"].includes(read("ATOMS_LLM_DISABLED"))) return { error: "ATOMS_LLM_DISABLED 只能为 0 或 1" } as const;
 
-export const llmEnabled = () =>
-  process.env.ATOMS_LLM_DISABLED !== "1" && Boolean(API_KEY && MODEL && BASE_URL);
-export const llmModel = () => (llmEnabled() ? MODEL : "模型未配置");
+  // The original unprefixed custom settings remain usable without a provider selector.
+  const provider = read("LLM_PROVIDER").toUpperCase() || "CUSTOM";
+  if (!/^[A-Z][A-Z0-9_]{0,39}$/.test(provider) || provider === "LLM" || /^NEXT_PUBLIC(?:_|$)/.test(provider)) {
+    return { error: "LLM_PROVIDER 无效，请指定服务端配置组" } as const;
+  }
+  const prefix = provider === "CUSTOM" ? "LLM" : provider;
+  const key = read(prefix + "_API_KEY");
+  const model = read(prefix + "_MODEL");
+  const base = read(prefix + "_BASE_URL").replace(/\/+$/, "");
+  const missing = ["MODEL", "BASE_URL", "API_KEY"].map(s => prefix + "_" + s).filter(name => !read(name));
+  if (missing.length) return { error: "所选模型缺少 " + missing.join("、"), incomplete: true } as const;
+  if (!/^[\x21-\x7e]+$/.test(key)) return { error: "模型密钥格式无效" } as const;
+  if (/[\r\n]/.test(model) || model.length > 128 || model === key) return { error: "模型名称无效" } as const;
+
+  let url: URL;
+  try {
+    url = new URL(base);
+  } catch {
+    return { error: "模型 BASE_URL 格式无效" } as const;
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((url.protocol !== "https:" && !(local && url.protocol === "http:")) ||
+      url.username || url.password || url.search || url.hash || /[?#\\\s]/.test(base) ||
+      url.pathname.toLowerCase().endsWith("/chat/completions")) {
+    return { error: "模型 BASE_URL 需为 HTTPS 服务根地址或本机 HTTP 地址，请移除凭据、查询参数与 /chat/completions" } as const;
+  }
+  const temperature = read("LLM_TEMPERATURE") ? Number(read("LLM_TEMPERATURE")) : undefined;
+  if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
+    return { error: "LLM_TEMPERATURE 需为 0 到 2 的数字" } as const;
+  }
+  for (const stage of ["", ...stages]) {
+    for (const option of ["MAX_TOKENS", "TIMEOUT_MS"]) {
+      const name = ["LLM", stage, option].filter(Boolean).join("_");
+      const value = read(name);
+      if (value && (!/^[1-9]\d*$/.test(value) || Number(value) > 2_147_483_647)) {
+        return { error: name + " 需为有效正整数" } as const;
+      }
+    }
+  }
+  function limits(stage?: Stage) {
+    const setting = (name: string) => (stage && read("LLM_" + stage + "_" + name)) || read("LLM_" + name);
+    return {
+      maxTokens: Number(setting("MAX_TOKENS")) || undefined,
+      timeoutMs: Number(setting("TIMEOUT_MS")) || 30_000,
+    };
+  }
+  return { provider, model, key, endpoint: base + "/chat/completions", temperature, limits } as const;
+}
+
+// Never return the key, endpoint or a raw provider response to a client or diagnostic script.
+export function llmStatus() {
+  const config = resolveConfig(process.env);
+  if ("error" in config) return { enabled: false, reason: config.error, incomplete: "incomplete" in config } as const;
+  return { enabled: true, provider: config.provider, model: config.model } as const;
+}
+
+export const llmEnabled = () => llmStatus().enabled;
+export function llmModel() {
+  const status = llmStatus();
+  return status.enabled ? status.model : "模型未配置";
+}
 
 function stripFences(text: string): string {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
   return (fenced ? fenced[1] : text).trim();
 }
 
-type ChatRequest = {
-  system: string;
-  user: string;
-  maxTokens?: number;
-  timeoutMs?: number;
-};
-
 export async function chatText(args: ChatRequest, jsonMode = false): Promise<string> {
-  if (!llmEnabled()) throw new Error("未配置模型 API Key");
-
-  const res = await fetch(`${BASE_URL}/chat/completions`, {
+  const config = resolveConfig(process.env);
+  if ("error" in config) throw new Error(config.error);
+  const { maxTokens, timeoutMs } = config.limits(args.stage);
+  const res = await fetch(config.endpoint, {
     method: "POST",
     redirect: "error",
     headers: {
       "content-type": "application/json",
-      authorization: `Bearer ${API_KEY}`,
+      authorization: `Bearer ${config.key}`,
     },
     body: JSON.stringify({
-      model: MODEL,
+      model: config.model,
       messages: [
         { role: "system", content: args.system },
         { role: "user", content: args.user },
       ],
-      temperature: 0.2,
-      max_tokens: args.maxTokens ?? 1600,
+      temperature: config.temperature,
+      max_tokens: maxTokens,
       ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
     }),
-    signal: AbortSignal.timeout(args.timeoutMs ?? 30000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   if (!res.ok) {

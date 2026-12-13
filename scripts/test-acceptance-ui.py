@@ -1,4 +1,4 @@
-"""Opt-in test of a private, real qwen-plus draft on 3113. No API interception."""
+"""Opt-in test of a private, real model draft on 3113. No API interception."""
 import argparse
 import json
 import re
@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from live_model import expected_model
 
 BASE = "http://127.0.0.1:3113"
 IDEA = (
@@ -28,7 +29,7 @@ def btn(area, name):
 
 def create(page, prompt=IDEA):
     page.goto(BASE, wait_until="networkidle")
-    expect(page.locator(".engine")).to_have_text(re.compile("^qwen-plus\\s*已配置$"))
+    expect(page.locator(".engine")).to_have_text(re.compile("^" + re.escape(expected_model()) + r"\s*已配置$"))
     assert not page.request.get(BASE + "/api/projects").json()["projects"]
     page.get_by_label("应用需求").fill(prompt)
     with page.expect_response(lambda r: r.url == BASE + "/api/projects" and r.request.method == "POST") as created:
@@ -40,7 +41,7 @@ def create(page, prompt=IDEA):
     url = BASE + "/api/projects/" + project["id"]
     state = page.request.get(url).json()
     run = state["runs"][-1]
-    assert run["status"] == "ready" and run.get("source") == "llm" and run["model"] == "qwen-plus"
+    assert run["status"] == "ready" and run.get("source") == "llm" and run["model"] == expected_model()
     assert len(state["versions"]) == 1
     print("PASS real draft", project["id"], flush=True)
     return url
@@ -149,7 +150,7 @@ def check_run(page, dialog, route, version, out, writes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--live", action="store_true", help="Create one isolated draft using qwen-plus")
+    parser.add_argument("--live", action="store_true", help="Create one isolated draft using the configured model")
     parser.add_argument("--integrated", action="store_true", help="Run the real acceptance service as well")
     parser.add_argument("--wide", action="store_true", help="Request a desktop-only layout to exercise mobile failures")
     args = parser.parse_args()

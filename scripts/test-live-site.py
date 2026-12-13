@@ -1,5 +1,5 @@
 """python -X utf8 scripts/test-live-site.py --live
-真实 qwen-plus 讨论与生成，仅用于 3060 隔离验收服务。--inspect 目录 只复查已有项目。
+真实模型讨论与生成，仅用于 3060 隔离验收服务。--inspect 目录 只复查已有项目。
 """
 import argparse
 import hashlib
@@ -11,10 +11,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from live_model import expected_model
 
 BASE = "http://127.0.0.1:3060"
 ROOT = "/api/design-sessions"
-MODEL = "qwen-plus"
 OLD = "为徒步者设计名为「山径换算簿」的中文距离换算工具。输入非负距离，公里和英里双向换算，支持清空。深松绿色，纯浏览器运算。其他细节你决定，请整理待确认方案。"
 SITE = (
     "换个方向，改做另一个应用，放弃上一版的所有内容，重新整理方案。现在只做中文原创线上展览网站「折光之间」，"
@@ -66,7 +66,7 @@ def report(directory, state):
 
 
 def remember(directory, state, session):
-    check(session["source"] == "llm" and session.get("model") == MODEL, "讨论未使用指定模型")
+    check(session["source"] == "llm" and session.get("model") == expected_model(), "讨论未使用指定模型")
     check("buildPrompt" not in session, "方案暴露了服务端开发指令")
     check(session["id"] == state.setdefault("session", session["id"]), "讨论会话被替换")
     check(session["revision"] == len(state["turns"]) + 1, "讨论修订号不连续")
@@ -105,7 +105,7 @@ def resume(page, state):
     current = get(page, endpoint)["session"]
     check(current["revision"] == len(state["turns"]) and current["status"] in ("clarifying", "pending_confirmation"),
           "当前讨论已变化，不能自动继续")
-    check(current["model"] == MODEL and current["source"] == "llm", "原讨论未使用指定模型")
+    check(current["model"] == expected_model() and current["source"] == "llm", "原讨论未使用指定模型")
     check_replacement(current)
     button(page, "讨论历史").click()
     entries = page.locator(".design-history > button")
@@ -169,7 +169,7 @@ def repair(page, directory, state):
     check(not data["versions"] and not data["project"].get("spec") and len(data["runs"]) == 1,
           "只允许在尚未形成任何版本时重新编辑一次")
     failed = data["runs"][0]
-    check(failed["id"] == state["run"] and failed["status"] == "failed" and failed["model"] == MODEL,
+    check(failed["id"] == state["run"] and failed["status"] == "failed" and failed["model"] == expected_model(),
           "首个任务并未失败")
     brief = session["brief"]
     clean(brief)
@@ -198,7 +198,7 @@ def generated(page, directory, state):
     deadline = time.monotonic() + 420
     while time.monotonic() < deadline:
         run = get(page, "/api/runs/" + state["run"])["run"]
-        check(run.get("model") == MODEL, "生成模型与要求不符")
+        check(run.get("model") == expected_model(), "生成模型与要求不符")
         if run["status"] == "ready":
             break
         check(not run.get("finishedAt"), "生成未成功，终态为 " + run["status"])
@@ -343,7 +343,7 @@ def main():
         page.on("request", lambda req: writes.append(urlsplit(req.url).path) if req.method == "POST" else None)
         try:
             page.goto(BASE, wait_until="networkidle")
-            expect(page.locator(".engine")).to_have_text(re.compile(r"^qwen-plus(?:\s+已配置)?$"))
+            expect(page.locator(".engine")).to_have_text(re.compile("^" + re.escape(expected_model()) + r"(?:\s+已配置)?$"))
             if args.repair:
                 repair(page, directory, state)
                 check(not any(p.endswith("/confirm") for p in writes), "重试不应再次确认")

@@ -59,7 +59,7 @@ export async function discussChange(spec: Spec, prompt: string, notes: Exchange[
   const request = async (correction?: string) => {
     const user = JSON.stringify({ app, decisions: facts, message: prompt, firstTurn: !parent, correction });
     const response = await chatJson({ system: correction ? system + "\n" + correction : system,
-      user, maxTokens: 1400, timeoutMs: 35000 });
+      user, stage: "ITERATION" });
     const parsed = resultSchema.safeParse(response);
     if (!parsed.success) return;
     for (const q of parsed.data.questions) q.question = singleChoiceText(q.question);

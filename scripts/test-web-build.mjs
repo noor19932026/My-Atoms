@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { spawnSync } from "node:child_process";
+import { pythonExecutable } from "../src/lib/qa/python.ts";
 
 process.env.ATOMS_DATA_DIR = await mkdtemp(join(tmpdir(), "atoms-web-check-"));
 process.env.ATOMS_LLM_DISABLED = "1";
@@ -193,7 +194,7 @@ database.close();
 console.log("PASS 草稿、历史、线上和社区均无 Web 令牌，四种旧应用授权保留，转义与脚本摘要一致");
 
 if (process.argv.includes("--browser")) {
-  const result = spawnSync("python", ["-X", "utf8", "-c", [
+  const result = spawnSync(pythonExecutable(), ["-X", "utf8", "-c", [
     "import sys, json",
     "from playwright.sync_api import sync_playwright, expect",
     "fixture = json.load(sys.stdin)",

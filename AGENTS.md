@@ -57,10 +57,13 @@
 
 ## 开发命令
 
-使用 Node.js 24。
+使用 Node.js 24 和 Python 3.10 及以上版本。
 
-- `npm ci` 按 `package-lock.json` 安装依赖。
-- `npm run dev` 启动开发服务，默认地址为 `http://localhost:3000`。
+- 新环境先运行 `npm run setup`。它执行 `npm ci`、创建或复用 `.venv`、安装 [requirements.txt](requirements.txt) 与 Chromium，仅在缺失时创建 `.env`，最后执行本地依赖检查。重复安装前先停止当前目录的服务。
+- 仅更新 Node.js 依赖时可使用 `npm ci`。草稿验收和 M1 浏览器回归优先使用项目虚拟环境。不要将 `.venv`、真实环境配置、数据库或浏览器缓存提交到 Git。
+- 以 [.env.example](.env.example) 为配置模板，模型组、服务地址、模型名、密钥和各阶段的请求参数统一在服务端配置。已有 `.env` 时仅补缺失项，不覆盖原文件或复制真实密钥。修改后重启服务。
+- `npm run config:check` 检查配置，加 `-- --production --browser` 检查生产环境和草稿验收依赖。不调用模型。切换模型后可执行 `npm run test:config` 验证配置解析规则。
+- `npm run dev` 启动开发服务，模板默认地址为 `http://127.0.0.1:3000`。
 - `npm run typecheck` 执行 TypeScript 严格类型检查，不生成文件。
 - `npm run build` 构建生产版本。使用 `npm start` 启动时，先确认同一端口未被开发服务占用。
 

@@ -1,4 +1,4 @@
-"""Opt-in local E2E. Uses the configured real qwen-plus; no route interception or fake responses."""
+"""Opt-in local E2E. Uses the configured model; no route interception or fake responses."""
 import argparse
 import json
 import re
@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from live_model import expected_model
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--live", action="store_true", required=True)
@@ -43,7 +44,7 @@ def data(response):
 
 def check_plan(response):
     session = data(response)["session"]
-    assert session["source"] == "llm" and session["model"] == "qwen-plus"
+    assert session["source"] == "llm" and session["model"] == expected_model()
     assert "buildPrompt" not in session
     log("PLAN", session["revision"], session["model"], session["status"], session["brief"]["title"],
         session["brief"]["goal"], session["brief"]["openQuestions"])
@@ -61,7 +62,7 @@ def run(browser):
     page = browser.new_page(viewport={"width": 1376, "height": 910})
     page.set_default_timeout(16000)
     page.goto(base, wait_until="networkidle")
-    expect(page.locator(".engine")).to_contain_text("qwen-plus")
+    expect(page.locator(".engine")).to_contain_text(expected_model())
     button(page, "需求讨论").click()
     page.get_by_label("应用需求").fill(
         "我想做一款贪吃蛇游戏，手机滑动或方向键移动，吃到食物增长并计分，撞墙结束，支持暂停和重开。"
@@ -129,7 +130,7 @@ def run(browser):
     state = data(page.request.get(base + "/api/projects/" + project["id"]))
     web = state["project"]["spec"]["web"]
     assert len(state["runs"]) == len(state["versions"]) == 1
-    assert task["source"] == "llm" and task["model"] == "qwen-plus"
+    assert task["source"] == "llm" and task["model"] == expected_model()
     assert web["kind"] == "game" and not web.get("template") and not old_words.search(web["tsx"])
     assert "canvas" in web["tsx"].lower()
     files = state["files"]

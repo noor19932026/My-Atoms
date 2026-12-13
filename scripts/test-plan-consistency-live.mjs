@@ -1,4 +1,4 @@
-// Node 24, after npm run build. Starts its own loopback server and uses real qwen-plus credits only with --live.
+// Node 24, after npm run build. Starts its own loopback server and uses model credits only with --live.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -6,13 +6,13 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { llmModel } from "../src/lib/llm.ts";
+import { expectedModel } from "./live-model.mjs";
 
 if (!process.argv.includes("--live")) {
-  console.log("Add --live to run real qwen-plus checks. Optional --data or --game selects one scenario.");
+  console.log("Add --live to run real model checks. Optional --data or --game selects one scenario.");
   process.exit(0);
 }
-assert.equal(llmModel(), "qwen-plus", "只使用已配置的 qwen-plus");
+const model = expectedModel();
 process.env.ATOMS_BASE_URL = "http://127.0.0.1:3112";
 const { BASE, client } = await import("./client.mjs");
 const author = client();
@@ -34,7 +34,7 @@ async function send(prompt, prev) {
   const path = "design-sessions" + (prev ? "/" + prev.id + (prompt ? "/messages" : "/plan") : "");
   const data = await api(path, prev ? { expectedRevision: prev.revision, requestId: id, message: prompt } : { requestId: id, prompt });
   const s = data.session;
-  assert.equal(s.model, "qwen-plus");
+  assert.equal(s.model, model);
   assert.equal(s.source, "llm");
   assert.ok(!("history" in s || "buildPrompt" in s || "resetContext" in s));
   console.log("Plan", s.revision, s.brief.kind, s.status, s.brief.title, s.questions.map(q => q.question));
@@ -65,7 +65,7 @@ async function records() {
   } while (Date.now() < end);
   assert.equal(state.runs[0].status, "ready");
   assert.equal(state.runs[0].source, "llm");
-  assert.equal(state.runs[0].model, "qwen-plus");
+  assert.equal(state.runs[0].model, model);
   assert.equal(state.versions.length, 1);
   assert.ok(!state.project.spec.web);
   const fields = state.project.spec.collections.flatMap(c => c.fields);

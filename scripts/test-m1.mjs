@@ -8,11 +8,15 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
+import { pythonExecutable } from "../src/lib/qa/python.ts";
 
 const env = {
   ...process.env,
   ATOMS_DATA_DIR: await mkdtemp(join(tmpdir(), "atoms-test-")),
   ATOMS_LLM_DISABLED: "1",
+  ATOMS_DISABLE_COMPARE: "0",
+  ATOMS_DISABLE_DIAGNOSTICS: "0",
+  ATOMS_DISABLE_PROTECTION: "0",
   NEXT_TELEMETRY_DISABLED: "1",
 };
 for (const name of Object.keys(env)) {
@@ -98,16 +102,26 @@ async function verifySavedPages() {
   return webHashes;
 }
 async function browserCheck(file) {
-  const browser = spawn("python", ["-X", "utf8", "scripts/" + file], { env, windowsHide: true, stdio: "inherit" });
+  const browser = spawn(pythonExecutable(), ["-X", "utf8", "scripts/" + file], { env, windowsHide: true, stdio: "inherit" });
   assert.equal((await once(browser, "exit"))[0], 0, file);
+}
+
+async function verifyCompare(enabled) {
+  const { id, version } = published[0];
+  const response = await fetch(env.ATOMS_BASE_URL + "/api/projects/" + id +
+    "/compare?from=" + version + "&to=" + version, {
+    headers: { cookie: "atoms_author=" + env.ATOMS_M1_AUTHOR },
+  });
+  assert.equal(response.status, enabled ? 200 : 404);
 }
 
 let server = start();
 try {
   await ready(server);
   const beforeRestart = await verifySavedPages();
+  await verifyCompare(true);
   for (const file of [
-    "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
+    "test-config.mjs", "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
     "test-generation-repair-format.mjs", "test-generation-repair-build.mjs",
     "test-design-store.mjs", "test-design-agent.mjs", "test-design-handoff.mjs", "test-design-api.mjs",
@@ -122,14 +136,18 @@ try {
     await browserCheck("test-preview-log.py");
   }
   await stop(server);
+  env.ATOMS_DISABLE_COMPARE = "1";
   server = start();
   await ready(server);
+  await verifyCompare(false);
+  console.log("PASS 对比开关关闭后作者也不能直调接口，已有产物仍可读取");
   assert.deepEqual(await verifySavedPages(), beforeRestart, "重启后 Web 产物发生变化");
   console.log("PASS 无模型重启前后可读已有 Web 与数据项目的草稿、历史及访客版本，私有预览保持隔离");
   if (process.argv.includes("--browser")) {
     // 兼容性库含构建单测已分享的旧版本。空目录验收使用全新数据库，不清理历史作品。
     await stop(server);
     env.ATOMS_DATA_DIR = await mkdtemp(join(tmpdir(), "atoms-empty-"));
+    env.ATOMS_DISABLE_COMPARE = "0";
     delete env.ATOMS_M1_AUTHOR;
     server = start();
     await ready(server);
