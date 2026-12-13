@@ -1,3 +1,4 @@
+import { basePath } from "./app-path";
 import { assertSafePath } from "./vfs";
 import * as esbuild from "esbuild";
 import fs from "node:fs/promises";
@@ -127,7 +128,7 @@ ${opts.readOnly ? "<style>.btn-primary,.record-table th:last-child,.record-table
 <script>
   window.__ATOMS__ = {
     projectId: ${JSON.stringify(opts.projectId)},
-    apiBase: "",
+    apiBase: ${JSON.stringify(basePath)},
     token: ${JSON.stringify(opts.token ?? null)}
   };
   window.addEventListener("error", function (e) {

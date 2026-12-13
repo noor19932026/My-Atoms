@@ -1,5 +1,6 @@
 "use client";
 
+import { appPath } from "@/lib/app-path";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { Icon, Mark } from "../StudioIcons";
@@ -40,7 +41,7 @@ function Remix({ work, refresh }: { work: SharedWork; refresh: () => void }) {
   }
 
   if (!work.allowRemix) return <span className="view-only" title="作者未开放 Remix">仅体验</span>;
-  if (slug && !open) return <a href={"/w/" + slug} className="btn btn-primary">打开我的副本</a>;
+  if (slug && !open) return <a href={appPath("/w/" + slug)} className="btn btn-primary">打开我的副本</a>;
   return <>
     <button className="btn btn-primary" onClick={() => setOpen(true)}><Icon name="remix" size={16}/>Remix</button>
     {open && <StudioDialog title={slug ? "已添加到我的项目" : "Remix 到我的项目"} close={() => !busy && setOpen(false)}>
@@ -54,8 +55,8 @@ function Remix({ work, refresh }: { work: SharedWork; refresh: () => void }) {
         {error && <p className="share-error" role="alert">{error}</p>}
         <div className="share-actions">
           {slug ? <>
-            <a className="btn" href="/projects">我的项目</a>
-            <a className="btn btn-primary" href={"/w/" + slug}>进入工作台 <Icon name="arrow" size={15}/></a>
+            <Link className="btn" href="/projects">我的项目</Link>
+            <a className="btn btn-primary" href={appPath("/w/" + slug)}>进入工作台 <Icon name="arrow" size={15}/></a>
           </> : <>
             <button className="btn" disabled={busy} onClick={() => setOpen(false)}>取消</button>
             {stale ? <button className="btn btn-primary" onClick={() => { setOpen(false); refresh(); }}>刷新作品</button> :

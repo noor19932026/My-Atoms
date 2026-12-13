@@ -1,3 +1,4 @@
+import { basePath } from "./app-path";
 import { randomBytes } from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { digest, getRun, ownedProject } from "./store";
@@ -9,7 +10,7 @@ async function session(name: string, create: boolean) {
     if (!create) return "";
     raw = randomBytes(32).toString("hex");
     jar.set(name, raw, {
-      path: "/", httpOnly: true, sameSite: "lax", maxAge: 30 * 86400,
+      path: basePath || "/", httpOnly: true, sameSite: "lax", maxAge: 30 * 86400,
       secure: (await headers()).get("x-forwarded-proto") === "https",
     });
   }

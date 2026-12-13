@@ -1,3 +1,4 @@
+import { appPath } from "@/lib/app-path";
 import { useEffect, useState } from "react";
 
 export { RESOURCE_CATEGORIES as categories } from "@/lib/types";
@@ -60,6 +61,6 @@ export function useCommunity<T>(url: string) {
   return { data, error, refresh: () => { setError(""); setRetry(n => n + 1); } };
 }
 
-export const resourcePath = (id: string) => "/resources/" + encodeURIComponent(id);
-export const resourceApi = (id: string) => "/api" + resourcePath(id);
+export const resourcePath = (id: string) => appPath("/resources/" + encodeURIComponent(id));
+export const resourceApi = (id: string) => appPath("/api/resources/" + encodeURIComponent(id));
 export const workColor = (accent: string) => /^#[0-9a-f]{6}$/i.test(accent) ? accent : "#5368ed";

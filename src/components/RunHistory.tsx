@@ -1,5 +1,6 @@
 "use client";
 
+import { appPath } from "@/lib/app-path";
 import { useEffect, useState } from "react";
 import type { ChatLine, Run, RunEvent } from "@/lib/types";
 import { Icon } from "./StudioIcons";
@@ -127,7 +128,7 @@ export function TaskSteps({ task, events, running = false, expanded = false, web
     setFailed(false);
     // Completed tasks replay a finite SSE stream. Do not subscribe every old
     // turn when opening a long project.
-    void fetch("/api/runs/" + task.id + "/stream", { signal: abort.signal, cache: "no-store" })
+    void fetch(appPath("/api/runs/" + task.id + "/stream"), { signal: abort.signal, cache: "no-store" })
       .then(async r => {
         if (!r.ok) throw Error();
         const history: RunEvent[] = (await r.text()).split("\n")

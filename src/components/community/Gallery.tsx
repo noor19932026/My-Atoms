@@ -1,5 +1,6 @@
 "use client";
 
+import { appPath } from "@/lib/app-path";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
@@ -54,7 +55,7 @@ function WorkCard({ work }: { work: SharedWork }) {
 export default function Gallery({ featured, projects, search, onClear }: {
   featured: boolean; projects: Project[]; search: string; onClear: () => void;
 }) {
-  const { data, error, refresh } = useCommunity<{ resources: SharedWork[] }>("/api/resources");
+  const { data, error, refresh } = useCommunity<{ resources: SharedWork[] }>(appPath("/api/resources"));
   const [category, setCategory] = useState("全部");
   const [saved, setSaved] = useState<string[]>([]);
   const [savedOnly, setSavedOnly] = useState(false);

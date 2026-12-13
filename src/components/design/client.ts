@@ -1,3 +1,4 @@
+import { appPath } from "@/lib/app-path";
 import type { DesignSession } from "@/lib/design/types";
 
 export type Discussion = DesignSession;
@@ -28,7 +29,7 @@ export function currentDiscussion() {
   catch { return memoryId; }
 }
 
-export const designRoot = "/api/design-sessions";
+export const designRoot = appPath("/api/design-sessions");
 export const discussionUrl = (id: string) => designRoot + "/" + encodeURIComponent(id);
 
 export function requestId() {

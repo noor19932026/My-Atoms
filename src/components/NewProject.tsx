@@ -1,5 +1,6 @@
 "use client";
 
+import { appPath } from "@/lib/app-path";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { shouldPlan } from "@/lib/design/intent";
@@ -57,7 +58,7 @@ export default function NewProject({ prompt, update, modelName, planning, change
         await discuss(value);
         return;
       }
-      const res = await fetch("/api/projects", {
+      const res = await fetch(appPath("/api/projects"), {
         method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: value }),
       });
       const data = await res.json();

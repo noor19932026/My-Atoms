@@ -1,5 +1,6 @@
 "use client";
 
+import { appPath } from "@/lib/app-path";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodePane from "./CodePane";
@@ -114,11 +115,13 @@ export default function Workspace(props: {
     proposal ? "已有待确认方案，请先应用或取消，再从当前草稿发起修复。" :
     questions.length ? "请先回答对话中的问题，再从当前草稿发起修复。" :
     running ? "请等待当前任务结束后重新预览。" : undefined;
-  const projectUrl = "/api/projects/" + project.id;
+  const projectUrl = appPath("/api/projects/" + project.id);
   const liveIndex = versions.findIndex(v => v.id === project.publishedVersionId);
   const versionNumber = (id: string) => versions.length - versions.findIndex(v => v.id === id);
   const liveLabel = liveIndex < 0 ? "未发布" : "线上 V" + (versions.length - liveIndex);
-  const preview = project.draftVersionId ? "/api/preview/" + project.id + "?v=" + project.draftVersionId : props.initialPreviewUrl;
+  const preview = project.draftVersionId
+    ? appPath("/api/preview/" + project.id + "?v=" + project.draftVersionId)
+    : props.initialPreviewUrl && appPath(props.initialPreviewUrl);
   const showError = useCallback((error: unknown) => {
     setToast(error instanceof Error ? error.message : "操作失败，请重试");
   }, []);
@@ -217,7 +220,7 @@ export default function Workspace(props: {
   useEffect(() => {
     if (!projectMenu) return;
     const controller = new AbortController();
-    void fetch("/api/projects", { cache: "no-store", signal: controller.signal })
+    void fetch(appPath("/api/projects"), { cache: "no-store", signal: controller.signal })
       .then(r => r.ok ? r.json() : null)
       .then(data => { if (data) setOtherProjects(data.projects.filter((p: Project) => p.id !== props.project.id)); })
       .catch(() => { if (!controller.signal.aborted) setToast("未能读取其他项目"); });
@@ -227,7 +230,7 @@ export default function Workspace(props: {
   const activeId = running ? run.id : null;
   useEffect(() => {
     if (!activeId) return;
-    const stream = new EventSource("/api/runs/" + activeId + "/stream");
+    const stream = new EventSource(appPath("/api/runs/" + activeId + "/stream"));
     let closed = false;
     stream.onopen = () => setDisconnected(false);
     stream.onerror = () => setDisconnected(true);
@@ -426,7 +429,7 @@ export default function Workspace(props: {
   }
 
   async function showPublication(path: string, version: number) {
-    const url = new URL(path, window.location.origin).href;
+    const url = new URL(appPath(path), window.location.origin).href;
     let copied = false;
     try {
       await navigator.clipboard.writeText(url);
@@ -511,7 +514,7 @@ export default function Workspace(props: {
           <div className="spacer"/>
           <span className="version-state">{versions.length ? "草稿 V" + versions.length + " · " + liveLabel : running ? "正在生成" : "暂无草稿"}</span>
           {project.deployUrl && <a className={"icon-btn live-link" + (liveIndex === 0 ? " live-current" : "")}
-            title={"打开线上应用 · " + liveLabel} aria-label="打开线上" href={project.deployUrl} target="_blank" rel="noreferrer">
+            title={"打开线上应用 · " + liveLabel} aria-label="打开线上" href={appPath(project.deployUrl)} target="_blank" rel="noreferrer">
             <Icon name="external" size={16}/>{web && liveIndex === 0 && <span>打开线上</span>}
           </a>}
           <a className="plain-btn export-btn" href={projectUrl + "/export"} title="导出当前源码 JSON" download><Icon name="download" size={16}/>导出</a>
@@ -635,7 +638,7 @@ export default function Workspace(props: {
                   aria-label="需求保护" title="需求保护" aria-haspopup="dialog" onClick={manageRules}>
                   <Icon name="shield" size={16}/><b>需求保护</b>{!!protection?.rules.length && <em>{protection.rules.length}</em>}
                 </button>}
-                {running ? <button className="btn btn-sm" onClick={() => void post("/api/runs/" + run.id + "/cancel", {}).catch(showError)}>停止</button>
+                {running ? <button className="btn btn-sm" onClick={() => void post(appPath("/api/runs/" + run.id + "/cancel"), {}).catch(showError)}>停止</button>
                   : <button className="btn btn-primary btn-sm" onClick={() => void send()} disabled={!canSend}>{manual ? "发送" : "发送 ⏎"}</button>}
               </div>
             </div>
@@ -709,8 +712,8 @@ export default function Workspace(props: {
             </div>
           </article>)}
           {project.deployUrl && <div className="chips">
-            <a className="btn" href={project.deployUrl} target="_blank" rel="noreferrer">打开线上 ↗</a>
-            <CopyLink path={project.deployUrl} label="复制访客链接"/>
+            <a className="btn" href={appPath(project.deployUrl)} target="_blank" rel="noreferrer">打开线上 ↗</a>
+            <CopyLink path={appPath(project.deployUrl)} label="复制访客链接"/>
           </div>}
           <a className="plain-btn" href={projectUrl + "/export"} download>导出当前源码 JSON <Icon name="download" size={15}/></a>
           {toast && <div role="status">{toast}</div>}

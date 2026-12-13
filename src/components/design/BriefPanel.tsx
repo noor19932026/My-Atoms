@@ -1,3 +1,4 @@
+import { appPath } from "@/lib/app-path";
 import type { DesignBrief, DesignSession } from "@/lib/design/types";
 import { Icon } from "../StudioIcons";
 import { CopyMessage } from "../MessageFooter";
@@ -90,7 +91,7 @@ export default function BriefPanel({ session, locked, hasDraft, editing, confirm
     <footer className="brief-footer">
       {archived ? <>
         <small>{status === "cancelled" ? "讨论已取消，记录仅供查看。" : "方案已交给工作台，后续可在项目中继续修改。"}</small>
-        {session.project && <a className="btn btn-primary" href={"/w/" + session.project.slug}>打开项目 <Icon name="arrow" size={15}/></a>}
+        {session.project && <a className="btn btn-primary" href={appPath("/w/" + session.project.slug)}>打开项目 <Icon name="arrow" size={15}/></a>}
       </> : ready ? <>
         <p>{hasDraft ? "有未发送的补充内容，请先发送或清空。" : "确认后将创建项目并开始首次生成。"}</p>
         <div>

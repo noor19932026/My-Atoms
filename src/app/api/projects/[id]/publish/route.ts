@@ -1,3 +1,4 @@
+import { appPath } from "@/lib/app-path";
 import { accessProject, missing } from "@/lib/session";
 import { getVersion, ProtectionError, publish, uid } from "@/lib/store";
 import { inspectRules, ruleResponse } from "@/lib/protection";
@@ -18,7 +19,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       baseVersionId: project.draftVersionId, deploymentId: project.deploymentId }, "publish", "beforePublish", version.spec);
     const deployment = publish(id, version.id, body.expectedDeploymentId, ruleRevision);
     if (!deployment) return Response.json({ error: "版本不可用或部署已变化，请刷新" }, { status: 409 });
-    return Response.json(deployment);
+    return Response.json({ ...deployment, url: appPath(deployment.url) });
   } catch (error) {
     if (error instanceof ProtectionError) return ruleResponse(error);
     throw error;

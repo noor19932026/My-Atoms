@@ -1,5 +1,6 @@
 "use client";
 
+import { appPath } from "@/lib/app-path";
 import { useEffect, useRef, useState } from "react";
 import type { Project, ShareCommand, ShareMetadata } from "@/lib/types";
 import StudioDialog from "../StudioDialog";
@@ -51,7 +52,7 @@ export default function ShareDialog({ project, draft, live, locked, close, publi
   project: Project; draft: number; live: number; locked: boolean; close: () => void;
   publish: () => Promise<void>; refresh: () => Promise<void>;
 }) {
-  const url = "/api/projects/" + project.id + "/share";
+  const url = appPath("/api/projects/" + project.id + "/share");
   const [state, setState] = useState<ShareState>();
   const [mode, setMode] = useState<"view" | "edit" | "remove">("view");
   const [busy, setBusy] = useState(false);
@@ -61,7 +62,8 @@ export default function ShareDialog({ project, draft, live, locked, close, publi
   const inFlight = useRef(false);
   const panel = useRef<HTMLDivElement>(null);
   const shared = state?.resource;
-  const online = !!(project.deployUrl && project.deploymentId && live);
+  const visitorUrl = project.deployUrl && appPath(project.deployUrl);
+  const online = !!(visitorUrl && project.deploymentId && live);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -128,8 +130,8 @@ export default function ShareDialog({ project, draft, live, locked, close, publi
           {online ? <>
             <p>持有链接的人可访问线上应用。链接会随发布切换版本。</p>
             <div className="chips">
-              <CopyLink path={project.deployUrl!} label="复制访客链接"/>
-              <a className="plain-btn" href={project.deployUrl} target="_blank" rel="noopener">打开线上应用 <Icon name="external" size={14}/></a>
+              <CopyLink path={visitorUrl} label="复制访客链接"/>
+              <a className="plain-btn" href={visitorUrl} target="_blank" rel="noopener">打开线上应用 <Icon name="external" size={14}/></a>
             </div>
           </> : <>
             <p>{draft ? "先发布草稿，获得访客链接。之后再决定是否公开到资源库。" : "应用生成完成后即可发布。"}</p>
