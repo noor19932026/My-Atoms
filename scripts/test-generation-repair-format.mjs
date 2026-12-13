@@ -155,6 +155,25 @@ assert.equal(repeated.css, "p { color: red; } b { color: red; }");
 assert.equal(repeated.tsx, "privateA(VALUE) + privateB(VALUE);");
 console.log("PASS 前后文消歧只改指定原文，锚点失配或重复则拒绝，重试提示只含编辑序号、类型和定位建议");
 
+const same = { ...first, tsx: "first\r\n  identical\r\nsecond\r\n  identical\r\nend", css: "a{}\nb{}" };
+const numbered = webPrompt({ ...request, previous: same }, { error: "位置不唯一", byLine: true });
+assert.ok(numbered.byLine && numbered.system.includes("startLine") && numbered.system.includes("媒体查询"));
+assert.ok(numbered.system.includes(boundaries) && !numbered.system.includes("before + find"));
+assert.equal(JSON.parse(numbered.user).currentApp.tsx, "1|first\n2|  identical\n3|second\n4|  identical\n5|end");
+const target = { file: "tsx", startLine: 4, endLine: 4, lines: ["  updated"] };
+const numberedPatch = edits => applyEdits({ summary: "局部调整", edits }, same, numbered.byLine);
+const result = numberedPatch([target, { ...target, file: "css", startLine: 2, endLine: 2, lines: ["b{}", "c{}"] }]);
+assert.equal(result.tsx, "first\r\n  identical\r\nsecond\r\n  updated\r\nend");
+assert.equal(result.css, "a{}\nb{}\nc{}");
+for (const bad of [{ startLine: 0 }, { endLine: 8 }, { endLine: 3 }, { file: "other" },
+  { find: "identical" }, { lines: ["4|foo"] }, { lines: ["a\nb"] }]) {
+  rejects("patch", () => numberedPatch([{ ...target, ...bad }]));
+}
+rejects("patch", () => numberedPatch([target, { ...target, startLine: 3 }]));
+rejects("patch", () => numberedPatch([editValue]));
+rejects("patch", () => patch([target], same));
+console.log("PASS 重试按原始行号修改重复内容，保留换行和其他目标，拒绝越界、重叠及混合协议");
+
 const message = "Private error detail not for storage";
 assert.throws(() => applyRepair(first, message, {
   cause: "检查", summary: "说明", verification: "验证",

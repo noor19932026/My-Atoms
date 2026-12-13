@@ -18,6 +18,10 @@ const protocol = `你是产品设计师和前端工程师。交付在浏览器�
 修改时以现有文件为基础，只输出发生变化的完整代码块和 json。禁止省略号、TODO、伪代码和未实现的按钮。保留未要求变更的功能、布局和数据逻辑。
 保持源码精简，合理复用组件和绘图函数，优先保证主要交互、启动与重置流程完整且可靠。`;
 
+const layout = "仅调整布局或移动端适配时优先修改 CSS，用媒体查询、流式宽度和弹性布局。检查容器、子项和内联样式的固定宽度及最小宽度。必要时只给目标元素添加类名并移除冲突的内联约束，不改事件、计算和状态。";
+const lineProtocol = `基于带行号的原始源码重新完成最后一条修改。上一组修改全部作废，保留其他行为和设计。仅返回 JSON：
+{"summary":"本次修改说明","edits":[{"file":"css","startLine":3,"endLine":4,"lines":["替换后的完整行","下一行"]}]}
+tsx 和 css 独立从 1 编号，数字和竖线是行号标记。使用原文件中真实存在的首尾行号，替换范围包含两端。相同原文按周围组件语义确定位置，需改多处就分别列出，不确定时不要猜。lines 每项一行，保留缩进，不包含行号。只替换必要行，区间不可重叠，同一行多项修改合并成一项，最多 20 处。不要输出查找替换式补丁或整份应用。`;
 const editProtocol = `你是前端工程师。基于提供的当前 React 源码落实最后一条修改，保留其他行为与设计。仅输出 JSON 对象，无 Markdown。
 {"title":"保持或更新后的应用名","accent":"#六位颜色","summary":"简要说出改动和用法","edits":[{"file":"tsx","find":"原文件中唯一的连续原文","replace":"替代原文"}]}
 edits 使用 tsx 或 css，最多 20 处。首选单行且唯一的精确原文，连空格和引号都必须与原文相同，不要改写整个文件。每处 find 独立匹配原文件，不能相互重叠。新增内容通过替换锚点插入。不输出未变化的部分。用正确的 JSON 转义换行和引号，避免二次转义。标题和颜色变更也需落实到页面。无须修改时返回空数组。
@@ -84,7 +88,22 @@ function locate(source: string, find: string, target: string, before = "", after
   throw new WebOutputError("patch", target + "找不到原文，请从 currentApp 复制唯一且连续的 find，再提交整组 edits");
 }
 
-export function applyEdits(raw: unknown, previous: WebContent): WebContent {
+function lineSpan(source: string, edit: { startLine: number; endLine: number; lines: unknown }, eol: string) {
+  const { startLine, endLine, lines } = edit;
+  const rows = source.split("\n");
+  if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) ||
+      startLine < 1 || startLine > endLine || endLine > rows.length ||
+      Object.keys(edit).some(key => !["file", "startLine", "endLine", "lines"].includes(key)) ||
+      !Array.isArray(lines) || lines.some(line => typeof line !== "string" || /[\r\n]|^\s*\d+\|/.test(line))) {
+    throw new WebOutputError("patch", "替换行与原文件不匹配");
+  }
+  // 保留未命中区域的原始换行，所有区间都指向同一份原稿。
+  const start = rows.slice(0, startLine - 1).reduce((offset, row) => offset + row.length + 1, 0);
+  const end = start + rows.slice(startLine - 1, endLine).join("\n").replace(/\r$/, "").length;
+  return { start, end, replace: lines.join(eol) };
+}
+
+export function applyEdits(raw: unknown, previous: WebContent, byLine = false): WebContent {
   const reply = raw as { title?: unknown; accent?: unknown; summary?: unknown; edits?: unknown };
   if (!Array.isArray(reply?.edits) || reply.edits.length > 20 || typeof reply.summary !== "string") {
     throw new WebOutputError("patch", "请返回带修改摘要和 edits 数组的 JSON 补丁，最多 20 处");
@@ -96,14 +115,19 @@ export function applyEdits(raw: unknown, previous: WebContent): WebContent {
   const spans: { file: "tsx" | "css"; start: number; end: number; replace: string }[] = [];
   for (const [index, edit] of reply.edits.entries()) {
     const { file, before, after } = edit ?? {};
-    let { find, replace } = edit ?? {};
-    if ((file !== "tsx" && file !== "css") || typeof find !== "string" || !find.trim() || typeof replace !== "string")
+    if (file !== "tsx" && file !== "css") throw new WebOutputError("patch", "目标文件无效");
+    const source = file === "tsx" ? tsx : css;
+    const eol = source.includes("\r\n") ? "\r\n" : "\n";
+    if (byLine) {
+      spans.push({ file, ...lineSpan(source, edit, eol) });
+      continue;
+    }
+    let { find, replace } = edit;
+    if (typeof find !== "string" || !find.trim() || typeof replace !== "string")
       throw new WebOutputError("patch", "补丁需要 tsx 或 css 目标、非空 find 和字符串 replace");
     const target = "第 " + (index + 1) + " 项 " + file + " 补丁";
     if ([before, after].some(value => value !== undefined && (typeof value !== "string" || !value.trim())))
       throw new WebOutputError("patch", target + "的 before 和 after 必须为非空原文，未使用的锚点请省略");
-    const source = file === "tsx" ? tsx : css;
-    const eol = source.includes("\r\n") ? "\r\n" : "\n";
     // 仅在定位文本也有二次转义迹象时解码，保留正常字符串中的反斜杠。
     const lines = (value: string) => value.replace(/(?:\\r)?\\n(?=(?:\\r)?\\n|[ \t]|<\/?[a-zA-Z]|\})/g, "\n");
     if (!before && !after && !source.includes(find) && lines(find) !== find) {
@@ -115,11 +139,13 @@ export function applyEdits(raw: unknown, previous: WebContent): WebContent {
     replace = replace.replace(/\r?\n/g, eol);
     if (find === replace) continue;
     const { start, end } = locate(source, find, target, before, after);
-    if (spans.some(s => s.file === file && s.start < end && s.end > start))
-      throw new WebOutputError("patch", "补丁范围重叠，请合并相交的修改");
     spans.push({ file, start, end, replace });
   }
+  const boundary = { tsx: Infinity, css: Infinity };
   for (const { file, start, end, replace } of spans.sort((a, b) => b.start - a.start)) {
+    if (end > boundary[file] || start === boundary[file])
+      throw new WebOutputError("patch", "补丁范围重叠，请合并相交的修改");
+    boundary[file] = start;
     next[file] = next[file].slice(0, start) + replace + next[file].slice(end);
   }
   if (!next.summary || !next.tsx.trim() || (css.trim() && !next.css.trim()))
@@ -241,32 +267,35 @@ export type WebRequest = {
 
 export class WebFailure extends Error {}
 
-type Repair = { error: string; files?: WebContent };
+type Repair = { error: string; files?: WebContent; byLine?: boolean };
 
 export function webPrompt(request: WebRequest, repair?: Repair) {
   const { kind, prompt, context, previous } = request;
   // 首次编译失败也保留源码。补丁错误重试始终以原版本为基线，不放宽到全文覆盖。
   const base = repair?.files ?? previous;
+  const byLine = !!base && !!repair?.byLine;
+  const source = (text: string) => byLine
+    ? text.split(/\r?\n/).map((row, index) => (index + 1) + "|" + row).join("\n") : text;
   const user = JSON.stringify({
     previousRequests: context, currentApp: base && {
-      title: base.title, accent: base.accent, summary: base.summary, tsx: base.tsx, css: base.css,
+      title: base.title, accent: base.accent, summary: base.summary, tsx: source(base.tsx), css: source(base.css),
     },
     request: prompt,
-    repair: repair && (base
+    repair: byLine ? "上次补丁无法可靠应用，请按原始行号重新输出整组修改。" : repair && (base
       ? "针对 currentApp 修正上次失败，只给出必要的 JSON 补丁，优先短且唯一的定位行。校验提示："
       : "按原需求修复上次生成，严格输出规定的完整代码块。校验提示：") + repair.error,
   });
   const guidance = directions[kind] + "\n" + boundaries;
-  const system = (base ? editProtocol : protocol) + "\n" + guidance;
-  return { base, system, user };
+  const system = (base ? (byLine ? lineProtocol : editProtocol) + "\n" + layout : protocol) + "\n" + guidance;
+  return { base, system, user, byLine };
 }
 
 export async function writeWeb(request: WebRequest, repair?: Repair): Promise<WebContent> {
-  const { base, system, user } = webPrompt(request, repair);
+  const { base, system, user, byLine } = webPrompt(request, repair);
   try {
     if (base) {
       const patch = await chatJson({ system, user, maxTokens: 3600, timeoutMs: 100000 });
-      return applyEdits(patch, base);
+      return applyEdits(patch, base, byLine);
     }
     const text = await chatText({ system, user, maxTokens: 6500, timeoutMs: 160000 });
     return parseResponse(text, request.kind);
