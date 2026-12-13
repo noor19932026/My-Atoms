@@ -109,6 +109,7 @@ try {
   for (const file of [
     "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
+    "test-acceptance-ui-replay.mjs", "test-acceptance-service-lifecycle.mjs",
     "test-generation-repair-format.mjs", "test-generation-repair-build.mjs",
     "test-design-store.mjs", "test-design-agent.mjs", "test-design-handoff.mjs", "test-design-api.mjs",
   ]) {
@@ -120,6 +121,8 @@ try {
     await browserCheck("test-design-browser.py");
     await browserCheck("test-message-footer.py");
     await browserCheck("test-preview-log.py");
+    await browserCheck("test-acceptance-ui-replay-browser.py");
+    await browserCheck("test-acceptance-service-rules.py");
   }
   await stop(server);
   server = start();

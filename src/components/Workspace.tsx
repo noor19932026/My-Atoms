@@ -24,6 +24,8 @@ import { projectTitle, rememberProject } from "./studioState";
 import { shouldPlan } from "@/lib/design/intent";
 import { AnswerActions, Questions, useAnswers } from "./design/Question";
 import Acceptance from "./acceptance/Acceptance";
+import { appliedState } from "./acceptance/repair";
+import RepairStatus from "./acceptance/RepairStatus";
 
 const TERMINAL = new Set(["ready", "failed", "cancelled", "deployed"]);
 const tools = [
@@ -317,7 +319,7 @@ export default function Workspace(props: {
       setRelease(undefined);
       setFocus(false);
       setReading(window.matchMedia("(max-width: 820px)").matches);
-      setToast("修复方案已生成，请在对话中核对后应用。");
+      setToast("修复候选已生成，请先核对复测结果和代码差异。");
     } finally {
       posting.current = false;
       setRepairing(false);
@@ -517,6 +519,10 @@ export default function Workspace(props: {
             <div className="chat" aria-live="polite">
               {messages.map((line, index) => {
                 const result = results.get(index);
+                const repair = result?.version && appliedState(result.task, line.text);
+                const repairScope = repair && result?.version
+                  ? `V${versions.length - result.index} · ${result.version.id === project.draftVersionId ? "当前草稿" : "历史版本"}`
+                  : "";
                 const runId = line.runId || result?.task.id;
                 const source = web && result?.task.source && result.task.status === "ready"
                   ? webOrigin(result.task) : line.source;
@@ -530,6 +536,7 @@ export default function Workspace(props: {
                   </div>}
                   {result && <TaskSteps web={!!web} task={result.task} events={result.task.id === run?.id ? events : undefined}/>}
                   {line.role === "me" ? <UserMessage text={line.text}/> :
+                    repair ? <RepairStatus state={repair} scope={repairScope}/> :
                     !(showQuestions && questions.length === 1 && questions[0].question === line.text) &&
                       <div className="bubble">{line.text}</div>}
                   {result?.version && <VersionCard version={result.version} number={versions.length - result.index}
@@ -539,12 +546,13 @@ export default function Workspace(props: {
                   {showQuestions && <div className="project-questions" key={scope}>
                     <Questions draft={draft} locked={locked}/>
                   </div>}
-                  {line.role === "ai" && <MessageFooter text={line.text} task={result?.task}
+                  {line.role === "ai" && <MessageFooter text={repair ? [repair.label, repairScope, repair.detail].join("\n") : line.text} task={result?.task}
                     finishedAt={line.finishedAt} durationMs={line.durationMs}/>}
                 </div>;
               })}
               {responding && <div className="msg msg-me"><UserMessage text={sending}/></div>}
               {proposal && !responding && <ProposalCard modelEnabled={props.modelEnabled} web={!!web} proposal={proposal} base={versions.length}
+                currentVersionId={project.draftVersionId} onSync={() => void refresh().catch(showError)}
                 disabled={locked} waitingForAnswers={!!questions.length} recheck={recheck}
                 manage={manageRules} protection={protection} onAction={action => void review(action)} onEdit={() => {
                   if (!web) setInput(proposal.prompt);
@@ -566,7 +574,7 @@ export default function Workspace(props: {
               {messageError && <div className="request-error" role="alert">{messageError}
                 <button className="icon-btn" aria-label="关闭错误提示" onClick={() => setMessageError("")}><Icon name="close" size={15}/></button>
               </div>}
-              {busy && !running && !messageError && <RequestFeedback text={repairing ? "正在分析异常并验证修复方案…" : responding ? discussing ?
+              {busy && !running && !messageError && <RequestFeedback text={repairing ? "正在分析异常并检查修复候选…" : responding ? discussing ?
                 "正在整理需要确认的问题…" : answering ? "正在整理你的回答…" : "正在处理本轮需求…" : "正在提交…"}
                 detail={responding && (web || manual) ? "修改将在确认后应用，你可以继续体验当前版本。" : undefined}/>}
               {running && <div className="msg">
