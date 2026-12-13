@@ -97,6 +97,85 @@ def compute(page, root, paper):
     return result("passed", "两组输入均产生正确结果，已验证重新计算")
 
 
+def editor(root):
+    areas = root.locator("textarea:visible:not([readonly]):not([disabled]),[contenteditable=true]:visible")
+    if areas.count() == 1:
+        return areas.first
+    named = root.get_by_role("textbox", name=re.compile("输入|原文|源文本|input|source", re.I))
+    return named.first if named.count() == 1 else None
+
+
+def output(field):
+    # Never count the text we just typed as an application result. Include readonly output areas.
+    return field.evaluate("""input => {
+      const root = document.querySelector('#root');
+      const visible = el => el.checkVisibility({opacityProperty:true,visibilityProperty:true})
+        && el.getClientRects().length && !input.contains(el);
+      const text = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = walk.nextNode())) {
+        const el = n.parentElement;
+        if (!el.closest('textarea,button,script,style') && visible(el)) text.push(n.textContent);
+      }
+      for (const el of root.querySelectorAll('textarea,input[readonly]'))
+        if (visible(el)) text.push(el.value);
+      return text.join('');
+    }""")
+
+
+def json_format(page, root):
+    field = editor(root)
+    action = button(root, r"格式化|美化|排版|format|prettify")
+    if field is None or not action.count():
+        return result("skipped", "无法唯一定位 JSON 输入区或格式化按钮")
+    errors = re.compile(r"错误|失败|不合法|有误|无效|非法|异常|不正确|不是有效|请输入有效|invalid|error|unexpected|failed|expected", re.I)
+
+    def submit(value):
+        field.fill(value)
+        action.click()
+        page.wait_for_timeout(400)
+        return output(field)
+
+    def formatted(text, number):
+        return re.search(r'\{\s*\n[ \t]+"value"\s*:\s*' + str(number) + r'\s*\n\s*\}', text)
+
+    before = output(field)
+    first = submit('{"value":42}')
+    if formatted(before, 42):
+        return result("skipped", "操作前已有相同内容，无法识别结果来源")
+    if not formatted(first, 42):
+        return result("failed", "合法输入未显示带换行和缩进的 JSON 结果")
+    invalid = submit("{")
+    if re.search(r'"value"\s*:\s*42\b', invalid):
+        return result("failed", "输入不完整的 JSON 后仍显示上一次的格式化结果")
+    if len(errors.findall(invalid)) <= len(errors.findall(first)):
+        return result("failed", "输入不完整的 JSON 后没有新增可见错误提示")
+    recovered = submit('{"value":73}')
+    if not formatted(recovered, 73) or len(errors.findall(recovered)) > len(errors.findall(first)):
+        return result("failed", "改正后未显示新结果或错误提示未清除")
+    return result("passed", "合法输入格式化成功，非法输入提示错误并清除旧结果，改正后恢复")
+
+
+def characters(page, root):
+    field = editor(root)
+    if field is None:
+        return result("skipped", "无法定位文本输入框")
+    action = button(root, r"^统计$|^计算$|^count$")
+    for value in ("Atlas", "Nebula123", ""):
+        field.fill(value)
+        if action.count():
+            action.click()
+        page.wait_for_timeout(250)
+        text = output(field)
+        if not re.search(r"字符(?:总数|数|计数)?|characters?", text, re.I):
+            return result("skipped", "未识别明确的字符计数标签")
+        size = str(len(value))
+        if not re.search(r"(?:字符(?:总数|数|计数)?|character(?:s| count)?)\s*[:：]?\s*" + size +
+                         r"(?!\d)|(?<!\d)" + size + r"\s*(?:个字符|characters?)", text, re.I):
+            return result("failed", "文本经两次修改和清空，字符数未随输入正确更新")
+    return result("passed", "两次输入和清空后的字符数分别为 5、9 和 0")
+
+
 def run(browser, data):
     errors = set()
     # The opaque CSP sandbox already disallows service workers. Playwright's service_workers="block"
@@ -134,6 +213,10 @@ def run(browser, data):
                 checks[key] = switch(page, root, key == "flip")
             elif key in ("paper", "add"):
                 checks[key] = compute(page, root, key == "paper")
+            elif key == "json":
+                checks[key] = json_format(page, root)
+            elif key == "chars":
+                checks[key] = characters(page, root)
             elif key == "mobile":
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.wait_for_timeout(450)
