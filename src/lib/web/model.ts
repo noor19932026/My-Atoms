@@ -269,8 +269,41 @@ export class WebFailure extends Error {}
 
 type Repair = { error: string; files?: WebContent; byLine?: boolean };
 
+const styleProtocol = `只负责现有应用的样式增量。只输出 JSON 对象 {"summary":"调整的范围和效果","css":"直接追加到现有样式表末尾的新增规则"}。不要输出其他字段、Markdown、完整旧样式表、组件或查找替换指令。
+先查看现有组件结构和内联样式，再用真实存在的类名、属性或限定在目标容器内的结构选择器。检查祖先、子项、最小宽度和盒模型。响应式需求优先用媒体查询，必要时仅对被内联样式覆盖的属性加 !important。不能用隐藏内容、裁切溢出或禁用控件掩盖问题。保留未要求修改的外观、配色、功能和文字。不引入外部资源。`;
+
+// 仅对作者明确限定为视觉调整的已有草稿生效。复合或不确定的需求交给通用编辑器。
+function stylesOnly(prompt: string) {
+  const text = prompt.replace(/\s+/g, "");
+  if (!/(?:只|仅)(?:需要|需|要|允许|限于)?(?:修改|改动|优化|调整|更改|改|动|更新|处理)(?:(?:必要|相关|页面|移动端|界面|整体|视觉)的?){0,2}(?:布局|样式|排版|外观|配色|CSS)/i.test(text)) return false;
+  if (/不只|不仅|不要[只仅]|并非|撤销|回滚|恢复版本|取消方案|先别|讨论|解释|为什么|[？?]/.test(text) ||
+      /^(?:请)?(?:确认|发布|重试|应用方案|取消(?:上次|之前|[只仅]))/.test(text)) return false;
+  const changes = text.replace(/(?:不要|无需|不必|不)(?:新增|增加|添加|修改|改动|改变|调整|改|动|变更)/g, "");
+  return !/新增|增加|添加|加上|另加|移除功能|删除|实现|接入|支持|重写|重构|改名|重命名|点击后|跳转|导出|保存到|(?:标题|文案|名称|公式|逻辑)(?:改成|改为|换成|变成)|(?:改|调整|更新|变更|替换|重做|修复|优化)[^，。；]{0,10}(?:功能|逻辑|算法|计算方式|公式|交互|行为|数据|事件|文案|文本|标题内容)/.test(changes);
+}
+
+export function applyStyles(raw: unknown, previous: WebContent): WebContent {
+  const reply = raw as { summary?: unknown; css?: unknown };
+  if (!reply || typeof reply.css !== "string" || typeof reply.summary !== "string" || !reply.summary.trim() ||
+      Object.keys(reply).some(key => key !== "summary" && key !== "css")) {
+    throw new WebOutputError("patch", "请仅返回本次新增的样式规则和修改说明。");
+  }
+  const css = reply.css.trim();
+  if (!css.includes("{") || !css.endsWith("}") || /<\/?style\b|@import\b|\x60{3}/i.test(css) ||
+      previous.css.trim().endsWith(css)) {
+    throw new WebOutputError("patch", "请给出完整、有效且有实际变化的新增样式规则。");
+  }
+  return { ...previous, summary: reply.summary.trim().slice(0, 300), css: previous.css + "\n" + css };
+}
+
 export function webPrompt(request: WebRequest, repair?: Repair) {
   const { kind, prompt, context, previous } = request;
+  if (previous && stylesOnly(prompt)) {
+    // 即使首次增量编译失败，也从原稿重新追加，禁止切回 JSX 或沿用失败样式。
+    return { base: previous, byLine: false, styleOnly: true, system: styleProtocol + "\n" + boundaries,
+      user: JSON.stringify({ request: prompt, tsx: previous.tsx, css: previous.css, accent: previous.accent,
+        repair: repair?.error }) };
+  }
   // 首次编译失败也保留源码。补丁错误重试始终以原版本为基线，不放宽到全文覆盖。
   const base = repair?.files ?? previous;
   const byLine = !!base && !!repair?.byLine;
@@ -287,15 +320,15 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
   });
   const guidance = directions[kind] + "\n" + boundaries;
   const system = (base ? (byLine ? lineProtocol : editProtocol) + "\n" + layout : protocol) + "\n" + guidance;
-  return { base, system, user, byLine };
+  return { base, system, user, byLine, styleOnly: false };
 }
 
 export async function writeWeb(request: WebRequest, repair?: Repair): Promise<WebContent> {
-  const { base, system, user, byLine } = webPrompt(request, repair);
+  const { base, system, user, byLine, styleOnly } = webPrompt(request, repair);
   try {
     if (base) {
       const patch = await chatJson({ system, user, maxTokens: 3600, timeoutMs: 100000 });
-      return applyEdits(patch, base, byLine);
+      return styleOnly ? applyStyles(patch, base) : applyEdits(patch, base, byLine);
     }
     const text = await chatText({ system, user, maxTokens: 6500, timeoutMs: 160000 });
     return parseResponse(text, request.kind);
