@@ -113,6 +113,8 @@ export interface Diagnostic {
 
 export interface Exchange {
   id: string;
+  /** 未核实的答复仍可展示，但不可作为后续会话的依据。 */
+  memoryEligible?: boolean;
   ts: number;
   durationMs?: number;
   prompt: string;

@@ -96,7 +96,7 @@ const resultSchema = versionSchema.extend({
 });
 
 // Rebuild answers from server-owned revisions. A reset is private metadata, never part of the public session.
-function activeHistory(sql: DatabaseSync, session: DesignSession): DiscussionTurn[] {
+function activeHistory(sql: DatabaseSync, session: Pick<DesignSession, "id" | "revision">): DiscussionTurn[] {
   const rows = sql.prepare(`SELECT v.body,m.text FROM requirement_versions v JOIN design_messages m
     ON m.sid=v.sid AND m.revision=v.revision AND m.role='user'
     WHERE v.sid=? AND v.revision<=? ORDER BY v.revision DESC`).iterate(session.id, session.revision);
@@ -155,6 +155,26 @@ export function getFrozenPrompt(owner: string, projectId: string) {
   if (!row?.build_prompt) return;
   const version = versionSchema.parse(JSON.parse(String(row.body)));
   if (version.source === "llm") return { prompt: String(row.build_prompt), kind: version.brief.kind };
+}
+
+// 仅供已授权项目读取。关联当前作者、项目和首次任务，不导出 build_prompt 或切换目标前的消息。
+export function approvedDiscussion(projectId: string) {
+  const sql = db();
+  const row = sql.prepare(`SELECT s.id,s.revision,v.body FROM design_sessions s
+    JOIN projects p ON p.id=s.pid AND p.owner=s.owner AND p.slug=s.slug
+    JOIN runs r ON r.pid=p.id AND r.id=s.run
+    JOIN requirement_versions v ON v.sid=s.id AND v.revision=s.approved_revision
+    WHERE s.pid=? AND s.status='handed_off' AND s.revision=s.approved_revision`).get(projectId);
+  if (!row) return;
+  try {
+    const approved = versionSchema.parse(JSON.parse(String(row.body)));
+    if (approved.source !== "llm" || approved.questions.length || approved.brief.openQuestions.length) return;
+    const history = activeHistory(sql, { id: String(row.id), revision: Number(row.revision) });
+    return { brief: approved.brief, history };
+  } catch (error) {
+    if (error instanceof SyntaxError || error instanceof z.ZodError || error instanceof DesignError) return;
+    throw error;
+  }
 }
 
 export function listSessions(owner: string) {

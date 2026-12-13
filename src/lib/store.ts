@@ -538,6 +538,20 @@ export function listVersions(pid: string): VersionSummary[] {
     .map(readSummary).filter(present);
 }
 
+// 不调用 listRuns 的过期任务回收逻辑。项目记忆只读，未提交的需求不能变成历史事实。
+export function committedRequests(pid: string) {
+  const rows = db().prepare(`SELECT ${runColumns} FROM runs WHERE pid=? AND active=0
+    AND id IN (SELECT run FROM versions WHERE pid=?) ORDER BY rowid`).all(pid, pid);
+  return new Map(rows.map(readRun).filter(present).filter(r => r.status === "ready" || r.status === "deployed")
+    .map(r => [r.id, r]));
+}
+
+export function hasProjectDiscussion(pid: string) {
+  const sql = db();
+  return !!sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='design_sessions'").get() &&
+    !!sql.prepare("SELECT 1 FROM design_sessions WHERE pid=? AND status='handed_off'").get(pid);
+}
+
 export function getVersion(pid: string, id: string): Version | null {
   const row = db().prepare(`SELECT v.* FROM versions v JOIN runs r ON r.id=v.run AND r.pid=v.pid
     WHERE v.pid=? AND v.id=?`).get(pid, id);
