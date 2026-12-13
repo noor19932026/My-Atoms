@@ -4,7 +4,8 @@ import { BuildError } from "../builder";
 import * as store from "../store";
 import { buildWeb, describeBuildFailure, webFiles } from "./build";
 import { needsService, offlineHint, serviceHint } from "./intent";
-import { WebFailure, WebOutputError, writeWeb } from "./model";
+import { WebFailure, WebOutputError, needsMobileCheck, writeWeb } from "./model";
+import { checkMobileCandidate } from "../qa/service";
 import type { WebContent, WebKind } from "./types";
 
 function definition(web: WebContent): Spec {
@@ -74,6 +75,15 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
       if (run) announceBuild(run, web, !!correction?.files, correction?.issue);
       const files = webFiles(web);
       const artifact = await buildWeb(files);
+      if (previous && needsMobileCheck(prompt)) {
+        const result = await checkMobileCandidate(artifact, web);
+        if (result?.status === "failed") {
+          throw new WebOutputError("layout", "手机预览未通过。" + result.detail + "。请核对容器与控件的宽度。");
+        }
+        if (result?.status !== "passed") {
+          web = { ...web, summary: "手机布局待人工复测。" + web.summary };
+        }
+      }
       return { spec: definition(web), files, source: "llm" as const, artifact };
     } catch (error) {
       const issue = generationIssue(error);
@@ -95,7 +105,7 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
         ]);
       }
       // 有完整文件时仅纠正候选的局部错误；无效补丁始终从可信的原稿重新定位。
-      correction = { issue, files: error instanceof BuildError ? web : undefined };
+      correction = { issue, files: error instanceof BuildError || issue.code === "layout" ? web : undefined };
     }
   }
 }

@@ -10,9 +10,10 @@ const hook = registerHooks({
     return next(name, ctx);
   },
 });
-const [{ buildWeb, webFiles }, { prepareReplay, verifyReplay }, { PatchIssue }, { repairSummary }] = await Promise.all([
+const [{ buildWeb, webFiles }, { prepareReplay, verifyReplay }, { PatchIssue }, { repairSummary },
+  { checkMobileCandidate }] = await Promise.all([
   import("../src/lib/web/build.ts"), import("../src/lib/web/replay.ts"), import("../src/lib/web/repair-patch.ts"),
-  import("../src/lib/orchestrator.ts"),
+  import("../src/lib/orchestrator.ts"), import("../src/lib/qa/service.ts"),
 ]);
 hook.deregister();
 
@@ -124,3 +125,16 @@ for (const [label, lines, reason] of [
   }, label);
   console.log("PASS 拦截无效候选 · " + label);
 }
+
+// 编译成功的 CSS 可能仍然没有覆盖内联最小宽度。复用生产候选检查，不写入项目或验收记录。
+const narrow = {
+  ...fixed.web,
+  tsx: fixed.web.tsx.replace("<main>", "<main style={{ minWidth: 900 }}>"),
+  css: "main { box-sizing: border-box; max-width: 100%; }",
+};
+const overflow = await checkMobileCandidate(await buildWeb(webFiles(narrow)), narrow);
+assert.equal(overflow.status, "failed");
+assert.match(overflow.detail, /main 宽 900px，最小宽度 900px/);
+narrow.css += "main { min-width: 0 !important; }";
+assert.equal((await checkMobileCandidate(await buildWeb(webFiles(narrow)), narrow)).status, "passed");
+console.log("PASS 窄屏候选检查识别内联最小宽度造成的溢出，并放行实际生效的样式");

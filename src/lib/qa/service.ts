@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { digest, getArtifact, getRun, getVersion } from "../store";
 import { getFrozenPrompt } from "../design/store";
 import { webResponse } from "../web/render";
+import type { BuildArtifact } from "../builder";
 
 const names = {
   load: "应用加载", cue: "切换提词并返回", paper: "核对用纸量", add: "核对两次加法",
@@ -150,6 +151,18 @@ function runBrowser(html: string, policy: string, checks: Check[]): Promise<Chec
     });
     child.stdin.end(JSON.stringify({ html, policy, checks: checks.map(c => c.id) }));
   });
+}
+
+// 仅检查未确认的内存产物。不创建报告，不写入当前草稿，也不读取项目数据。
+export async function checkMobileCandidate(artifact: BuildArtifact, web: { title: string; accent: string }) {
+  const page = webResponse({ artifact, title: web.title, accent: web.accent }, true);
+  const policy = page.headers.get("content-security-policy");
+  if (!page.ok || !policy) return null;
+  const requested: Check[] = (["load", "mobile"] as const).map(id => ({ id, title: names[id], status: "pending" }));
+  const html = await page.text();
+  const checks = await runBrowser(html, policy, requested).catch(() => null);
+  if (!checks) return null;
+  return checks[0].status === "passed" ? checks[1] : checks[0];
 }
 
 async function execute(owner: string, pid: string, job: Report) {

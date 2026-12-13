@@ -224,7 +224,24 @@ def run(browser, data):
                   [...r.querySelectorAll('button,input,textarea,canvas')].filter(n => n.checkVisibility())
                     .every(n => {const b=n.getBoundingClientRect();return b.left>=-1 && b.right<=innerWidth+1}) &&
                   !!r.querySelector('*') && r.getBoundingClientRect().width > 0""")
-                checks[key] = result("passed", "390px 宽度无横向溢出") if fits else result("failed", "窄屏内容缺失或横向溢出")
+                if fits:
+                    checks[key] = result("passed", "390px 宽度无横向溢出")
+                else:
+                    # Only a known element name and numeric geometry leave the sandbox.
+                    box = root.evaluate("""root => {
+                      for (const el of root.querySelectorAll('main,section,article,form,div,button,input,textarea,canvas')) {
+                        const b = el.getBoundingClientRect();
+                        if (b.width <= innerWidth + 1 || !el.checkVisibility()) continue;
+                        const minimum = parseFloat(getComputedStyle(el).minWidth);
+                        return [el.localName, Math.round(b.width), Math.round(minimum) || 0];
+                      }
+                    }""")
+                    detail = "窄屏内容缺失或横向溢出"
+                    if (isinstance(box, list) and len(box) == 3 and isinstance(box[0], str)
+                            and box[0] in ("main", "section", "article", "form", "div", "button", "input", "textarea", "canvas")
+                            and all(isinstance(x, int) and 0 <= x < 100000000 for x in box[1:])):
+                        detail += f"。390px 视口中 {box[0]} 宽 {box[1]}px，最小宽度 {box[2]}px"
+                    checks[key] = result("failed", detail)
         except TimeoutError:
             checks[key] = result("failed", "目标控件超时或被遮挡，无法完成操作")
         except Error:
