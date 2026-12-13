@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import StudioDialog from "../StudioDialog";
 import { Icon } from "../StudioIcons";
-import { inProgress, outcome, readReport, repairDraft, type Report } from "./report";
+import { inProgress, interrupted, outcome, readReport, repairDraft, type Report } from "./report";
 import styles from "./Acceptance.module.css";
 
 const titles = {
   queued: "等待验收", running: "正在验收", passed: "全部通过", failed: "验收失败", needs_review: "需要复核",
+  superseded: "验收已失效", timed_out: "验收已超时",
 };
 const labels = { pending: "待检查", passed: "通过", failed: "失败", skipped: "未验证" };
 const time = new Intl.DateTimeFormat("zh-CN", {
@@ -33,7 +34,14 @@ function Results({ report, previous }: { report: Report; previous: Report | null
   const unverified = checks.length - passed - failed - pending;
   const status = outcome(report);
   const finished = running ? undefined : report.finishedAt;
-  const prior = previous && !running ? new Map(previous.checks.map(item => [item.id, item.status])) : undefined;
+  if (interrupted(report)) return <div className={styles.summary} data-status={status} role="status">
+    <strong><Icon name="history"/>{titles[status]}</strong>
+    <p>{status === "superseded" ? "草稿或任务已变更，旧结果不再适用。请重新验收当前版本。" :
+      "任务未在规定时间内完成，无法确认检查结果。请重新验收。"}</p>
+    <small>开始于 {time.format(report.startedAt)} · 北京时间</small>
+  </div>;
+  const prior = previous && !interrupted(previous) && !running
+    ? new Map(previous.checks.map(item => [item.id, item.status])) : undefined;
   return <>
     <div className={styles.summary} data-status={status} role="status">
       <strong>{running ? <i className="spinner"/> : <Icon name={status === "passed" ? "check" : "plan"}/>}

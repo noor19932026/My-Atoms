@@ -8,7 +8,7 @@ const hook = registerHooks({
     return next(name, ctx);
   },
 });
-const { parseResponse, applyEdits, webPrompt, WebOutputError, boundaries } = await import("../src/lib/web/model.ts");
+const { parseResponse, applyEdits, applyStyles, needsMobileCheck, webPrompt, WebOutputError, boundaries } = await import("../src/lib/web/model.ts");
 const { applyRepair, PatchIssue } = await import("../src/lib/web/repair-patch.ts");
 hook.deregister();
 
@@ -102,6 +102,107 @@ rejects("patch", () => patch([update("VALUE", "NEW")], { ...first, tsx: tsx + ts
 rejects("patch", () => applyEdits({ ...metadata, tsx, css }, first));
 rejects("patch", () => applyEdits({ summary: "修改", accent: "red", edits: [] }, first));
 console.log("PASS 补丁兼容 CRLF 和跨行缩进，拒绝重叠、歧义及非法文件，空修改保持原稿");
+
+const repeated = Object.freeze({
+  ...first, tsx: "privateA(VALUE) + privateB(VALUE);", css: "p { color: red; } b { color: red; }",
+});
+const editValue = update("VALUE", "NEXT");
+const after = patch([{ ...editValue, after: ") +" }], repeated);
+assert.equal(after.tsx, "privateA(NEXT) + privateB(VALUE);");
+const before = patch([{ ...editValue, before: "privateB(" }], repeated);
+assert.equal(before.tsx, "privateA(VALUE) + privateB(NEXT);");
+const both = patch([
+  { ...editValue, before: "privateA(" },
+  { ...update("red", "blue", "css"), before: "b { color: " },
+  { ...editValue, after: ");" },
+], repeated);
+assert.equal(both.tsx, "privateA(NEXT) + privateB(NEXT);");
+assert.equal(both.css, "p { color: red; } b { color: blue; }");
+
+// 单侧仍有两个候选，组合才唯一。锚点也可以包含正则特殊字符。
+const paired = { ...first, tsx: "a.*(VALUE)x a.*(VALUE)y b.*(VALUE)y" };
+const pair = { ...editValue, before: "a.*(", after: ")y" };
+assert.equal(patch([pair], paired).tsx, "a.*(VALUE)x a.*(NEXT)y b.*(VALUE)y");
+rejects("patch", () => patch([{ ...editValue, before: pair.before }], paired));
+rejects("patch", () => patch([{ ...editValue, after: pair.after }], paired));
+rejects("patch", () => patch([{ ...editValue, before: "privateA(", after: ");" }], repeated));
+rejects("patch", () => patch([{ ...editValue, before: "stale" }]));
+rejects("patch", () => patch([{ ...editValue, before: "privateB( " }], repeated));
+rejects("patch", () => patch([pair, pair], paired));
+for (const invalid of [null, 2, [], {}, " ", ""]) {
+  rejects("patch", () => patch([{ ...editValue, after: invalid }]));
+}
+const mixed = { ...first, tsx: "one\n  x()\n  y()\ntwo\r\n  x()\r\n  y()\r\nend" };
+const multiline = update("x()\n  y()", "a()\n  b()");
+rejects("patch", () => patch([multiline], mixed));
+assert.equal(patch([{ ...multiline, before: "two\n  ", after: "\nend" }], mixed).tsx,
+  "one\n  x()\n  y()\ntwo\r\n  a()\r\n  b()\r\nend");
+rejects("patch", () => patch([{ ...update("x()\ny()", "z()"), before: "two\n  " }], mixed));
+
+assert.throws(() => patch([update("red", "cyan", "css"), editValue], repeated), error =>
+  error instanceof WebOutputError && error.code === "patch" && error.message.includes("css"));
+assert.throws(() => patch([update("p {", "span {", "css"), editValue], repeated), error => {
+  assert.ok(error instanceof WebOutputError && error.code === "patch");
+  assert.match(error.message, /第 2 项 tsx.*不唯一.*before.*after/);
+  assert.doesNotMatch(error.message, /privateA|privateB|VALUE|NEXT|src\/|\.tsx/);
+  const retry = webPrompt({ ...request, previous: repeated }, { error: error.message });
+  assert.equal(retry.base, repeated);
+  assert.ok(retry.system.includes("before") && retry.system.includes("after") && retry.system.includes(boundaries));
+  assert.ok(JSON.parse(retry.user).repair.includes(error.message));
+  return true;
+});
+assert.equal(repeated.css, "p { color: red; } b { color: red; }");
+assert.equal(repeated.tsx, "privateA(VALUE) + privateB(VALUE);");
+console.log("PASS 前后文消歧只改指定原文，锚点失配或重复则拒绝，重试提示只含编辑序号、类型和定位建议");
+
+const same = { ...first, tsx: "first\r\n  identical\r\nsecond\r\n  identical\r\nend", css: "a{}\nb{}" };
+const numbered = webPrompt({ ...request, previous: same }, { error: "位置不唯一", byLine: true });
+assert.ok(numbered.byLine && numbered.system.includes("startLine") && numbered.system.includes("媒体查询"));
+assert.ok(numbered.system.includes(boundaries) && !numbered.system.includes("before + find"));
+assert.equal(JSON.parse(numbered.user).currentApp.tsx, "1|first\n2|  identical\n3|second\n4|  identical\n5|end");
+const target = { file: "tsx", startLine: 4, endLine: 4, lines: ["  updated"] };
+const numberedPatch = edits => applyEdits({ summary: "局部调整", edits }, same, numbered.byLine);
+const result = numberedPatch([target, { ...target, file: "css", startLine: 2, endLine: 2, lines: ["b{}", "c{}"] }]);
+assert.equal(result.tsx, "first\r\n  identical\r\nsecond\r\n  updated\r\nend");
+assert.equal(result.css, "a{}\nb{}\nc{}");
+for (const bad of [{ startLine: 0 }, { endLine: 8 }, { endLine: 3 }, { file: "other" },
+  { find: "identical" }, { lines: ["4|foo"] }, { lines: ["a\nb"] }]) {
+  rejects("patch", () => numberedPatch([{ ...target, ...bad }]));
+}
+rejects("patch", () => numberedPatch([target, { ...target, startLine: 3 }]));
+rejects("patch", () => numberedPatch([editValue]));
+rejects("patch", () => patch([target], same));
+console.log("PASS 重试按原始行号修改重复内容，保留换行和其他目标，拒绝越界、重叠及混合协议");
+
+const visual = { ...request, previous: repeated, prompt: "保留原有的加法功能和配色。更新需求：取消先前固定宽度的要求。容器宽度随屏幕缩放，最大宽度 1200，手机宽度下标签和控件单列显示，禁止横向溢出。仅改必要的布局和样式。" };
+for (const repair of [undefined, { error: "样式未闭合", files: failed }, { error: "输出无效", byLine: true }]) {
+  const plan = webPrompt(visual, repair);
+  assert.ok(plan.styleOnly && !plan.byLine && plan.system.includes("!important") && plan.system.includes(boundaries));
+  assert.equal(plan.base, repeated);
+  assert.equal(JSON.parse(plan.user).css, repeated.css);
+}
+assert.ok(webPrompt({ ...visual, prompt: "只调整移动端布局，不修改业务逻辑。" }).styleOnly);
+assert.equal(webPrompt({ ...visual, previous: undefined }).styleOnly, false);
+for (const prompt of ["把页面改成单列", "仅改样式，另外添加计算按钮", "只改布局并修复计算逻辑",
+  "不只修改样式", "先讨论是否只改布局", "确认", "取消方案", "发布草稿", "回滚到仅改样式的版本",
+  "确认仅改样式的方案", "撤销只改样式的方案", "只改布局，同时把标题改成新名字"]) {
+  assert.equal(webPrompt({ ...visual, prompt }).styleOnly, false, prompt);
+}
+assert.ok(needsMobileCheck(visual.prompt));
+assert.equal(needsMobileCheck("仅改布局，桌面不需要适配手机"), false);
+assert.equal(needsMobileCheck("仅改样式，换一个配色"), false);
+assert.equal(needsMobileCheck("手机端新增统计功能"), false);
+const style = { summary: "调整间距", css: "@media (max-width: 600px) { main { gap: 8px !important; } }" };
+assert.deepEqual(applyStyles(style, repeated), { ...repeated, summary: style.summary, css: repeated.css + "\n" + style.css });
+const failedStyle = applyStyles(style, repeated);
+const retryStyle = webPrompt(visual, { error: "宽度超限", files: failedStyle });
+assert.equal(JSON.parse(retryStyle.user).rejectedCss, style.css);
+assert.equal(retryStyle.base, repeated);
+for (const invalid of [{ title: "X" }, { tsx: "X" }, { edits: [] }, { accent: "#aaa" }, { css: "" },
+  { css: repeated.css }, { css: "main{" }, { css: '@import "external"; p{}' }]) {
+  rejects("patch", () => applyStyles({ ...style, ...invalid }, repeated));
+}
+console.log("PASS 明确限定样式时只追加 CSS，重试保留原稿，混合功能和控制指令不切换协议");
 
 const message = "Private error detail not for storage";
 assert.throws(() => applyRepair(first, message, {

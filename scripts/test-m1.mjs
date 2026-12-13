@@ -123,7 +123,9 @@ try {
   for (const file of [
     "test-config.mjs", "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
+    "test-acceptance-ui-replay.mjs", "test-acceptance-service-lifecycle.mjs",
     "test-generation-repair-format.mjs", "test-generation-repair-build.mjs",
+    ...(process.argv.includes("--browser") ? ["test-generation-repair-replay.mjs"] : []),
     "test-design-store.mjs", "test-design-agent.mjs", "test-design-handoff.mjs", "test-design-api.mjs",
   ]) {
     const task = spawn(process.execPath, ["scripts/" + file], { env, windowsHide: true, stdio: "inherit" });
@@ -134,6 +136,8 @@ try {
     await browserCheck("test-design-browser.py");
     await browserCheck("test-message-footer.py");
     await browserCheck("test-preview-log.py");
+    await browserCheck("test-acceptance-ui-replay-browser.py");
+    await browserCheck("test-acceptance-service-rules.py");
   }
   await stop(server);
   env.ATOMS_DISABLE_COMPARE = "1";

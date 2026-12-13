@@ -6,15 +6,17 @@ import { digest, getArtifact, getRun, getVersion } from "../store";
 import { getFrozenPrompt } from "../design/store";
 import { webResponse } from "../web/render";
 import { browserEnvironment, pythonExecutable } from "./python";
+import type { BuildArtifact } from "../builder";
 
 const names = {
   load: "应用加载", cue: "切换提词并返回", paper: "核对用纸量", add: "核对两次加法",
+  json: "格式化、错误提示与恢复", chars: "字符计数与清空",
   flip: "翻牌与还原", unknown: "核心操作", mobile: "手机布局", runtime: "运行异常",
 };
 type Rule = keyof typeof names;
 type Check = { id: Rule; title: string; status: "pending" | "passed" | "failed" | "skipped"; detail?: string };
 type Report = {
-  id: string; versionId: string; status: "queued" | "running" | "passed" | "failed" | "needs_review";
+  id: string; versionId: string; status: "queued" | "running" | "passed" | "failed" | "needs_review" | "superseded" | "timed_out";
   checks: Check[]; startedAt: number; finishedAt?: number;
 };
 
@@ -25,6 +27,9 @@ function rules(text: string): Rule[] {
       /向上取整|不足.{0,5}页|单独装订/.test(text)) found.push("paper");
   if (/加法|两数之和|两个数.{0,4}相加/.test(text)) found.push("add");
   if (/翻牌|翻面|翻转卡|正反面|闪卡|flashcard/i.test(text)) found.push("flip");
+  if (/json.{0,32}(?:格式化|美化|排版|缩进|format|prettify)|(?:格式化|美化|排版|缩进|format|prettify).{0,32}json/i.test(text))
+    found.push("json");
+  if (/字符(?:数|统计|计数)|统计.{0,8}字符|character count/i.test(text)) found.push("chars");
   return found;
 }
 
@@ -57,6 +62,7 @@ function transaction<T>(fn: (db: DatabaseSync) => T) {
         owner TEXT, pid TEXT, version TEXT, job TEXT UNIQUE, body TEXT NOT NULL,
         PRIMARY KEY(owner,pid,version));
       BEGIN IMMEDIATE;`);
+    settleInactive(db);
     const value = fn(db);
     db.exec("COMMIT");
     return value;
@@ -80,7 +86,31 @@ function unavailable(job: Report, detail: string) {
   return finish(job, job.checks.map(c => ({ ...c, status: "skipped", detail })));
 }
 
-// Compare-and-set by job ID and draft inside the same database transaction as the project check.
+const leaseMs = 60_000;
+class BrowserTimeout extends Error {}
+
+function interrupted(report: Report, status: "superseded" | "timed_out"): Report {
+  const detail = status === "superseded" ? "草稿已更新，旧版验收停止" : "验收超时或中断，请重新运行";
+  return { ...unavailable(report, detail), status };
+}
+
+// 在读取、抢占名额和回写结果前清理，包括重启前留下的其他版本。
+// 版本变更优先于超时。只更新仍然持有原任务 ID 的记录，绝不转存到新草稿。
+function settleInactive(db: DatabaseSync) {
+  const now = Date.now();
+  const active = db.prepare(`SELECT q.owner,q.pid,q.version,q.job,q.body,
+    CASE WHEN json_valid(p.body) THEN json_extract(p.body,'$.draftVersionId') END AS currentVersion
+    FROM qa_reports q LEFT JOIN projects p ON p.id=q.pid AND p.owner=q.owner
+    WHERE CASE WHEN json_valid(q.body) THEN json_extract(q.body,'$.status') END IN ('queued','running')`).all();
+  for (const row of active) {
+    const report: Report = JSON.parse(String(row.body));
+    const stale = row.version !== row.currentVersion;
+    if (!stale && Number.isFinite(report.startedAt) && now - report.startedAt < leaseMs) continue;
+    const closed = interrupted(report, stale ? "superseded" : "timed_out");
+    db.prepare("UPDATE qa_reports SET body=? WHERE owner=? AND pid=? AND version=? AND job=?")
+      .run(JSON.stringify(closed), row.owner, row.pid, row.version, row.job);
+  }
+}
 function save(owner: string, pid: string, next: Report) {
   return transaction(db => {
     if (draft(db, owner, pid)?.version !== next.versionId) return false;
@@ -99,12 +129,13 @@ function runBrowser(html: string, policy: string, checks: Check[]): Promise<Chec
       { env, windowsHide: true, timeout: 45000, killSignal: "SIGKILL", stdio: ["pipe", "pipe", "ignore"] });
     let output = "";
     child.on("error", reject);
-    child.stdin.on("error", reject);
+    child.stdin.on("error", err => reject(child.killed ? new BrowserTimeout() : err));
     child.stdout.setEncoding("utf8").on("data", part => {
       output += part;
       if (output.length > 8192) child.kill("SIGKILL");
     });
     child.on("close", code => {
+      if (child.killed) return reject(new BrowserTimeout());
       try {
         if (code !== 0) throw Error();
         const rows = JSON.parse(output);
@@ -117,6 +148,18 @@ function runBrowser(html: string, policy: string, checks: Check[]): Promise<Chec
     });
     child.stdin.end(JSON.stringify({ html, policy, checks: checks.map(c => c.id) }));
   });
+}
+
+// 仅检查未确认的内存产物。不创建报告，不写入当前草稿，也不读取项目数据。
+export async function checkMobileCandidate(artifact: BuildArtifact, web: { title: string; accent: string }) {
+  const page = webResponse({ artifact, title: web.title, accent: web.accent }, true);
+  const policy = page.headers.get("content-security-policy");
+  if (!page.ok || !policy) return null;
+  const requested: Check[] = (["load", "mobile"] as const).map(id => ({ id, title: names[id], status: "pending" }));
+  const html = await page.text();
+  const checks = await runBrowser(html, policy, requested).catch(() => null);
+  if (!checks) return null;
+  return checks[0].status === "passed" ? checks[1] : checks[0];
 }
 
 async function execute(owner: string, pid: string, job: Report) {
@@ -146,15 +189,10 @@ export function acceptance(owner: string, pid: string, expected?: string) {
     if (typeof versionId !== "string") return { report: null };
     const row = db.prepare("SELECT body FROM qa_reports WHERE owner=? AND pid=? AND version=?")
       .get(owner, pid, versionId);
-    let report: Report | null = row ? JSON.parse(String(row.body)) : null;
-    if (report && !report.finishedAt) {
-      if (Date.now() - report.startedAt < 60000) return { report };
-      report = unavailable(report, "验收已中断，请重新运行");
-      db.prepare("UPDATE qa_reports SET body=? WHERE job=?").run(JSON.stringify(report), report.id);
-    }
-    if (!expected) return { report };
-    const busy = db.prepare(`SELECT count(*) n FROM qa_reports WHERE json_extract(body,'$.finishedAt') IS NULL
-      AND json_extract(body,'$.startedAt')>?`).get(Date.now() - 60000);
+    const report: Report | null = row ? JSON.parse(String(row.body)) : null;
+    if (!expected || (report && !report.finishedAt)) return { report };
+    const busy = db.prepare(`SELECT count(*) n FROM qa_reports
+      WHERE CASE WHEN json_valid(body) THEN json_extract(body,'$.status') END IN ('queued','running')`).get();
     if (Number(busy?.n) >= 2) return { error: "浏览器正在验收其他项目，请稍后重试" };
     start = { id: randomUUID(), versionId, status: "queued", startedAt: Date.now(),
       checks: plan(pid, versionId, approved) };
@@ -163,8 +201,15 @@ export function acceptance(owner: string, pid: string, expected?: string) {
     return { report: start };
   });
   const job = start;
-  if (job) void execute(owner, pid, job).catch(() => {
-    save(owner, pid, unavailable(job, "请检查 Python、Playwright 和 Chromium 是否可用，或重试超时任务"));
-  }).catch(() => { /* A failed database write expires on the next read. */ });
+  if (job) {
+    const timeout = setTimeout(() => {
+      try { save(owner, pid, interrupted(job, "timed_out")); } catch { /* 下次读取时重试清理 */ }
+    }, leaseMs);
+    timeout.unref();
+    void execute(owner, pid, job).catch(error => {
+      save(owner, pid, error instanceof BrowserTimeout ? interrupted(job, "timed_out") :
+        unavailable(job, "请检查 Python、Playwright 和 Chromium 是否可用"));
+    }).then(() => clearTimeout(timeout)).catch(() => { /* 写入中断由计时器或下次读取收尾 */ });
+  }
   return response;
 }

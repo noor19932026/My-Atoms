@@ -4,7 +4,8 @@ import { BuildError } from "../builder";
 import * as store from "../store";
 import { buildWeb, describeBuildFailure, webFiles } from "./build";
 import { needsService, offlineHint, serviceHint } from "./intent";
-import { WebFailure, WebOutputError, writeWeb } from "./model";
+import { WebFailure, WebOutputError, needsMobileCheck, writeWeb } from "./model";
+import { checkMobileCandidate } from "../qa/service";
 import type { WebContent, WebKind } from "./types";
 
 function definition(web: WebContent): Spec {
@@ -64,7 +65,9 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
   for (;;) {
     let web: WebContent | undefined;
     try {
-      web = await writeWeb(request, correction && { error: correction.issue.message, files: correction.files });
+      web = await writeWeb(request, correction && {
+        error: correction.issue.message, files: correction.files, byLine: correction.issue.code === "patch",
+      });
       if (previous && web.tsx === previous.tsx && web.css === previous.css && web.accent === previous.accent &&
           (previous.title !== web.title || previous.summary !== web.summary)) {
         throw new WebOutputError("patch", "修改仅更新了说明或标题，请在组件或样式中落实本次需求。");
@@ -72,6 +75,15 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
       if (run) announceBuild(run, web, !!correction?.files, correction?.issue);
       const files = webFiles(web);
       const artifact = await buildWeb(files);
+      if (previous && needsMobileCheck(prompt)) {
+        const result = await checkMobileCandidate(artifact, web);
+        if (result?.status === "failed") {
+          throw new WebOutputError("layout", "手机预览未通过。" + result.detail + "。请核对容器与控件的宽度。");
+        }
+        if (result?.status !== "passed") {
+          web = { ...web, summary: "手机布局待人工复测。" + web.summary };
+        }
+      }
       return { spec: definition(web), files, source: "llm" as const, artifact };
     } catch (error) {
       const issue = generationIssue(error);
@@ -80,7 +92,9 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
       const stage = error instanceof BuildError ? "构建" : "生成结果";
       if (correction || issue.code === "timeout" || issue.code === "compiler") {
         const attempt = correction ? "自动修正后仍未通过" : "未通过";
-        throw new WebFailure(stage + attempt + "校验。" + issue.message + (previous ? "已保留原草稿。" : ""));
+        const detail = issue.code === "patch"
+          ? "未能准确定位需要修改的代码。请说明要调整的区域及希望保留的内容后重试。" : issue.message;
+        throw new WebFailure(stage + attempt + "校验。" + detail + (previous ? "已保留原草稿。" : ""));
       }
       const expired = store.reserveRequest(owner, true, run?.id ?? preparationId);
       if (expired) throw new WebFailure(expired);
@@ -91,7 +105,7 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
         ]);
       }
       // 有完整文件时仅纠正候选的局部错误；无效补丁始终从可信的原稿重新定位。
-      correction = { issue, files: error instanceof BuildError ? web : undefined };
+      correction = { issue, files: error instanceof BuildError || issue.code === "layout" ? web : undefined };
     }
   }
 }

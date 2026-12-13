@@ -6,9 +6,10 @@ import { redactLog } from "../preview-log";
 import { fileChange } from "../review";
 import * as store from "../store";
 import type { Project } from "../types";
-import { buildWeb, describeBuildFailure, webFiles } from "./build";
+import { buildWeb, describeBuildFailure, legacyPreview, webFiles } from "./build";
 import { boundaries, WebOutputError } from "./model";
 import { applyRepair, numberedSource, PatchIssue } from "./repair-patch";
+import { prepareReplay, ReplayUnavailable, verifyReplay, type ReplayPlan } from "./replay";
 import type { WebContent } from "./types";
 
 const app = "src/App.tsx";
@@ -43,11 +44,11 @@ const instructions = `你负责排查 React 应用一次实际预览异常。只
 ${boundaries}`;
 
 // 只构造当前授权范围内的请求。常规迭代会附带需求历史和样式，此处不能共用。
-async function patch(previous: WebContent, evidence: z.infer<typeof request>["log"], correction?: string) {
+async function patch(previous: WebContent, evidence: z.infer<typeof request>["log"], plan: ReplayPlan, correction?: string) {
   const user = JSON.stringify({ error: evidence, [app]: numberedSource(previous.tsx) });
-  const system = correction
-    ? instructions + "\n上一份候选校验未通过。依据原始行号重新输出最小补丁。校验提示仅供参考：" + correction
-    : instructions;
+  const system = instructions + (plan.status === "reproduced"
+    ? "\n平台已复现合法 JSON 格式化后输入非空残缺 JSON 的解析异常。请处理实际解析失败，清除过期结果、显示可见错误，纠正输入后恢复格式化并清除错误提示。仅判断空值不够，不得写死测试数据。"
+    : "") + (correction ? "\n上一份候选校验未通过。依据原始行号重新输出最小补丁。校验提示仅供参考：" + correction : "");
   let raw: unknown;
   try {
     raw = await chatJson({ system, user, stage: "REPAIR" });
@@ -64,20 +65,22 @@ async function patch(previous: WebContent, evidence: z.infer<typeof request>["lo
   }
   const { web, cause, verification } = applyRepair(previous, evidence.message, raw);
   const artifact = await buildWeb(webFiles(web));
-  return { web, js: artifact.js, repair: { cause, verification, diff: fileChange(app, previous.tsx, web.tsx) } };
+  return { web, artifact, repair: { cause, verification, diff: fileChange(app, previous.tsx, web.tsx) } };
 }
 
 // 只对可纠正的输出做一次复核。失效授权、锁冲突、服务故障和安全限制均立即退出。
 async function verifiedPatch(previous: WebContent, evidence: z.infer<typeof request>["log"],
-  baselineJs: string, beforeCall: () => void) {
+  baselineJs: string, plan: ReplayPlan, beforeCall: () => void) {
   let correction: string | undefined;
   for (;;) {
     beforeCall();
     try {
-      const result = await patch(previous, evidence, correction);
-      if (result.js === baselineJs) throw new PatchIssue("候选的可执行代码与原稿相同，请修改触发异常的逻辑");
-      return result;
+      const result = await patch(previous, evidence, plan, correction);
+      if (result.artifact.js === baselineJs) throw new PatchIssue("候选的可执行代码与原稿相同，请修改触发异常的逻辑");
+      const replay = await verifyReplay(plan, result.artifact, result.web);
+      return { web: result.web, repair: { ...result.repair, replay } };
     } catch (error) {
+      if (error instanceof ReplayUnavailable) throw new RepairFailure(503, error.message);
       const issue = error instanceof BuildError ? describeBuildFailure(error) :
         error instanceof WebOutputError || error instanceof PatchIssue
           ? { code: "patch", message: error.message } : null;
@@ -130,7 +133,10 @@ export async function proposeRepair(project: Project, owner: string, body: unkno
   try {
     const started = Date.now();
     const { revision } = store.protection(id);
-    const result = await verifiedPatch(web, log, baseline.js, () => {
+    store.checkDiscussion(id, preparation, guard);
+    const original = baseline.previewMap ? baseline : await legacyPreview(version.files, baseline);
+    const plan = await prepareReplay(original, web, log);
+    const result = await verifiedPatch(web, log, original.js, plan, () => {
       store.checkDiscussion(id, preparation, guard);
       const expired = store.reserveRequest(owner, true, preparation);
       if (expired) throw new RepairFailure(409, expired);

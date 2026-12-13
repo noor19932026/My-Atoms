@@ -4,7 +4,9 @@ python -X utf8 scripts/test-generation-repair-live.py --live
 Uses a new temporary database and a fresh browser author, never publishes or reuses a project.
 """
 import argparse
+import json
 import os
+import re
 import socket
 import sqlite3
 import subprocess
@@ -63,12 +65,15 @@ def run(browser, folder):
     field = frame.locator("textarea")
     action = button(frame, "格式化")
 
-    def valid():
-        field.fill('{"value":42}')
+    def valid(payload):
+        field.fill(json.dumps(payload, separators=(",", ":")))
         action.click()
-        expect(frame.locator("pre").first).to_contain_text("42")
+        output = frame.locator("pre:visible").first
+        expect(output).to_contain_text(next(iter(payload)))
+        result = output.inner_text()
+        assert "\n" in result and json.loads(result) == payload
 
-    valid()
+    valid({"value": 42})
     print("PASS", expected_model(), "直接开发并运行有效输入", flush=True)
     field.fill("{")
     action.click()
@@ -102,7 +107,7 @@ def run(browser, folder):
 
     entry.click()
     with page.expect_response(lambda r: r.url == api + "/diagnostics" and
-                              r.request.post_data_json.get("action") == "repair", timeout=240000) as response:
+                              r.request.post_data_json.get("action") == "repair", timeout=340000) as response:
         button(dialog, "发送并生成修复方案").click()
     reply = response.value
     assert reply.ok, reply.json().get("error")
@@ -112,6 +117,8 @@ def run(browser, folder):
     assert all(set(f) == {"file", "line", "column"} for f in params["log"]["frames"])
     proposal = reply.json()["proposal"]
     assert proposal["model"] == expected_model() and proposal["repair"]["diff"]["path"] == "src/App.tsx"
+    proof = proposal["repair"]["replay"]
+    assert proof["status"] == "passed" and proof["detail"], "候选尚无真实的行为复验证据"
     assert "spec" not in proposal and "log" not in proposal and proposal["baseVersionId"] == baseline
     prepared = calls()
     assert prepared > generated
@@ -132,7 +139,7 @@ def run(browser, folder):
         button(card, "应用到草稿").click()
     assert accepted.value.ok
     task_id = accepted.value.json()["run"]["id"]
-    expect(page.locator('iframe[title="应用预览"][src*="' + baseline + '"]')).to_have_count(0, timeout=20000)
+    expect(page.locator('iframe[title="应用预览"][src*="' + baseline + '"]')).to_have_count(0, timeout=45000)
     expect(field).to_be_visible()
     replay = ctx.request.post(confirm, data={"action": "confirm"}).json()
     assert replay["replay"] and replay["run"]["id"] == task_id
@@ -142,12 +149,17 @@ def run(browser, folder):
     assert after["files"]["src/styles.css"] == initial["files"]["src/styles.css"]
     assert after["files"]["src/App.tsx"] != initial["files"]["src/App.tsx"] and calls() == prepared
     assert after["runs"][-1]["source"] == "llm" and after["runs"][-1]["id"] == task_id
+    assert after["runs"][-1]["summary"].splitlines()[0] == "修复已应用 · 已验证"
     errors = []
     page.on("pageerror", lambda e: errors.append(e))
+    valid({"value": 42})
     field.fill("{")
     action.click()
     page.wait_for_timeout(500)
-    valid()
+    failed = frame.locator("#root").inner_text()
+    assert not re.search(r'"value"\s*:\s*42\b', failed), "非法输入后仍可见旧结果"
+    assert re.search(r"错误|失败|不合法|不正确|有误|无效|非法|请检查|无法解析|error|invalid|unexpected", failed, re.I)
+    valid({"next": 73})
     page.locator(".work-pane").screenshot(path=folder / "retested.png")
     button(page.locator(".tool-list"), "诊断").click()
     expect(logs).to_contain_text("草稿 V2")

@@ -1,4 +1,4 @@
-const states = ["queued", "running", "passed", "failed", "needs_review"] as const;
+const states = ["queued", "running", "passed", "failed", "needs_review", "superseded", "timed_out"] as const;
 const results = ["pending", "passed", "failed", "skipped"] as const;
 
 export type Check = {
@@ -39,8 +39,12 @@ export function inProgress(report: Report | null) {
   return report?.status === "queued" || report?.status === "running";
 }
 
+export function interrupted(report: Report | null) {
+  return report?.status === "superseded" || report?.status === "timed_out";
+}
+
 export function outcome(report: Report): Report["status"] {
-  if (inProgress(report)) return report.status;
+  if (inProgress(report) || interrupted(report)) return report.status;
   if (report.checks.some(c => c.status === "failed")) return "failed";
   // Never upgrade an incomplete or inconsistent result to a successful run.
   if (report.status === "passed" && (!report.checks.length || report.checks.some(c => c.status !== "passed"))) {
@@ -50,7 +54,7 @@ export function outcome(report: Report): Report["status"] {
 }
 
 export function repairDraft(report: Report, version: number) {
-  if (inProgress(report)) return "";
+  if (inProgress(report) || interrupted(report)) return "";
   const failures = report.checks.filter(check => check.status === "failed");
   if (!failures.length) return "";
   const lines = failures.slice(0, 8).map(check => {
