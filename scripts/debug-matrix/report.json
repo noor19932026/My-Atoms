@@ -1,0 +1,2306 @@
+{
+  "fixtures": "8cfff8a77e0dae0b90153a18eee4c2a20a6fb394341cb02308f89609a01bd03f",
+  "planHash": "907c8eff4230190e226adddee07eba7620ccc124bf757f62cc6400badfd54d0a",
+  "mode": "executor",
+  "before": "658edb5712afa4bdf36113bfe723b1e8cec34c6b5e664a97a8d0210134589a1f",
+  "after": "658edb5712afa4bdf36113bfe723b1e8cec34c6b5e664a97a8d0210134589a1f",
+  "counts": {
+    "game": 2,
+    "site": 2,
+    "tool": 2,
+    "data": 2,
+    "general": 2
+  },
+  "plans": [
+    {
+      "goal": "启动后浮标持续向右移动，停泊仍可用",
+      "viewport": "desktop",
+      "steps": [
+        {
+          "action": "observe",
+          "target": "@canvas",
+          "as": "dock"
+        },
+        {
+          "action": "click",
+          "target": "放航"
+        },
+        {
+          "action": "wait",
+          "ms": 720
+        },
+        {
+          "action": "click",
+          "target": "停泊"
+        }
+      ],
+      "checks": [
+        {
+          "id": "drift-1",
+          "title": "浮标位移 motion #1",
+          "target": "@canvas",
+          "assert": "motion",
+          "from": "dock",
+          "required": true,
+          "role": "goal",
+          "after": 3
+        },
+        {
+          "id": "drift-2",
+          "title": "浮标位移 direction #2",
+          "target": "@canvas",
+          "assert": "direction",
+          "from": "dock",
+          "expected": "right",
+          "required": true,
+          "role": "goal",
+          "after": 3
+        },
+        {
+          "id": "drift-3",
+          "title": "浮标位移 contains #3",
+          "target": "@page",
+          "assert": "contains",
+          "expected": "靠岸中",
+          "required": true,
+          "role": "regression",
+          "after": 4
+        },
+        {
+          "id": "drift-4",
+          "title": "浮标位移 noError #4",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 4
+        }
+      ],
+      "digest": "7831ce5c52ef97165c5cbff64fe5455abed557d0218cbe484d47ff2c2abc9d21"
+    },
+    {
+      "goal": "空选不消耗回合，取一粒才轮换，允许重开",
+      "viewport": "desktop",
+      "steps": [
+        {
+          "action": "click",
+          "target": "空选"
+        },
+        {
+          "action": "click",
+          "target": "取一粒"
+        },
+        {
+          "action": "click",
+          "target": "重开"
+        }
+      ],
+      "checks": [
+        {
+          "id": "turn-1",
+          "title": "轮流取石 equals #1",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "蓝方 · 余五",
+          "required": true,
+          "role": "goal",
+          "after": 1
+        },
+        {
+          "id": "turn-2",
+          "title": "轮流取石 equals #2",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "橙方 · 余四",
+          "required": true,
+          "role": "regression",
+          "after": 2
+        },
+        {
+          "id": "turn-3",
+          "title": "轮流取石 equals #3",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "蓝方 · 余五",
+          "required": true,
+          "role": "regression",
+          "after": 3
+        },
+        {
+          "id": "turn-4",
+          "title": "轮流取石 noError #4",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 3
+        }
+      ],
+      "digest": "055859f64e90ecf9bae426392b55c888c2d70e78715b68e1d74a1c8932c4e511"
+    },
+    {
+      "goal": "深入二级展厅后能读到策展正文，返回入口",
+      "viewport": "mobile",
+      "steps": [
+        {
+          "action": "click",
+          "target": "常设馆"
+        },
+        {
+          "action": "click",
+          "target": "纸艺区"
+        },
+        {
+          "action": "click",
+          "target": "回到入口"
+        }
+      ],
+      "checks": [
+        {
+          "id": "archive-1",
+          "title": "展厅导航 contains #1",
+          "target": "@page",
+          "assert": "contains",
+          "expected": "纤维与日光共同记录了一座城",
+          "required": true,
+          "role": "goal",
+          "after": 2
+        },
+        {
+          "id": "archive-2",
+          "title": "展厅导航 contains #2",
+          "target": "@page",
+          "assert": "contains",
+          "expected": "本周展览索引",
+          "required": true,
+          "role": "regression",
+          "after": 3
+        },
+        {
+          "id": "archive-3",
+          "title": "展厅导航 noError #3",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 3
+        }
+      ],
+      "digest": "9446d072f76f1b0f50170b0cafcafa93fb5e1a96d563d8105e008caa8025c6db"
+    },
+    {
+      "goal": "类别筛选改变列表内容，详情关闭后仍保留筛选",
+      "viewport": "desktop",
+      "steps": [
+        {
+          "action": "click",
+          "target": "游记"
+        },
+        {
+          "action": "click",
+          "target": "查看北岛"
+        },
+        {
+          "action": "click",
+          "target": "收起详情"
+        },
+        {
+          "action": "click",
+          "target": "全部作品"
+        }
+      ],
+      "checks": [
+        {
+          "id": "shelf-1",
+          "title": "书架筛选 count #1",
+          "target": "@row",
+          "assert": "count",
+          "expected": "1",
+          "required": true,
+          "role": "goal",
+          "after": 1
+        },
+        {
+          "id": "shelf-2",
+          "title": "书架筛选 contains #2",
+          "target": "@page",
+          "assert": "contains",
+          "expected": "冬季渡船纪事",
+          "required": true,
+          "role": "regression",
+          "after": 2
+        },
+        {
+          "id": "shelf-3",
+          "title": "书架筛选 count #3",
+          "target": "@row",
+          "assert": "count",
+          "expected": "1",
+          "required": true,
+          "role": "regression",
+          "after": 3
+        },
+        {
+          "id": "shelf-4",
+          "title": "书架筛选 count #4",
+          "target": "@row",
+          "assert": "count",
+          "expected": "2",
+          "required": true,
+          "role": "regression",
+          "after": 4
+        },
+        {
+          "id": "shelf-5",
+          "title": "书架筛选 noError #5",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 4
+        }
+      ],
+      "digest": "c4ea648892bfc121c82e6507a319dd0ba94397b554c44c55683d06678dce95c9"
+    },
+    {
+      "goal": "读数多次递减，冻结后不变，继续后重启变化",
+      "viewport": "desktop",
+      "steps": [
+        {
+          "action": "click",
+          "target": "开始计时"
+        },
+        {
+          "action": "observe",
+          "target": "@output",
+          "as": "a"
+        },
+        {
+          "action": "wait",
+          "ms": 860
+        },
+        {
+          "action": "click",
+          "target": "冻结"
+        },
+        {
+          "action": "observe",
+          "target": "@output",
+          "as": "b"
+        },
+        {
+          "action": "wait",
+          "ms": 500
+        },
+        {
+          "action": "click",
+          "target": "继续计时"
+        },
+        {
+          "action": "observe",
+          "target": "@output",
+          "as": "c"
+        },
+        {
+          "action": "wait",
+          "ms": 860
+        }
+      ],
+      "checks": [
+        {
+          "id": "countdown-1",
+          "title": "分段倒计时 progress #1",
+          "target": "@output",
+          "assert": "progress",
+          "from": "a",
+          "required": true,
+          "role": "goal",
+          "after": 3
+        },
+        {
+          "id": "countdown-2",
+          "title": "分段倒计时 stable #2",
+          "target": "@output",
+          "assert": "stable",
+          "from": "b",
+          "required": true,
+          "role": "regression",
+          "after": 6
+        },
+        {
+          "id": "countdown-3",
+          "title": "分段倒计时 progress #3",
+          "target": "@output",
+          "assert": "progress",
+          "from": "c",
+          "required": true,
+          "role": "regression",
+          "after": 9
+        },
+        {
+          "id": "countdown-4",
+          "title": "分段倒计时 noError #4",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 9
+        }
+      ],
+      "digest": "caa6f6337fef3241e9673933f7fe54e4a355a43eb9c715c305fdf90606bb32e6"
+    },
+    {
+      "goal": "连续换算新输入，空值清空结果后可以纠正",
+      "viewport": "mobile",
+      "steps": [
+        {
+          "action": "fill",
+          "target": "英寸",
+          "value": "5"
+        },
+        {
+          "action": "click",
+          "target": "换算"
+        },
+        {
+          "action": "fill",
+          "target": "英寸",
+          "value": "8.5"
+        },
+        {
+          "action": "click",
+          "target": "换算"
+        },
+        {
+          "action": "press",
+          "target": "英寸",
+          "value": "Home"
+        },
+        {
+          "action": "press",
+          "target": "英寸",
+          "value": "Delete"
+        },
+        {
+          "action": "press",
+          "target": "英寸",
+          "value": "Delete"
+        },
+        {
+          "action": "press",
+          "target": "英寸",
+          "value": "Delete"
+        },
+        {
+          "action": "click",
+          "target": "换算"
+        },
+        {
+          "action": "fill",
+          "target": "英寸",
+          "value": "2"
+        },
+        {
+          "action": "click",
+          "target": "换算"
+        }
+      ],
+      "checks": [
+        {
+          "id": "length-1",
+          "title": "英寸转厘米 equals #1",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "12.70 cm",
+          "required": true,
+          "role": "regression",
+          "after": 2
+        },
+        {
+          "id": "length-2",
+          "title": "英寸转厘米 equals #2",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "21.59 cm",
+          "required": true,
+          "role": "goal",
+          "after": 4
+        },
+        {
+          "id": "length-3",
+          "title": "英寸转厘米 equals #3",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "请填长度",
+          "required": true,
+          "role": "regression",
+          "after": 9
+        },
+        {
+          "id": "length-4",
+          "title": "英寸转厘米 equals #4",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "5.08 cm",
+          "required": true,
+          "role": "regression",
+          "after": 11
+        },
+        {
+          "id": "length-5",
+          "title": "英寸转厘米 noError #5",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 11
+        }
+      ],
+      "digest": "7290e5898cb9268f70b1644216d9a7db0033316a3815a2ec61c1e3486c2d4091"
+    },
+    {
+      "goal": "保存后可读回，编辑跨刷新保留，删除后不再出现",
+      "viewport": "desktop",
+      "steps": [
+        {
+          "action": "click",
+          "target": "入册"
+        },
+        {
+          "action": "fill",
+          "target": "标本名",
+          "value": "冷杉七号"
+        },
+        {
+          "action": "click",
+          "target": "入册"
+        },
+        {
+          "action": "wait",
+          "ms": 350
+        },
+        {
+          "action": "reload"
+        },
+        {
+          "action": "wait",
+          "ms": 320
+        },
+        {
+          "action": "fill",
+          "target": "标本名",
+          "value": "垂柳九号"
+        },
+        {
+          "action": "click",
+          "target": "改名"
+        },
+        {
+          "action": "wait",
+          "ms": 300
+        },
+        {
+          "action": "reload"
+        },
+        {
+          "action": "wait",
+          "ms": 320
+        },
+        {
+          "action": "click",
+          "target": "移除"
+        }
+      ],
+      "checks": [
+        {
+          "id": "revision-1",
+          "title": "标本表单 contains #1",
+          "target": "@page",
+          "assert": "contains",
+          "expected": "名称必填",
+          "required": true,
+          "role": "regression",
+          "after": 1
+        },
+        {
+          "id": "revision-2",
+          "title": "标本表单 persisted #2",
+          "target": "@list",
+          "assert": "persisted",
+          "expected": "冷杉七号",
+          "required": true,
+          "role": "goal",
+          "after": 6
+        },
+        {
+          "id": "revision-3",
+          "title": "标本表单 persisted #3",
+          "target": "@list",
+          "assert": "persisted",
+          "expected": "垂柳九号",
+          "required": true,
+          "role": "regression",
+          "after": 11
+        },
+        {
+          "id": "revision-4",
+          "title": "标本表单 absent #4",
+          "target": "@list",
+          "assert": "absent",
+          "expected": "垂柳九号",
+          "required": true,
+          "role": "regression",
+          "after": 12
+        },
+        {
+          "id": "revision-5",
+          "title": "标本表单 noError #5",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 12
+        }
+      ],
+      "digest": "beccb7b6677239c77ae508edcfaff0662c085591bc84edd5c04c7879ca5fa7d1"
+    },
+    {
+      "goal": "改名只作用在所选站点，关联查询能找到原测点",
+      "viewport": "desktop",
+      "steps": [
+        {
+          "action": "click",
+          "target": "建立站点"
+        },
+        {
+          "action": "wait",
+          "ms": 600
+        },
+        {
+          "action": "click",
+          "target": "调整甲站"
+        },
+        {
+          "action": "wait",
+          "ms": 400
+        },
+        {
+          "action": "reload"
+        },
+        {
+          "action": "wait",
+          "ms": 400
+        },
+        {
+          "action": "click",
+          "target": "查询乙站"
+        },
+        {
+          "action": "wait",
+          "ms": 350
+        }
+      ],
+      "checks": [
+        {
+          "id": "relation-1",
+          "title": "站点与测点 persisted #1",
+          "target": "@list",
+          "assert": "persisted",
+          "expected": "松林乙站",
+          "required": true,
+          "role": "regression",
+          "after": 2
+        },
+        {
+          "id": "relation-2",
+          "title": "站点与测点 persisted #2",
+          "target": "@list",
+          "assert": "persisted",
+          "expected": "新甲站",
+          "required": true,
+          "role": "regression",
+          "after": 6
+        },
+        {
+          "id": "relation-3",
+          "title": "站点与测点 persisted #3",
+          "target": "@list",
+          "assert": "persisted",
+          "expected": "松林乙站",
+          "required": true,
+          "role": "goal",
+          "after": 6
+        },
+        {
+          "id": "relation-4",
+          "title": "站点与测点 contains #4",
+          "target": "@page",
+          "assert": "contains",
+          "expected": "露水测点",
+          "required": true,
+          "role": "regression",
+          "after": 8
+        },
+        {
+          "id": "relation-5",
+          "title": "站点与测点 noError #5",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 8
+        }
+      ],
+      "digest": "9cfeb450b3f5fa084dd6928490001754c66f01fb3eb4d1a62dcc32e8c11941f2"
+    },
+    {
+      "goal": "编辑后预览采用新正文，撤回可还原",
+      "viewport": "desktop",
+      "steps": [
+        {
+          "action": "fill",
+          "target": "字幕正文",
+          "value": "晴日缓行"
+        },
+        {
+          "action": "click",
+          "target": "送往屏幕"
+        },
+        {
+          "action": "click",
+          "target": "撤回"
+        }
+      ],
+      "checks": [
+        {
+          "id": "caption-1",
+          "title": "字幕校对 equals #1",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "晴日缓行",
+          "required": true,
+          "role": "goal",
+          "after": 2
+        },
+        {
+          "id": "caption-2",
+          "title": "字幕校对 equals #2",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "序幕",
+          "required": true,
+          "role": "regression",
+          "after": 3
+        },
+        {
+          "id": "caption-3",
+          "title": "字幕校对 noError #3",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 3
+        }
+      ],
+      "digest": "ab004afdd1adf5baabb4c50d7256884c458afa3358f497f70ba9ce0c8d997c39"
+    },
+    {
+      "goal": "从复核页返回再前进，保留已选站点，重新编排后恢复空状态",
+      "viewport": "mobile",
+      "steps": [
+        {
+          "action": "click",
+          "target": "选取东岸"
+        },
+        {
+          "action": "click",
+          "target": "复核行程"
+        },
+        {
+          "action": "click",
+          "target": "返回编辑"
+        },
+        {
+          "action": "click",
+          "target": "复核行程"
+        },
+        {
+          "action": "click",
+          "target": "全部清空"
+        }
+      ],
+      "checks": [
+        {
+          "id": "route-1",
+          "title": "行程编排 equals #1",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "东岸码头",
+          "required": true,
+          "role": "regression",
+          "after": 2
+        },
+        {
+          "id": "route-2",
+          "title": "行程编排 equals #2",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "东岸码头",
+          "required": true,
+          "role": "goal",
+          "after": 4
+        },
+        {
+          "id": "route-3",
+          "title": "行程编排 equals #3",
+          "target": "@output",
+          "assert": "equals",
+          "expected": "尚未编排",
+          "required": true,
+          "role": "regression",
+          "after": 5
+        },
+        {
+          "id": "route-4",
+          "title": "行程编排 noError #4",
+          "target": "@page",
+          "assert": "noError",
+          "required": true,
+          "role": "regression",
+          "after": 5
+        }
+      ],
+      "digest": "a870bb9827a3cb98da1097c2d3c082806a473477b1c9b3cf4c9d6081b919a6b4"
+    }
+  ],
+  "results": [
+    {
+      "id": "drift",
+      "kind": "game",
+      "variant": "broken",
+      "plan": "7831ce5c52ef97165c5cbff64fe5455abed557d0218cbe484d47ff2c2abc9d21",
+      "source": "2c72c8a3a6e3424c809189552bc2e15725c755b6d371393713070f1a20f25b58",
+      "bundle": "21e13e866f8fc9d6762e187bb639de3e79dd1e8b9ce3be3fd7d26e4d5abea6cb",
+      "ms": 2310,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "drift-1",
+          "status": "failed",
+          "expected": "目标持续位移",
+          "actual": "7 次采样，0 次位移，净位移 (0.0, 0.0) px",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "drift-2",
+          "status": "failed",
+          "expected": "位移方向匹配 right",
+          "actual": "7 次采样，0 次位移，净位移 (0.0, 0.0) px",
+          "detail": "采样方向 still"
+        },
+        {
+          "id": "drift-3",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "drift-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "drift",
+      "kind": "game",
+      "variant": "ineffective",
+      "plan": "7831ce5c52ef97165c5cbff64fe5455abed557d0218cbe484d47ff2c2abc9d21",
+      "source": "5657fb8d33a33a4d45ac12cffcf88b7fe889f8543d7b07362163c527c71472a9",
+      "bundle": "aa089fde1f02c77b258ec76febfe6317630ebb2a54d2745f091f9ca2b5b74604",
+      "ms": 2293,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "drift-1",
+          "status": "failed",
+          "expected": "目标持续位移",
+          "actual": "7 次采样，0 次位移，净位移 (0.0, 0.0) px",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "drift-2",
+          "status": "failed",
+          "expected": "位移方向匹配 right",
+          "actual": "7 次采样，0 次位移，净位移 (0.0, 0.0) px",
+          "detail": "采样方向 still"
+        },
+        {
+          "id": "drift-3",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "drift-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "drift",
+      "kind": "game",
+      "variant": "control",
+      "plan": "7831ce5c52ef97165c5cbff64fe5455abed557d0218cbe484d47ff2c2abc9d21",
+      "source": "b9b15bda1ad1a556a2e4abafc7569f7bcac14cc58b903d9530c72096ff9fc295",
+      "bundle": "d4e13662eb0e0382f9056295d69def4f7ae9f3910ec7d5e6cb30119c718eafb3",
+      "ms": 2145,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "drift-1",
+          "status": "passed",
+          "expected": "目标持续位移",
+          "actual": "7 次采样，6 次位移，净位移 (66.7, 0.0) px",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "drift-2",
+          "status": "passed",
+          "expected": "位移方向匹配 right",
+          "actual": "7 次采样，6 次位移，净位移 (66.7, 0.0) px",
+          "detail": "采样方向 right"
+        },
+        {
+          "id": "drift-3",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "drift-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "turn",
+      "kind": "game",
+      "variant": "broken",
+      "plan": "055859f64e90ecf9bae426392b55c888c2d70e78715b68e1d74a1c8932c4e511",
+      "source": "5bcb9afc2a2ffe305b67e89f359ce60061ca360c6b792bface2ff9186f897bf5",
+      "bundle": "4453b6ba94b1add2c481c49bd9e5aa4800f21a8b23bd452e477b2ed39f7fae08",
+      "ms": 1748,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "turn-1",
+          "status": "failed",
+          "expected": "精确匹配",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "turn-2",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "turn-3",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "turn-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "turn",
+      "kind": "game",
+      "variant": "ineffective",
+      "plan": "055859f64e90ecf9bae426392b55c888c2d70e78715b68e1d74a1c8932c4e511",
+      "source": "cda5711064f4d1307e59747a805b82a9c467e32407ec5c9286d60e43de3751a5",
+      "bundle": "84e28bd153a551704f17b0b8cf4f58949d4e4c5f4f52287f299828915af3ca6a",
+      "ms": 1934,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "turn-1",
+          "status": "failed",
+          "expected": "精确匹配",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "turn-2",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "turn-3",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "turn-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "turn",
+      "kind": "game",
+      "variant": "control",
+      "plan": "055859f64e90ecf9bae426392b55c888c2d70e78715b68e1d74a1c8932c4e511",
+      "source": "93720fb22fd600454e669e48f95f2e62c1e3d54c8258f22ce01c1eeedd2a495c",
+      "bundle": "8b388f98d424f5c3811803ac62f5d300ac0394d48f388e7f4e1e798b91ea243f",
+      "ms": 1734,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "turn-1",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "turn-2",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "turn-3",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "turn-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "archive",
+      "kind": "site",
+      "variant": "broken",
+      "plan": "9446d072f76f1b0f50170b0cafcafa93fb5e1a96d563d8105e008caa8025c6db",
+      "source": "95275efe6c2af262917e6f6b6db53069af0805207300a41e9b5cfc6e7a8a25cf",
+      "bundle": "1ec834fda2ebb8d3880522028a9679a3783e676d86527b8929af6da4ac613dcf",
+      "ms": 1754,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "archive-1",
+          "status": "failed",
+          "expected": "包含预期内容",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "archive-2",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "archive-3",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "archive",
+      "kind": "site",
+      "variant": "ineffective",
+      "plan": "9446d072f76f1b0f50170b0cafcafa93fb5e1a96d563d8105e008caa8025c6db",
+      "source": "de8978b3d90e52a0588a660fbd9e363ec43de7a6b1dee99106b1dcf84abf21b7",
+      "bundle": "4e5d355f21ab3d2edbebffe80b5a05db4243f59527127a3b6280df9eb01c1f83",
+      "ms": 1714,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "archive-1",
+          "status": "failed",
+          "expected": "包含预期内容",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "archive-2",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "archive-3",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "archive",
+      "kind": "site",
+      "variant": "control",
+      "plan": "9446d072f76f1b0f50170b0cafcafa93fb5e1a96d563d8105e008caa8025c6db",
+      "source": "f0c74c687483537aadc99efdd098572ad624485602f16c355426583f7aa10c69",
+      "bundle": "c9e25d5c7331a4a60c02f34949491e5d890c72a9ff70951c400fd6880ed19cad",
+      "ms": 1957,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "archive-1",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "archive-2",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "archive-3",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "shelf",
+      "kind": "site",
+      "variant": "broken",
+      "plan": "c4ea648892bfc121c82e6507a319dd0ba94397b554c44c55683d06678dce95c9",
+      "source": "3d2b733c915d081b4c771de7b0ce42fed8abe1f387d2ed819c6878877e64cf1d",
+      "bundle": "b8d2b7550de1c48d1ce1b813e205947059a66f3f0887d7629e4d0b55527147d2",
+      "ms": 1803,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "shelf-1",
+          "status": "failed",
+          "expected": "数量匹配 1",
+          "actual": "可见数量 2",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-2",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-3",
+          "status": "failed",
+          "expected": "数量匹配 1",
+          "actual": "可见数量 2",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-4",
+          "status": "passed",
+          "expected": "数量匹配 2",
+          "actual": "可见数量 2",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "shelf",
+      "kind": "site",
+      "variant": "ineffective",
+      "plan": "c4ea648892bfc121c82e6507a319dd0ba94397b554c44c55683d06678dce95c9",
+      "source": "1cbe96f26b3a7e7146041e6f0b27a1586729bb1351ebc3603b8eb4d6948d7445",
+      "bundle": "d4974f1816e98bd1e778de1fedc04b9556ad97d17e18241499105e3d35d01da3",
+      "ms": 1750,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "shelf-1",
+          "status": "failed",
+          "expected": "数量匹配 1",
+          "actual": "可见数量 2",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-2",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-3",
+          "status": "failed",
+          "expected": "数量匹配 1",
+          "actual": "可见数量 2",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-4",
+          "status": "passed",
+          "expected": "数量匹配 2",
+          "actual": "可见数量 2",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "shelf",
+      "kind": "site",
+      "variant": "control",
+      "plan": "c4ea648892bfc121c82e6507a319dd0ba94397b554c44c55683d06678dce95c9",
+      "source": "de0ca4987c4c6b0b479d53d30cd37541d2a524671f0d07cab5356574fb56fed0",
+      "bundle": "c9d7c02c7082524139cf7425bb4632a63ef47e87f211db1b1ab29057e231135b",
+      "ms": 1747,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "shelf-1",
+          "status": "passed",
+          "expected": "数量匹配 1",
+          "actual": "可见数量 1",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-2",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-3",
+          "status": "passed",
+          "expected": "数量匹配 1",
+          "actual": "可见数量 1",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-4",
+          "status": "passed",
+          "expected": "数量匹配 2",
+          "actual": "可见数量 2",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "shelf-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "countdown",
+      "kind": "tool",
+      "variant": "broken",
+      "plan": "caa6f6337fef3241e9673933f7fe54e4a355a43eb9c715c305fdf90606bb32e6",
+      "source": "f8dc502219a1d2211f2ba2576911fc0c72294192a5b1fea2e9bd13a477f4c2ca",
+      "bundle": "36d6425efca511469b3a1472b4faf53678967592731a0392df642feeb9dc2ad1",
+      "ms": 2765,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "countdown-1",
+          "status": "failed",
+          "expected": "连续变化至少两次",
+          "actual": "9 次采样，变化 0 次",
+          "detail": "未观察到两次独立变化"
+        },
+        {
+          "id": "countdown-2",
+          "status": "passed",
+          "expected": "保持稳定",
+          "actual": "6 次采样，变化 0 次",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "countdown-3",
+          "status": "failed",
+          "expected": "连续变化至少两次",
+          "actual": "9 次采样，变化 0 次",
+          "detail": "未观察到两次独立变化"
+        },
+        {
+          "id": "countdown-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "countdown",
+      "kind": "tool",
+      "variant": "ineffective",
+      "plan": "caa6f6337fef3241e9673933f7fe54e4a355a43eb9c715c305fdf90606bb32e6",
+      "source": "1b4605094b531b7ec4cc18182817ef30e46685404a6e24361f6c85615510269c",
+      "bundle": "b2d4a40789c6a35f8a2729b5cd2d34115221dc640742175c181db46086db6dda",
+      "ms": 2479,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "countdown-1",
+          "status": "failed",
+          "expected": "连续变化至少两次",
+          "actual": "9 次采样，变化 0 次",
+          "detail": "未观察到两次独立变化"
+        },
+        {
+          "id": "countdown-2",
+          "status": "passed",
+          "expected": "保持稳定",
+          "actual": "6 次采样，变化 0 次",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "countdown-3",
+          "status": "failed",
+          "expected": "连续变化至少两次",
+          "actual": "9 次采样，变化 0 次",
+          "detail": "未观察到两次独立变化"
+        },
+        {
+          "id": "countdown-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "countdown",
+      "kind": "tool",
+      "variant": "control",
+      "plan": "caa6f6337fef3241e9673933f7fe54e4a355a43eb9c715c305fdf90606bb32e6",
+      "source": "cf2674fbb07f2d1b2da4db5e9eef343db62acfb8d9988f53deb9925f1b2f1d2c",
+      "bundle": "bd295a4b246b6cfcb96d37fc77ae248bbc198298945ab340f7ec26f7c9507830",
+      "ms": 2809,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "countdown-1",
+          "status": "passed",
+          "expected": "连续变化至少两次",
+          "actual": "9 次采样，变化 6 次",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "countdown-2",
+          "status": "passed",
+          "expected": "保持稳定",
+          "actual": "6 次采样，变化 0 次",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "countdown-3",
+          "status": "passed",
+          "expected": "连续变化至少两次",
+          "actual": "9 次采样，变化 6 次",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "countdown-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "length",
+      "kind": "tool",
+      "variant": "broken",
+      "plan": "7290e5898cb9268f70b1644216d9a7db0033316a3815a2ec61c1e3486c2d4091",
+      "source": "6a8503888fbb47e3b9b96b3157b75cc52d50724b2751a0c6b15f42fdc7c7f38a",
+      "bundle": "c5f36df7cc057a76fea9345ffa0c1e43c6425c7d559554d9c8312475d7231fce",
+      "ms": 2461,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "length-1",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-2",
+          "status": "failed",
+          "expected": "精确匹配",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-3",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-4",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "length",
+      "kind": "tool",
+      "variant": "ineffective",
+      "plan": "7290e5898cb9268f70b1644216d9a7db0033316a3815a2ec61c1e3486c2d4091",
+      "source": "bd4192e87da00a9ac6e048ef7b1878550f8fcee671123dd348bae20e26901c52",
+      "bundle": "8483851078dc9c04e2ad27c891184db31d4d61cda0af78046a44fb4ed723e699",
+      "ms": 2548,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "length-1",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-2",
+          "status": "failed",
+          "expected": "精确匹配",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-3",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-4",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "length",
+      "kind": "tool",
+      "variant": "control",
+      "plan": "7290e5898cb9268f70b1644216d9a7db0033316a3815a2ec61c1e3486c2d4091",
+      "source": "3769dca894da6e5cf05c78412179df23a43bd6f644db8f905c894b5076faf08c",
+      "bundle": "2b5767aafc33c3c9c1e4b33ae7c363e641d9e209c53d08de381a5494d459ce55",
+      "ms": 2473,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "length-1",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-2",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-3",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-4",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "length-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "revision",
+      "kind": "data",
+      "variant": "broken",
+      "plan": "beccb7b6677239c77ae508edcfaff0662c085591bc84edd5c04c7879ca5fa7d1",
+      "source": "c2590a979ef85cf79cc67a61cddacbb1a1fafc2c7ef8db9d1651364d6c1d31c3",
+      "bundle": "fdd9bbbe5a8af6d0817ff1410dc9a477bf58f593fde1e2108f6455bdd412f4ba",
+      "ms": 3233,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "revision-1",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "revision-2",
+          "status": "failed",
+          "expected": "页面与临时库均已读回",
+          "actual": "未证实页面和临时记录符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "revision-3",
+          "status": "failed",
+          "expected": "页面与临时库均已读回",
+          "actual": "未证实页面和临时记录符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "revision-4",
+          "status": "needs_review",
+          "expected": "已存值从页面与临时库移除",
+          "actual": "未证实页面和临时记录符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "revision-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "revision",
+      "kind": "data",
+      "variant": "ineffective",
+      "plan": "beccb7b6677239c77ae508edcfaff0662c085591bc84edd5c04c7879ca5fa7d1",
+      "source": "ccd4e3f9068241a0efa168a58cd386e89c233f1f39485ac2d849621c70790aaa",
+      "bundle": "834f4462e7e597f868e2cb3dd13f110a1f00a12c615aa004cdad97ecdbbe399a",
+      "ms": 3343,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "revision-1",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "revision-2",
+          "status": "failed",
+          "expected": "页面与临时库均已读回",
+          "actual": "未证实页面和临时记录符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "revision-3",
+          "status": "failed",
+          "expected": "页面与临时库均已读回",
+          "actual": "未证实页面和临时记录符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "revision-4",
+          "status": "needs_review",
+          "expected": "已存值从页面与临时库移除",
+          "actual": "未证实页面和临时记录符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "revision-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "revision",
+      "kind": "data",
+      "variant": "control",
+      "plan": "beccb7b6677239c77ae508edcfaff0662c085591bc84edd5c04c7879ca5fa7d1",
+      "source": "658e6d68557c04fa5c95d0798bb884d827b3c70e5d109361d412cf1c5c13aa8e",
+      "bundle": "d6795c80856a50e3c9a4faea30fb2c1c4577dfa16886efcf46e4c0ab124ac7e2",
+      "ms": 3270,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "revision-1",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "revision-2",
+          "status": "passed",
+          "expected": "页面与临时库均已读回",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "revision-3",
+          "status": "passed",
+          "expected": "页面与临时库均已读回",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "revision-4",
+          "status": "passed",
+          "expected": "已存值从页面与临时库移除",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "revision-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "relation",
+      "kind": "data",
+      "variant": "broken",
+      "plan": "9cfeb450b3f5fa084dd6928490001754c66f01fb3eb4d1a62dcc32e8c11941f2",
+      "source": "6750ff18590197420a8d8ed3ce7f030238b5263d9586d20e340bc4dc492dc017",
+      "bundle": "1169add0b30c2d28d57c5922c112adea4e6f19666e465e36ccbcd635de1897d0",
+      "ms": 2773,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "relation-1",
+          "status": "passed",
+          "expected": "页面与临时库均已读回",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "relation-2",
+          "status": "passed",
+          "expected": "页面与临时库均已读回",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "relation-3",
+          "status": "failed",
+          "expected": "页面与临时库均已读回",
+          "actual": "未证实页面和临时记录符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "relation-4",
+          "status": "failed",
+          "expected": "包含预期内容",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "relation-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "relation",
+      "kind": "data",
+      "variant": "ineffective",
+      "plan": "9cfeb450b3f5fa084dd6928490001754c66f01fb3eb4d1a62dcc32e8c11941f2",
+      "source": "d9c4a1b1c38fcb6324de31b9f2381e839b0d686712360b586aaf9c3ace3b6b5c",
+      "bundle": "ddce0a28ca0567ce666a83e9cacfca4e2c471b61ea01a113fa822ec8f0343f45",
+      "ms": 2703,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "relation-1",
+          "status": "passed",
+          "expected": "页面与临时库均已读回",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "relation-2",
+          "status": "passed",
+          "expected": "页面与临时库均已读回",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "relation-3",
+          "status": "failed",
+          "expected": "页面与临时库均已读回",
+          "actual": "未证实页面和临时记录符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "relation-4",
+          "status": "failed",
+          "expected": "包含预期内容",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "relation-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "relation",
+      "kind": "data",
+      "variant": "control",
+      "plan": "9cfeb450b3f5fa084dd6928490001754c66f01fb3eb4d1a62dcc32e8c11941f2",
+      "source": "41d56acfffcc1f559b993199e5d99f38d08b2c450c1ef915739f71b7cd0d3ef3",
+      "bundle": "e7f3f2b3c3fedadf6b2df8de60cbcf647b740a55e4b2e1725070567acc77504c",
+      "ms": 2761,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "relation-1",
+          "status": "passed",
+          "expected": "页面与临时库均已读回",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "relation-2",
+          "status": "passed",
+          "expected": "页面与临时库均已读回",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "relation-3",
+          "status": "passed",
+          "expected": "页面与临时库均已读回",
+          "actual": "双重读回符合预期",
+          "detail": "核对真实记录接口和列表单元格，删除须有先前存入的证据"
+        },
+        {
+          "id": "relation-4",
+          "status": "passed",
+          "expected": "包含预期内容",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "relation-5",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "caption",
+      "kind": "general",
+      "variant": "broken",
+      "plan": "ab004afdd1adf5baabb4c50d7256884c458afa3358f497f70ba9ce0c8d997c39",
+      "source": "565dde0d24d48cb4656f6e3e10f1a9998dc75ba61fc2a72372357261cec1b691",
+      "bundle": "3b32f3d4c39a033fef7f6d026c02ef053290f0479ebe5aefe0848a4947cf5530",
+      "ms": 1877,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "caption-1",
+          "status": "failed",
+          "expected": "精确匹配",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "caption-2",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "caption-3",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "caption",
+      "kind": "general",
+      "variant": "ineffective",
+      "plan": "ab004afdd1adf5baabb4c50d7256884c458afa3358f497f70ba9ce0c8d997c39",
+      "source": "18645ecf493984043acf1d7a08a93d530f31dd424d0e987f64ef8972ce8f1ab2",
+      "bundle": "0567c273a8bba6ae22b37cba0085ce0db9298584fc5d5471b5b31a4af07b9d01",
+      "ms": 2156,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "caption-1",
+          "status": "failed",
+          "expected": "精确匹配",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "caption-2",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "caption-3",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "caption",
+      "kind": "general",
+      "variant": "control",
+      "plan": "ab004afdd1adf5baabb4c50d7256884c458afa3358f497f70ba9ce0c8d997c39",
+      "source": "2262e933c0df10c92d7898f91a4d262514292947aff63e466d73e137abe607d5",
+      "bundle": "3f569d3b9d216b9b05fb75aee16c1c5a91c1e5a43050603239c428f8fb9b3a45",
+      "ms": 3046,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "caption-1",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "caption-2",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "caption-3",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "route",
+      "kind": "general",
+      "variant": "broken",
+      "plan": "a870bb9827a3cb98da1097c2d3c082806a473477b1c9b3cf4c9d6081b919a6b4",
+      "source": "1c6c960cd743ce5586e243b0eb350d109ea80454b7a8869c69d646d44b4989d7",
+      "bundle": "6149ad6513ca2d63801f7957f27d603cbbeb33e2ae081be425a9714f92c11e06",
+      "ms": 2940,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "route-1",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "route-2",
+          "status": "failed",
+          "expected": "精确匹配",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "route-3",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "route-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "route",
+      "kind": "general",
+      "variant": "ineffective",
+      "plan": "a870bb9827a3cb98da1097c2d3c082806a473477b1c9b3cf4c9d6081b919a6b4",
+      "source": "ffa6a8fad982b869defd08a48704d2755107e599dece53dd295c5dede636369f",
+      "bundle": "aeaffa6ee6acb1c8c8164fac148aa3ee9f6f78919e7c46dee50317e83e93af02",
+      "ms": 2686,
+      "ok": true,
+      "reproduced": true,
+      "passed": false,
+      "rows": [
+        {
+          "id": "route-1",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "route-2",
+          "status": "failed",
+          "expected": "精确匹配",
+          "actual": "可见内容不匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "route-3",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "route-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    },
+    {
+      "id": "route",
+      "kind": "general",
+      "variant": "control",
+      "plan": "a870bb9827a3cb98da1097c2d3c082806a473477b1c9b3cf4c9d6081b919a6b4",
+      "source": "4f4c9b4737e7f44db09224112148ee5e8111e07463a88728020f5fd71f8fb240",
+      "bundle": "4de365a4cd0e944017cc1ed20d82688568b1e98b3bf909cfdfb0d3f1bc2f1ff1",
+      "ms": 2078,
+      "ok": true,
+      "reproduced": false,
+      "passed": true,
+      "rows": [
+        {
+          "id": "route-1",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "route-2",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "route-3",
+          "status": "passed",
+          "expected": "精确匹配",
+          "actual": "可见内容匹配",
+          "detail": "来自当前隔离预览"
+        },
+        {
+          "id": "route-4",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    }
+  ],
+  "probes": [
+    {
+      "id": "missing",
+      "ok": true,
+      "plan": {
+        "goal": "missing",
+        "viewport": "desktop",
+        "steps": [
+          {
+            "action": "click",
+            "target": "不存在的入口"
+          }
+        ],
+        "checks": [
+          {
+            "id": "missing",
+            "title": "missing",
+            "target": "@page",
+            "assert": "contains",
+            "expected": "蓝方",
+            "required": true,
+            "role": "goal",
+            "after": 1
+          },
+          {
+            "id": "runtime_guard",
+            "title": "无新增运行异常",
+            "assert": "noError",
+            "target": "@page",
+            "required": true,
+            "role": "regression",
+            "after": 1
+          }
+        ],
+        "digest": "8c5aeb2bd383b09528e0ffd0595e87cf54eac052c10c4a8e9748f80baf523cb1"
+      },
+      "source": "93720fb22fd600454e669e48f95f2e62c1e3d54c8258f22ce01c1eeedd2a495c",
+      "rows": [
+        {
+          "id": "missing",
+          "status": "needs_review",
+          "expected": "包含预期内容",
+          "actual": "操作未完成",
+          "detail": "无法唯一定位目标或证据不足"
+        },
+        {
+          "id": "runtime_guard",
+          "status": "needs_review",
+          "expected": "没有运行异常",
+          "actual": "操作未完成",
+          "detail": "无法唯一定位目标或证据不足"
+        }
+      ]
+    },
+    {
+      "id": "duplicate",
+      "ok": true,
+      "plan": {
+        "goal": "duplicate",
+        "viewport": "desktop",
+        "steps": [
+          {
+            "action": "observe",
+            "target": "@output",
+            "as": "start"
+          },
+          {
+            "action": "click",
+            "target": "选择"
+          }
+        ],
+        "checks": [
+          {
+            "id": "duplicate",
+            "title": "duplicate",
+            "target": "@output",
+            "assert": "changed",
+            "from": "start",
+            "required": true,
+            "role": "goal",
+            "after": 2
+          },
+          {
+            "id": "runtime_guard",
+            "title": "无新增运行异常",
+            "assert": "noError",
+            "target": "@page",
+            "required": true,
+            "role": "regression",
+            "after": 2
+          }
+        ],
+        "digest": "390ef8a838a4b340c68b7603a830a85f703f83b60425e37171b3d68ee81ce3b8"
+      },
+      "source": "77dd3366e0c04cce9d329968983b454b71df5ebf088bdba69f8a582eb5097adb",
+      "rows": [
+        {
+          "id": "duplicate",
+          "status": "needs_review",
+          "expected": "目标内容变化",
+          "actual": "操作未完成",
+          "detail": "无法唯一定位目标或证据不足"
+        },
+        {
+          "id": "runtime_guard",
+          "status": "needs_review",
+          "expected": "没有运行异常",
+          "actual": "操作未完成",
+          "detail": "无法唯一定位目标或证据不足"
+        }
+      ]
+    },
+    {
+      "id": "deadline",
+      "ok": true,
+      "plan": {
+        "goal": "deadline",
+        "viewport": "desktop",
+        "steps": [
+          {
+            "action": "wait",
+            "ms": 800
+          }
+        ],
+        "checks": [
+          {
+            "id": "deadline",
+            "title": "deadline",
+            "target": "@page",
+            "assert": "contains",
+            "expected": "蓝方",
+            "required": true,
+            "role": "goal",
+            "after": 1
+          },
+          {
+            "id": "runtime_guard",
+            "title": "无新增运行异常",
+            "assert": "noError",
+            "target": "@page",
+            "required": true,
+            "role": "regression",
+            "after": 1
+          }
+        ],
+        "digest": "0ae8c76a474e9aa188bbef38b0ec4ea96acb70b7c38e994e5097f33f953de0d9"
+      },
+      "source": "93720fb22fd600454e669e48f95f2e62c1e3d54c8258f22ce01c1eeedd2a495c",
+      "rows": [
+        {
+          "id": "deadline",
+          "status": "needs_review",
+          "expected": "获得可核验证据",
+          "actual": "未可靠完成",
+          "detail": "运行验证超时，未取得完整结果。"
+        },
+        {
+          "id": "runtime_guard",
+          "status": "needs_review",
+          "expected": "获得可核验证据",
+          "actual": "未可靠完成",
+          "detail": "运行验证超时，未取得完整结果。"
+        }
+      ]
+    },
+    {
+      "id": "noise",
+      "ok": true,
+      "plan": {
+        "goal": "noise",
+        "viewport": "desktop",
+        "steps": [
+          {
+            "action": "observe",
+            "target": "@canvas",
+            "as": "start"
+          },
+          {
+            "action": "wait",
+            "ms": 760
+          }
+        ],
+        "checks": [
+          {
+            "id": "noise",
+            "title": "noise",
+            "target": "@canvas",
+            "assert": "direction",
+            "from": "start",
+            "expected": "right",
+            "required": true,
+            "role": "goal",
+            "after": 2
+          },
+          {
+            "id": "runtime_guard",
+            "title": "无新增运行异常",
+            "assert": "noError",
+            "target": "@page",
+            "required": true,
+            "role": "regression",
+            "after": 2
+          }
+        ],
+        "digest": "b991943b72bb7fa87f2d170dfa4d00a872cb315c81cf4ca84d63d731c83469d9"
+      },
+      "source": "d135e3dfbedb595a070308eedfc25be40174129c20012bf08bb9dd69aea08555",
+      "rows": [
+        {
+          "id": "noise",
+          "status": "needs_review",
+          "expected": "位移方向匹配 right",
+          "actual": "没有唯一可连续追踪的对象",
+          "detail": "无法唯一定位目标或证据不足"
+        },
+        {
+          "id": "runtime_guard",
+          "status": "passed",
+          "expected": "没有运行异常",
+          "actual": "未捕获异常",
+          "detail": "页面异常、未处理拒绝与控制台错误"
+        }
+      ]
+    }
+  ],
+  "errors": []
+}
