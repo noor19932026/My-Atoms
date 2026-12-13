@@ -17,6 +17,10 @@ const env = {
   ATOMS_DISABLE_COMPARE: "0",
   ATOMS_DISABLE_DIAGNOSTICS: "0",
   ATOMS_DISABLE_PROTECTION: "0",
+  ATOMS_DISABLE_DEBUG: "0",
+  ATOMS_DEBUG_REPRODUCE_ONLY: "0",
+  ATOMS_DEBUG_MAX_STEPS: "12",
+  ATOMS_DEBUG_MAX_CHECKS: "6",
   NEXT_TELEMETRY_DISABLED: "1",
 };
 for (const name of Object.keys(env)) {
@@ -123,17 +127,23 @@ try {
   for (const file of [
     "test-config.mjs", "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
+    "test-project-context.mjs", "test-app-questions.mjs", "test-answer-evidence.mjs",
+    "test-debug-plan.mjs", "test-debug-service.mjs",
+    ...(process.argv.includes("--browser") ? ["test-debug-runner.mjs", "test-debug-matrix.mjs"] : []),
     "test-acceptance-ui-replay.mjs", "test-acceptance-service-lifecycle.mjs",
     "test-generation-repair-format.mjs", "test-generation-repair-build.mjs", "test-generation-intent.mjs",
     ...(process.argv.includes("--browser") ? ["test-generation-repair-replay.mjs", "test-generation-delivery.mjs"] : []),
     "test-design-store.mjs", "test-design-agent.mjs", "test-design-handoff.mjs", "test-design-api.mjs",
   ]) {
-    const task = spawn(process.execPath, ["scripts/" + file], { env, windowsHide: true, stdio: "inherit" });
+    const args = file === "test-debug-service.mjs" && process.argv.includes("--browser") ? ["--browser", "--http"] : [];
+    const task = spawn(process.execPath, ["scripts/" + file, ...args], { env, windowsHide: true, stdio: "inherit" });
     const [code] = await once(task, "exit");
     assert.equal(code, 0, file);
   }
   if (process.argv.includes("--browser")) {
     await browserCheck("test-design-browser.py");
+    await browserCheck("test-debug-ui-browser.py");
+    await browserCheck("test-debug-ui-offline.py");
     await browserCheck("test-message-footer.py");
     await browserCheck("test-preview-log.py");
     await browserCheck("test-acceptance-ui-replay-browser.py");

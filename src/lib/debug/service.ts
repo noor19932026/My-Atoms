@@ -7,11 +7,13 @@ import { constrainRevision } from "../dialogue";
 import { projectContext, currentDraft } from "../context/project";
 import { clean } from "../context/policy";
 import { reviewCandidate } from "../orchestrator";
+import { verifyRepair } from "../modules/verification";
 import { runChecks } from "../qa/debug";
 import { buildWeb, webFiles } from "../web/build";
 import { debugWeb, generationIssue, verifyCandidate } from "../web/engine";
 import { WebFailure } from "../web/model";
 import { buildPlan, validPlan } from "./plan";
+import { repeatsPlan } from "./intent";
 import { repairInstruction } from "./memory";
 import { checkpoint, DebugError, getJob, limits, type Command, type Ticket } from "./store";
 import type { Project, Spec } from "../types";
@@ -125,7 +127,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         JSON.stringify(project.spec) !== JSON.stringify(version.spec))
       return finish("needs_review", "基准版本与实际产物无法核对，请重新加载草稿。");
     const reuse = previous?.baseVersionId === version.id && previous.plan && validPlan(previous.plan) &&
-      (previous.prompt === job.prompt || job.prompt.startsWith(previous.prompt + "\n本轮补充："));
+      repeatsPlan(job.prompt, previous.prompt);
     status("planning", "正在确定复现步骤与保留项。", reuse ? undefined : "plan");
     let plan: DebugPlan;
     try { plan = await tools.plan(project, job.prompt, previous, signal); }
@@ -184,6 +186,8 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
           return finish("needs_review", attempt.result);
         }
         if (result === "passed") {
+          await verifyRepair("afterBuild", { projectId: pid, baseVersionId: version.id, requestId: job.id,
+            deadlineAt: deadline, signal }, job, artifact.hash);
           if (spec.web) await verifyCandidate(version.spec.web!, spec.web, job.prompt, artifact, project.prompt);
           attempt.result = "目标与全部必检项均已通过";
           status("checking", "正在核对提案基线与通过证据。");

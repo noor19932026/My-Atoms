@@ -914,7 +914,7 @@ function verifyImpact(pid: string, candidate: Candidate) {
   if (!candidate.impacts || !current.impacts || candidate.fingerprint !== current.fingerprint) throw new OutdatedImpact();
 }
 
-type VerifiedBuild = { files: Version["files"]; artifact: BuildArtifact };
+export type VerifiedBuild = { files: Version["files"]; artifact: BuildArtifact };
 type VerifiedRepair = VerifiedBuild & { job: DebugJob; owner: string };
 
 // 任务报告与候选在同一事务绑定。耗时不影响可执行内容，源码、页面、样式和运行环境必须一致。
@@ -952,7 +952,7 @@ function bindDebug(pid: string, candidate: Candidate, prep: string | undefined, 
   finishWebPreparation(prep);
 }
 
-function verifyDebug(pid: string, candidate: Candidate, build?: VerifiedBuild) {
+export function verifyDebug(pid: string, candidate: Candidate, build?: VerifiedBuild) {
   const row = db().prepare(`SELECT j.* FROM debug_jobs j JOIN projects p ON p.id=j.pid AND p.owner=j.owner
     WHERE j.pid=? AND j.proposal=?`).get(pid, candidate.id);
   if (!candidate.debugJobId && !row) return;
@@ -963,6 +963,7 @@ function verifyDebug(pid: string, candidate: Candidate, build?: VerifiedBuild) {
   const binding = build ? debugBuildDigest(build) : row.proof.split(":")[0];
   if (row.proof !== binding + ":" + debugProof(pid, String(row.owner), candidate, String(row.body), binding))
     throw new StaleReview();
+  return job;
 }
 
 function closeDebug(pid: string, proposal: string, status: DebugJob["status"], message: string, versionId?: string) {

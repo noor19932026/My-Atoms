@@ -2,7 +2,7 @@
 const stages = ["INTENT", "PLAN", "ITERATION", "WEB_GENERATE", "WEB_EDIT", "REPAIR", "DIAGNOSTICS"] as const;
 type Stage = typeof stages[number];
 type Env = Record<string, string | undefined>;
-type ChatRequest = { system: string; user: string; stage?: Stage };
+type ChatRequest = { system: string; user: string; stage?: Stage; signal?: AbortSignal };
 
 function resolveConfig(env: Env) {
   const read = (name: string) => env[name]?.trim() ?? "";
@@ -80,6 +80,7 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
   const config = resolveConfig(process.env);
   if ("error" in config) throw new Error(config.error);
   const { maxTokens, timeoutMs } = config.limits(args.stage);
+  const deadline = AbortSignal.timeout(timeoutMs);
   const res = await fetch(config.endpoint, {
     method: "POST",
     redirect: "error",
@@ -97,7 +98,7 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
       max_tokens: maxTokens,
       ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
     }),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: args.signal ? AbortSignal.any([args.signal, deadline]) : deadline,
   });
 
   if (!res.ok) {

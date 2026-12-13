@@ -6,7 +6,7 @@ import type { Rule } from "../protection-types";
 export type CheckStage = "afterPlan" | "beforeBuild" | "afterBuild" | "beforeCommit" | "beforeRestore" | "beforePublish";
 export type EventType = "afterCommit" | "afterPublish" | "onRuntimeError" | "onRunFailure" | "onPlanningFallback";
 export type Operation = "create" | "iterate" | "restore" | "publish";
-export type Capability = "changes" | "candidate" | "rules" | "snapshots" | "diagnostic" | "event";
+export type Capability = "changes" | "candidate" | "rules" | "snapshots" | "diagnostic" | "event" | "verification";
 export type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type Result<T> = T | Promise<T>;
 
@@ -30,6 +30,16 @@ export type Context = Readonly<Omit<HostCall, "deadlineAt" | "signal"> & {
 }>;
 
 export type CheckInput = ReadonlyData<{
+  verification?: {
+    baseVersionId: string;
+    planDigest: string;
+    candidateDigest: string;
+    checkedDigest: string;
+    required: string[];
+    goals: string[];
+    failedBefore: string[];
+    passedAfter: string[];
+  };
   changes?: { collection?: string; field?: string; attribute: string; before?: string; after?: string }[];
   candidate?: Spec;
   rules?: Rule[];

@@ -5,6 +5,7 @@ import { constrainRevision } from "./dialogue";
 import { projectContext } from "./context/project";
 import { describeChanges, type Candidate, type Proposal } from "./review";
 import { analyzeChange, keepProtected } from "./modules";
+import { verifyRepair } from "./modules/verification";
 import { inspectRules } from "./protection";
 import { features } from "./features";
 import { buildFinding, finding } from "./diagnosis";
@@ -148,6 +149,12 @@ export async function startRun(project: Project, prompt: string, mode: Run["mode
 
 async function execute(run: Run, project: Project, owner?: string, restore?: Version, candidate?: Candidate,
   approvedKind?: RunOptions["approvedKind"]) {
+  async function checkRepair(build: store.VerifiedBuild) {
+    if (!candidate?.debugJobId) return;
+    const job = store.verifyDebug(project.id, candidate, build);
+    if (!job) throw new store.StaleReview();
+    await verifyRepair("beforeCommit", host(project, run), job, build.artifact.hash);
+  }
   try {
     if (restore) {
       store.progress(run.id, "verifying", "restore");
@@ -180,6 +187,7 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
           : candidate?.repair
             ? repairSummary(candidate.repair)
             : webSummary(spec, run.prompt, !!candidate);
+        await checkRepair({ files, artifact });
         await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
         store.commitVersion(run, candidate ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成",
           spec, files, artifact);
@@ -209,6 +217,7 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
       ["build.started", { files: Object.keys(files).length }],
     ]);
     const artifact = await buildProject(files);
+    await checkRepair({ files, artifact });
     await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
     const label = run.mode === "iterate" ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成";
     store.commitVersion(run, label, spec, files, artifact);

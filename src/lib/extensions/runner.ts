@@ -38,6 +38,12 @@ const changes = z.array(z.object({
   before: z.string().optional(), after: z.string().optional(),
 }));
 const observation = z.object({ code, evidence: message, action: message }).strict();
+const checksum = z.string().regex(/^[a-f0-9]{64}$/);
+const checkIds = z.array(id).min(1).max(6).refine(values => new Set(values).size === values.length);
+const verification = z.object({
+  baseVersionId: id, planDigest: checksum, candidateDigest: checksum, checkedDigest: checksum,
+  required: checkIds, goals: checkIds, failedBefore: checkIds, passedAfter: checkIds,
+});
 const eventSchema = z.object({
   eventId: id, projectId: id, occurredAt: z.number().int().nonnegative(),
   type: z.enum(["afterCommit", "afterPublish", "onRuntimeError", "onRunFailure", "onPlanningFallback"]),
@@ -87,6 +93,7 @@ function selectInput(keys: readonly Capability[], input: CheckInput & ToolComman
     ...(keys.includes("candidate") && { candidate: spec.parse(input.candidate) }),
     ...(keys.includes("rules") && { rules: rules.parse(input.rules) }),
     ...(keys.includes("changes") && { changes: changes.parse(input.changes) }),
+    ...(keys.includes("verification") && { verification: verification.parse(input.verification) }),
     ...(keys.includes("diagnostic") && { diagnostic: observation.extend({
       id, stage: z.enum(["构建", "预览", "规划"]).optional(),
     }).strip().parse(input.diagnostic) }),
