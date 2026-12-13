@@ -5,6 +5,9 @@ import { discussion as game } from "../web/directions/game";
 import { discussion as site } from "../web/directions/site";
 import { discussion as tool } from "../web/directions/tool";
 import { discussion as general } from "../web/directions/general";
+import { discussion as data } from "../web/directions/data";
+import { briefContent, consistencyIssue, decisions, delegatedDefaults, priorities, resolveDefaults,
+  singleChoiceText, taskKind, unnecessaryQuestion } from "./consistency";
 import type { DesignBrief, DesignInput, DesignResult } from "./types";
 
 const item = z.string().trim().min(1).max(300);
@@ -30,6 +33,8 @@ ${game}
 ${site}
 ${tool}
 ${general}
+${data}
+${priorities}
 讨论可交付的产品行为。Web 应用由平台用 React 和 CSS 构建，不要擅自增加无框架、外部库、存储或联网要求。
 若本轮目标变化，即使仍是同一类型也要完整重建目标、名称、玩法或工作流、操作、样式与验收。切换后不可把已废弃的目标写入新方案，包括暂不包含和问题选项。当前消息优先，不能套用旧产品。对用户提及的具体作品只采用通用思路，重新设计原创的交互与视觉。不能自动播放或生成音乐。
 若用户明确让你决定其他细节、需求已足够开发或本轮要求整理方案，优先给出可确认方案，把非关键细节写入默认假设。不能无限追问。不能编造业务记录、客户数据或联网成功结果。
@@ -75,25 +80,53 @@ async function productManager(input: DesignInput): Promise<DesignResult> {
   const { plan, prompt, previous } = input;
   const replace = await changesProduct(input);
   const active = replace ? undefined : previous;
-  const user = JSON.stringify({
-    plan, message: plan ? null : prompt,
+  const history = active ? [...(input.history ?? [])] : [];
+  if (!plan) history.push({ message: prompt, questions: active?.questions ?? [] });
+  const facts = decisions(history);
+  const preferred = taskKind(facts.filter(f => f.status === "explicit").map(f => f.answer).join("\n"));
+  const context = {
+    plan: plan || delegatedDefaults(facts), message: plan ? null : prompt,
+    decisions: facts, preferredKind: preferred,
     // 旧规则卡不可作为事实；仅允许基于用户原话重新梳理。
     brief: active?.source === "llm" ? active.brief : undefined,
     questions: active?.source === "llm" ? active.questions : undefined,
     previousUserMessages: active?.source === "rules" ? active.messages
       .filter(m => m.role === "user" && m.text !== "整理开发方案").slice(-8).map(m => m.text.slice(0, 1200)) : undefined,
     replace, priority: replace ? "从当前消息独立整理全新产品，丢弃已被否定的旧内容" : undefined,
-  });
-  input.beforeCall?.();
-  const raw = await chatJson({ system, user, maxTokens: 2600, timeoutMs: 50000 });
-  const result = responseSchema.parse(raw);
+  };
+  async function request(correction?: string) {
+    input.beforeCall?.();
+    const user = JSON.stringify({ ...context, correction });
+    const instructions = [system, delegatedDefaults(facts) && resolveDefaults, correction].filter(Boolean).join("\n");
+    const raw = await chatJson({ system: instructions, user, maxTokens: 2600, timeoutMs: 45000 });
+    const parsed = responseSchema.parse(raw);
+    for (const q of parsed.questions) q.question = singleChoiceText(q.question);
+    parsed.brief.openQuestions = parsed.brief.openQuestions.map(singleChoiceText);
+    return parsed;
+  }
+  function problem(result: z.infer<typeof responseSchema>) {
+    const { brief, questions } = result;
+    const pending = questions.length ? questions : brief.openQuestions.map(question => ({ id: "", question, options: [] }));
+    if (pending.length) return unnecessaryQuestion(pending, facts);
+    return consistencyIssue(brief.kind, briefContent(brief), facts, true, brief);
+  }
+  let result = await request();
+  const issue = problem(result);
+  if (issue) {
+    result = await request(issue);
+    const remaining = problem(result);
+    if (remaining) throw Object.assign(new Error(remaining), { status: 422 });
+  }
   if (replace && previous && result.brief.goal === previous.brief.goal &&
       result.brief.title === previous.brief.title) throw new Error("旧目标未替换");
   const { brief } = result;
   if (new Set(result.questions.map(q => q.id)).size !== result.questions.length ||
     new Set(result.questions.map(q => q.question)).size !== result.questions.length ||
-    result.questions.some(q => q.recommended && !q.options.includes(q.recommended))) {
+    result.questions.some(q => new Set(q.options).size !== q.options.length)) {
     throw new Error("无效的问题选项");
+  }
+  for (const q of result.questions) {
+    if (q.recommended && !q.options.includes(q.recommended)) delete q.recommended;
   }
   const premature = /已(?:经)?(?:确认|生成|发布|创建项目|开始开发)/.test(result.reply);
   if (result.questions.length || brief.openQuestions.length || !result.ready) {
@@ -101,7 +134,7 @@ async function productManager(input: DesignInput): Promise<DesignResult> {
       brief.openQuestions.map((question, i) => ({ id: "clarify-" + i, question, options: [] }));
     if (!pending.length) throw new Error("缺少澄清问题");
     return {
-      source: "llm", ready: false, buildPrompt: "", questions: pending,
+      source: "llm", ready: false, buildPrompt: "", questions: pending, resetContext: replace,
       reply: premature
         ? "还有几项需求需要确认，请继续补充。" : result.reply,
       brief: { ...brief, openQuestions: pending.map(q => q.question) },
@@ -113,7 +146,7 @@ async function productManager(input: DesignInput): Promise<DesignResult> {
     throw new Error("方案缺少必要信息");
   }
   return {
-    source: "llm", ready: true, questions: [], brief, buildPrompt: instruction(brief),
+    source: "llm", ready: true, questions: [], brief, buildPrompt: instruction(brief), resetContext: replace,
     reply: premature ? "方案已整理好。你可以继续调整，确认后才会开始开发。" : result.reply,
   };
 }
@@ -124,7 +157,7 @@ export async function discuss(input: DesignInput): Promise<DesignResult> {
     const result = await productManager(input);
     return { ...result, model: llmModel() };
   } catch (error) {
-    if (error instanceof Error && "status" in error && error.status === 429) throw error;
+    if (error instanceof Error && "status" in error && (error.status === 429 || error.status === 422)) throw error;
     throw new Error("本轮方案讨论暂时无法完成，请稍后重试。");
   }
 }

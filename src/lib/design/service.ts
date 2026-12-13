@@ -46,7 +46,7 @@ export async function applyCommand(command: DesignCommand) {
     };
     const plan = turn.action === "plan";
     const result = await discuss({ prompt: plan ? "请根据已讨论的内容整理开发方案" : turn.prompt!,
-      previous: turn.previous, plan, model, beforeCall });
+      previous: turn.previous, history: turn.history, plan, model, beforeCall });
     return response(saveTurn(turn, result), turn.action);
   } catch (error) {
     releaseTurn(turn);

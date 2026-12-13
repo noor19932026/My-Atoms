@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import type { DesignMessage, DesignResult, DesignSession } from "./types";
+import type { DiscussionTurn } from "./consistency";
 
 export class DesignError extends Error {
   readonly status: number;
@@ -90,7 +91,31 @@ const versionSchema = z.object({
   source: z.enum(["rules", "llm"]),
   model: item.optional(),
 });
-const resultSchema = versionSchema.extend({ reply: item, ready: z.boolean(), buildPrompt: text });
+const resultSchema = versionSchema.extend({
+  reply: item, ready: z.boolean(), buildPrompt: text, resetContext: z.boolean().optional(),
+});
+
+// Rebuild answers from server-owned revisions. A reset is private metadata, never part of the public session.
+function activeHistory(sql: DatabaseSync, session: DesignSession): DiscussionTurn[] {
+  const rows = sql.prepare(`SELECT v.body,m.text FROM requirement_versions v JOIN design_messages m
+    ON m.sid=v.sid AND m.revision=v.revision AND m.role='user'
+    WHERE v.sid=? AND v.revision<=? ORDER BY v.revision DESC`).iterate(session.id, session.revision);
+  const history: DiscussionTurn[] = [];
+  let size = 0;
+  for (const row of rows) {
+    const body = JSON.parse(String(row.body));
+    const questionSet = versionSchema.parse(body).questions;
+    if (history.length && !history[0].questions.length) history[0].questions = questionSet;
+    const message = String(row.text);
+    if (!(body.plan ?? (message === "整理开发方案"))) {
+      size += message.length;
+      if (size > 24000) throw new DesignError(422, "本轮讨论过长，请汇总当前要求后重新发起讨论。");
+      history.unshift({ message, questions: [] });
+    }
+    if (body.resetContext === true) break;
+  }
+  return history;
+}
 const sessionQuery = `SELECT s.id,s.revision,s.status,s.created,s.updated,s.pid,s.slug,s.run,s.approved_revision,
     v.body,v.build_prompt,e.message AS pending_message FROM design_sessions s JOIN requirement_versions v
     ON v.sid=s.id AND v.revision=s.revision LEFT JOIN design_pending_edits e ON e.sid=s.id WHERE s.owner=?`;
@@ -156,6 +181,7 @@ export type DesignCommand = {
 };
 
 export type Turn = DesignCommand & {
+  history?: DiscussionTurn[];
   sessionId: string;
   startedAt: number;
   lease: string;
@@ -209,10 +235,11 @@ export function beginTurn(command: DesignCommand): Start {
       if (action === "messages") sql.prepare(`INSERT INTO design_pending_edits(sid,message) VALUES(?,?)
         ON CONFLICT(sid) DO UPDATE SET message=excluded.message`).run(id, prompt!);
     }
+    const history = previous && (action === "messages" || action === "plan") ? activeHistory(sql, previous) : undefined;
     const lease = randomUUID();
     sql.prepare("INSERT INTO design_requests(owner,request,sid,signature,lease,expires) VALUES(?,?,?,?,?,?)")
       .run(owner, requestId, id, signature, lease, now + leaseMs);
-    return { turn: { ...command, sessionId: id, previous, lease, buildPrompt, startedAt: now } };
+    return { turn: { ...command, sessionId: id, previous, history, lease, buildPrompt, startedAt: now } };
   });
 }
 
@@ -258,7 +285,8 @@ export function saveTurn(turn: Turn, answer: DesignResult) {
       if (!updated.changes) throw conflict();
     }
     sql.prepare("INSERT INTO requirement_versions(sid,revision,body,build_prompt,created) VALUES(?,?,?,?,?)")
-      .run(id, revision, JSON.stringify({ brief, questions, source, model }), ready ? buildPrompt : "", now);
+      .run(id, revision, JSON.stringify({ brief, questions, source, model, plan: action === "plan", resetContext: parsed.data.resetContext }),
+        ready ? buildPrompt : "", now);
     sql.prepare("DELETE FROM design_pending_edits WHERE sid=?").run(id);
     message(sql, id, revision, "user", action === "plan" ? "整理开发方案" : turn.prompt!, turn.startedAt);
     message(sql, id, revision, "assistant", reply, now);
