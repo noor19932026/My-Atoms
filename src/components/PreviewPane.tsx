@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 
-export default function PreviewPane({ url }: { url: string | null }) {
+export default function PreviewPane({ url, report, onDiagnose }: {
+  url: string | null; report: (status: number, reason?: string) => void; onDiagnose: () => void;
+}) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -18,11 +20,14 @@ export default function PreviewPane({ url }: { url: string | null }) {
       const d = e.data;
       if (!d || typeof d !== "object") return;
       if (d.type === "atoms:ready") setReady(true);
-      if (d.type === "atoms:error") setError(String(d.message || "运行时错误"));
+      if (d.type === "atoms:error" || d.type === "atoms:request-error") {
+        setError(d.type === "atoms:error" ? "脚本运行异常" : "数据请求失败");
+        report(d.type === "atoms:error" ? 0 : d.status, d.reason);
+      }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, []);
+  }, [report]);
 
   useEffect(() => {
     setReady(false);
@@ -38,9 +43,7 @@ export default function PreviewPane({ url }: { url: string | null }) {
         </div>
         <span className="url">预览数据 · 与线上分开</span>
         {error ? (
-          <span className="badge badge-red" title={error}>
-            运行时错误
-          </span>
+          <button className="btn btn-sm badge-red" onClick={onDiagnose}>查看诊断</button>
         ) : ready ? (
           <span className="badge badge-green">
             <span className="dot" />

@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BuildArtifact } from "./builder";
-import type { Exchange, Project, Run, RunEvent, RunEventType, Version } from "./types";
+import type { Diagnostic, Exchange, Project, Run, RunEvent, RunEventType, Version } from "./types";
+import type { Candidate, Change, Impact, Proposal } from "./review";
 
 const root = process.env.ATOMS_DATA_DIR || path.join(process.cwd(), ".data");
 export const uid = (prefix: string) => prefix + randomUUID().replaceAll("-", "");
@@ -29,6 +30,15 @@ function db() {
       pid TEXT REFERENCES projects(id), body TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS by_project ON exchanges(pid);
+    CREATE TABLE IF NOT EXISTS proposals (
+      id TEXT PRIMARY KEY, pid TEXT REFERENCES projects(id), state TEXT NOT NULL,
+      run TEXT UNIQUE REFERENCES runs(id), body TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON proposals(pid) WHERE state='pending';
+    CREATE TABLE IF NOT EXISTS diagnostics (
+      id TEXT PRIMARY KEY, pid TEXT REFERENCES projects(id), body TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS diagnostic_project ON diagnostics(pid);
     CREATE TABLE IF NOT EXISTS requests (
       owner TEXT, ts INTEGER, model INTEGER
     );
@@ -159,17 +169,6 @@ export function reserveRequest(owner: string, model: boolean): string | null {
   });
 }
 
-export function finishUnchanged(run: Run, summary: string) {
-  transaction(() => {
-    const active = decode<Run>(db().prepare("SELECT body FROM runs WHERE id=? AND active=1").get(run.id));
-    if (!active) return;
-    writeRun({ ...active, status: "ready", phase: "unchanged", unchanged: true,
-      source: run.source, summary, finishedAt: Date.now() }, false);
-    event(run.id, "assistant.reply", { text: summary, source: run.source });
-    event(run.id, "run.done", { status: "ready", unchanged: true });
-  });
-}
-
 function writeRun(run: Run, active: boolean) {
   run.heartbeatAt = Date.now();
   db().prepare("UPDATE runs SET active=?,body=? WHERE id=?").run(Number(active), JSON.stringify(run), run.id);
@@ -187,6 +186,12 @@ export function getEvents(run: string, after = 0) {
 }
 
 function stop(run: Run, status: "cancelled" | "failed", error?: string) {
+  if (status === "failed" && !run.diagnostic && /超时|中断/.test(error || "")) {
+    run.diagnostic = { id: uid("diag_"), ts: Date.now(), versionId: run.baseVersionId, stage: "构建",
+      code: "timeout", title: "任务超时或中断", evidence: "超过任务时限仍未完成。",
+      action: "请检查模型服务状态，缩小本次变更范围后重试。" };
+    recordDiagnostic(run.projectId, run.diagnostic);
+  }
   Object.assign(run, { status, phase: status, error, finishedAt: Date.now(), cancelRequested: status === "cancelled" });
   writeRun(run, false);
   event(run.id, "run.status", { status, phase: status });
@@ -194,7 +199,15 @@ function stop(run: Run, status: "cancelled" | "failed", error?: string) {
 }
 
 export function beginRun(run: Run) {
-  transaction(() => {
+  return transaction(() => {
+    if (run.proposalId) {
+      const entry = proposalEntry(run.projectId, run.proposalId);
+      if (entry?.run) return getRun(entry.run)!;
+      if (entry?.state !== "pending" || entry.candidate.baseVersionId !== run.baseVersionId) throw new StaleReview();
+      verifyImpact(run.projectId, entry.candidate);
+      const busy = db().prepare("SELECT count(*) n FROM runs WHERE active=1 AND json_extract(body,'$.heartbeatAt')>?").get(Date.now() - 120_000);
+      if (Number(busy?.n) >= limit("ATOMS_CONCURRENCY", 4)) throw new Error("生成任务繁忙，请稍后重试");
+    }
     const previous = decode<Run>(db().prepare("SELECT body FROM runs WHERE pid=? AND active=1").get(run.projectId));
     if (previous) {
       if (Date.now() - previous.heartbeatAt < 120_000) throw new Error("已有生成任务在进行中");
@@ -202,13 +215,20 @@ export function beginRun(run: Run) {
     }
     if (projectById(run.projectId)?.draftVersionId !== run.baseVersionId) throw new Error("草稿已变化，请刷新");
     db().prepare("INSERT INTO runs VALUES(?,?,1,?)").run(run.id, run.projectId, JSON.stringify(run));
+    if (run.proposalId) db().prepare("UPDATE proposals SET state='accepted',run=? WHERE id=? AND pid=?")
+      .run(run.id, run.proposalId, run.projectId);
+    return run;
   });
 }
 
-export function stopRun(id: string, status: "cancelled" | "failed", error?: string) {
+export function stopRun(id: string, status: "cancelled" | "failed", error?: string, diagnostic?: Diagnostic) {
   return transaction(() => {
     const run = decode<Run>(db().prepare("SELECT body FROM runs WHERE id=? AND active=1").get(id));
     if (!run) return false;
+    if (diagnostic) {
+      run.diagnostic = diagnostic;
+      recordDiagnostic(run.projectId, diagnostic);
+    }
     if (status === "failed" && run.status === "verifying") event(run.id, "build.failed", { errors: [{ message: error }] });
     stop(run, status, error);
     return true;
@@ -261,6 +281,12 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
     const current = getRun(run.id);
     if (current?.status !== "verifying" || current.projectId !== pid ||
         current.baseVersionId !== project.draftVersionId) throw new Error("任务已停止或基线已更改");
+    if (current.proposalId) {
+      const entry = proposalEntry(pid, current.proposalId);
+      if (!entry || entry.run !== run.id || JSON.stringify(entry.candidate.spec) !== JSON.stringify(spec)) throw new StaleReview();
+      verifyImpact(pid, entry.candidate);
+    }
+    db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
     db().prepare("INSERT OR IGNORE INTO artifacts VALUES(?,?,?)").run(pid, artifactHash, body);
     if (!getArtifact(pid, artifactHash)) throw new Error("构建产物校验失败");
     db().prepare("INSERT INTO versions VALUES(?,?,?,?,?,?,?)")
@@ -331,4 +357,108 @@ export function withRecords(pid: string, token: string, collection: string,
       records.close();
     }
   });
+}
+
+export class StaleReview extends Error {
+  constructor() {
+    super("草稿或待确认方案已变化，请查看最新方案。");
+  }
+}
+
+export class OutdatedImpact extends Error {
+  constructor() {
+    super("相关预览数据已变化或无法读取，请刷新分析并重新确认。");
+  }
+}
+
+function impact(pid: string, changes: Change[]): Pick<Candidate, "impacts" | "fingerprint"> {
+  const risks = changes.flatMap((change, index) => change.risk ? [{ ...change.risk, index }] : []);
+  if (!risks.length) return { impacts: [], fingerprint: "" };
+  const owner = db().prepare("SELECT owner FROM projects WHERE id=?").get(pid)!.owner;
+  const file = path.join(root, "apps", pid, "preview.sqlite");
+  let sql: DatabaseSync | undefined;
+  try {
+    if (existsSync(file)) sql = new DatabaseSync(file, { readOnly: true });
+    const impacts: Impact[] = [];
+    const hash = createHash("sha256");
+    for (const risk of risks) {
+      let manual = 0, sample = 0;
+      const rows = sql?.prepare("SELECT id, body FROM records WHERE subject=? AND collection=? ORDER BY id")
+        .all(String(owner), risk.collection) ?? [];
+      for (const row of rows) {
+        const record = JSON.parse(String(row.body));
+        const value = risk.field ? record.data[risk.field] : record.data;
+        const empty = value == null || (typeof value === "string" && !value.trim());
+        const simulated = !!record.sampleBatchId;
+        hash.update(JSON.stringify([risk.index, row.id, value, simulated]));
+        const affected = risk.check === "all" || (risk.check === "missing" ? empty :
+          !empty && (risk.check === "filled" || !risk.options?.includes(value)));
+        if (affected) {
+          if (simulated) sample++; else manual++;
+        }
+      }
+      impacts.push({ index: risk.index, count: manual + sample, manual, sample });
+    }
+    return { impacts, fingerprint: hash.digest("hex") };
+  } catch {
+    return { impacts: null, fingerprint: "" };
+  } finally {
+    sql?.close();
+  }
+}
+
+function verifyImpact(pid: string, candidate: Candidate) {
+  const current = impact(pid, candidate.changes);
+  if (!candidate.impacts || !current.impacts || candidate.fingerprint !== current.fingerprint) throw new OutdatedImpact();
+}
+
+function publicReview({ spec, fingerprint, ...review }: Candidate): Proposal {
+  return review;
+}
+
+export function pendingReview(pid: string) {
+  const candidate = decode<Candidate>(db().prepare("SELECT body FROM proposals WHERE pid=? AND state='pending'").get(pid));
+  return candidate ? publicReview(candidate) : null;
+}
+
+export function proposalEntry(pid: string, id: string) {
+  const row = db().prepare("SELECT state,run,body FROM proposals WHERE pid=? AND id=?").get(pid, id);
+  return row ? { state: String(row.state), run: row.run ? String(row.run) : null, candidate: decode<Candidate>(row)! } : null;
+}
+
+export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt" | "impacts" | "fingerprint">,
+  previousId?: string) {
+  return transaction(() => {
+    const project = projectById(pid);
+    if (project?.draftVersionId !== draft.baseVersionId || pendingReview(pid)?.id !== previousId ||
+      db().prepare("SELECT id FROM runs WHERE pid=? AND active=1").get(pid)) throw new StaleReview();
+    const candidate: Candidate = { ...draft, ...impact(pid, draft.changes), id: uid("prop_"), createdAt: Date.now() };
+    db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
+    db().prepare("INSERT INTO proposals(id,pid,state,body) VALUES(?,?,'pending',?)")
+      .run(candidate.id, pid, JSON.stringify(candidate));
+    return publicReview(candidate);
+  });
+}
+
+export function cancelReview(pid: string, id: string) {
+  return transaction(() => {
+    const entry = proposalEntry(pid, id);
+    if (!entry || entry.state !== "pending") throw new StaleReview();
+    db().prepare("UPDATE proposals SET state='cancelled' WHERE pid=? AND id=?").run(pid, id);
+    const note: Exchange = { id: uid("msg_"), ts: Date.now(), prompt: entry.candidate.prompt,
+      text: "已取消方案，草稿和线上版本保持不变。", kind: "unchanged" };
+    saveExchange(pid, note);
+    return note;
+  });
+}
+
+export function recordDiagnostic(pid: string, item: Diagnostic) {
+  db().prepare("INSERT INTO diagnostics VALUES(?,?,?)").run(item.id, pid, JSON.stringify(item));
+  db().prepare("DELETE FROM diagnostics WHERE pid=? AND rowid NOT IN (SELECT rowid FROM diagnostics WHERE pid=? ORDER BY rowid DESC LIMIT 20)")
+    .run(pid, pid);
+}
+
+export function diagnostics(pid: string) {
+  return db().prepare("SELECT body FROM diagnostics WHERE pid=? ORDER BY rowid DESC LIMIT 20")
+    .all(pid).map(row => decode<Diagnostic>(row)!);
 }

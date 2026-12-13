@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { setTimeout as sleep } from "node:timers/promises";
-import { BASE, client, runtimeToken } from "./client.mjs";
+import { confirmProposal, BASE, client, runtimeToken } from "./client.mjs";
 
 const author = client(), visitor = client(), other = client();
 async function json(path, body) {
@@ -41,7 +41,7 @@ assert.deepEqual(check.history.at(-1).choices, pending.exchange.choices);
 assert.equal(check.runs.length, 1);
 assert.equal(check.balance, start.balance);
 assert.equal(check.versions.length, 1);
-const reply = await done(await send("会员"));
+const reply = await done(await confirmProposal(author, pid, await send("会员")));
 assert.match(reply.summary, /会员新增 来源/);
 assert.equal(reply.source, "rules");
 const modified = await json(base);
@@ -51,7 +51,7 @@ assert.equal(modified.project.publishedVersionId, first);
 assert.equal((await send("给会员加一个来源字段")).exchange.kind, "unchanged");
 assert.equal((await json(base)).balance, modified.balance);
 assert.match((await send("当前线上是哪个版本？")).exchange.text, /线上 V1/);
-await done(await send("把主题色换成绿色"));
+await done(await confirmProposal(author, pid, await send("把主题色换成绿色")));
 const changed = await json(base);
 assert.equal(changed.project.spec.accent, "#11805c");
 assert.deepEqual(changed.project.spec.collections, modified.project.spec.collections);

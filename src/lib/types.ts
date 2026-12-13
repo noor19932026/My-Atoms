@@ -86,6 +86,22 @@ export interface Run {
   unchanged?: boolean;
   source?: "llm" | "rules" | "snapshot";
   summary?: string;
+  proposalId?: string;
+  diagnostic?: Diagnostic;
+}
+
+export type DiagnosticCode = "compile" | "generation" | "snapshot" | "impact" | "timeout" |
+  "invalid" | "missing" | "expired" | "revision" | "limit" | "network" | "runtime" | "fallback";
+
+export interface Diagnostic {
+  id: string;
+  ts: number;
+  versionId?: string;
+  code: DiagnosticCode;
+  stage: "构建" | "预览" | "规划";
+  evidence: string;
+  action: string;
+  title: string;
 }
 
 export interface Exchange {

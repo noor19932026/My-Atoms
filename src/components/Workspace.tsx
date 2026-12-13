@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import CodePane from "./CodePane";
 import PreviewPane from "./PreviewPane";
-import type { ChatLine, Project, Run, RunEvent } from "@/lib/types";
+import type { ChatLine, Diagnostic, Project, Run, RunEvent } from "@/lib/types";
+import type { Proposal } from "@/lib/review";
+import { ComparePanel, DiagnosticPanel, ProposalCard, type ReviewAction } from "./ReviewPanels";
 
 interface VersionLite {
   id: string;
@@ -68,6 +70,9 @@ export default function Workspace(props: {
   initialVersions: VersionLite[];
   initialRun: Run | null;
   initialHistory: ChatLine[];
+  initialProposal: Proposal | null;
+  initialDiagnostics: Diagnostic[];
+  modelEnabled: boolean;
   initialEvents: RunEvent[];
   initialBalance: number;
   initialPreviewUrl: string | null;
@@ -79,7 +84,13 @@ export default function Workspace(props: {
   const [events, setEvents] = useState(props.initialEvents);
   const [balance, setBalance] = useState(props.initialBalance);
   const [messages, setMessages] = useState(props.initialHistory);
-  const [tab, setTab] = useState<"preview" | "code">("preview");
+  const [tab, setTab] = useState<"preview" | "code" | "compare" | "diagnose">("preview");
+  const [proposal, setProposal] = useState(props.initialProposal);
+  const [diagnostics, setDiagnostics] = useState(props.initialDiagnostics);
+  const [recheck, setRecheck] = useState(false);
+  const [from, setFrom] = useState<string>();
+  const [reload, setReload] = useState(0);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -107,6 +118,8 @@ export default function Workspace(props: {
     setVersions(data.versions);
     setBalance(data.balance);
     setMessages(data.history);
+    setProposal(data.proposal);
+    setDiagnostics(data.diagnostics);
     setEvents(data.events);
     setRun(data.runs.at(-1) || null);
   }, [projectUrl]);
@@ -119,7 +132,7 @@ export default function Workspace(props: {
 
   useEffect(() => {
     chatRef.current?.scrollTo({ top: chatRef.current.scrollHeight });
-  }, [messages, running, focus]);
+  }, [messages, running, focus, proposal, recheck]);
 
   const activeId = running ? run.id : null;
   useEffect(() => {
@@ -149,10 +162,48 @@ export default function Workspace(props: {
     });
     const data = await res.json();
     if (!res.ok) {
-      if (res.status === 409) await refresh();
+      if (res.status === 409) {
+        await refresh();
+        setRecheck(!!data.recheck);
+      }
       throw new Error(data.error || "操作失败，请重试");
     }
     return data;
+  }
+
+  const report = useCallback(async (status: number, reason?: string) => {
+    if (!project.draftVersionId) return;
+    try {
+      const response = await fetch(projectUrl + "/diagnostics", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "report", status, reason, versionId: project.draftVersionId }),
+      });
+      if (response.ok) setDiagnostics((await response.json()).diagnostics);
+    } catch { setToast("无法连接诊断服务，请检查网络"); }
+  }, [projectUrl, project.draftVersionId]);
+
+  function compare(version?: string) {
+    setMenu(false);
+    setFrom(version);
+    setTab("compare");
+  }
+
+  async function review(action: ReviewAction) {
+    if (!proposal || locked) return;
+    setBusy(true);
+    try {
+      const data = await post(projectUrl + "/proposals/" + proposal.id, { action });
+      setRecheck(false);
+      if (data.run && !data.replay) {
+        setProposal(null);
+        setMessages(lines => [...lines, { role: "me", text: proposal.prompt }]);
+        setEvents([]);
+        setRun(data.run);
+      } else {
+        await refresh();
+        if (action === "cancel") setToast("已取消，草稿未改变");
+      }
+    } catch (error) { showError(error); } finally { setBusy(false); }
   }
 
   async function send(choice?: string) {
@@ -163,8 +214,9 @@ export default function Workspace(props: {
     setMessages(m => [...m.map(line => ({ ...line, choices: undefined })), { role: "me", text: prompt }]);
     try {
       const data = await post(projectUrl + "/runs", { prompt });
-      if (data.exchange) {
-        setMessages(m => [...m, { role: "ai", text: data.exchange.text, choices: data.exchange.choices }]);
+      if (data.proposal || data.exchange) {
+        await refresh();
+        if (data.proposal) setRecheck(false);
       } else {
         setEvents([]);
         setRun(data.run);
@@ -229,6 +281,7 @@ export default function Workspace(props: {
               <span>V{versions.length - i} · {v.label}
                 <div className="t">{i === 0 && "草稿 "}{liveIndex === i && "线上 "}{v.fileCount} 文件</div>
               </span>
+              {i > 0 && <button className="btn btn-sm" onClick={() => compare(v.id)}>对比</button>}
               {i > 0 && <button className="btn btn-sm" disabled={locked} onClick={() => void restore(v.id)}>恢复草稿</button>}
               {liveIndex !== i && <button className="btn btn-sm" disabled={locked} onClick={() => void publish(v.id)}>发布</button>}
             </div>)}
@@ -256,6 +309,13 @@ export default function Workspace(props: {
                 {line.choices && <div className="chips">{line.choices.map(c =>
                   <button className="chip" key={c} disabled={locked} onClick={() => void send(c)}>{c}</button>)}</div>}
               </div>)}
+              {proposal && <ProposalCard proposal={proposal} base={versions.length} disabled={locked} recheck={recheck}
+                onAction={action => void review(action)} onEdit={() => {
+                  setInput(proposal.prompt);
+                  inputRef.current?.focus();
+                  setToast("编辑后发送，新方案会替换当前方案");
+                }} />}
+              {busy && !running && <div className="bubble bubble-note" role="status"><span className="spinner" />正在处理…</div>}
               {running && <div className="bubble bubble-note">
                 <span className="spinner" /> {STATUS[run.status]}
                 {disconnected && <button className="btn btn-sm" onClick={() => void refresh().catch(showError)}>重新同步</button>}
@@ -263,7 +323,7 @@ export default function Workspace(props: {
             </div>
           </div>
           <div className="composer">
-            <textarea value={input} onChange={e => setInput(e.target.value)} maxLength={4000}
+            <textarea ref={inputRef} value={input} onChange={e => setInput(e.target.value)} maxLength={4000}
               placeholder="继续描述要改的地方，或询问当前功能…" aria-label="项目对话"
               onKeyDown={e => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -283,13 +343,28 @@ export default function Workspace(props: {
             <div className="tabs">
               <button className={"tab" + (tab === "preview" ? " active" : "")} onClick={() => setTab("preview")}>预览</button>
               <button className={"tab" + (tab === "code" ? " active" : "")} onClick={() => setTab("code")}>代码</button>
+              <button className={"tab" + (tab === "compare" ? " active" : "")} onClick={() => compare()}>对比</button>
+              <button className={"tab" + (tab === "diagnose" ? " active" : "")} onClick={() => setTab("diagnose")}>
+                诊断{diagnostics.length > 0 && <i className="diag-indicator" />}</button>
             </div>
             <div className="tabs">
               {!focus && <button className={"tab log-toggle" + (showLog ? " active" : "")} aria-pressed={showLog ?? undefined} onClick={() => setShowLog(showLog === null ? window.innerWidth < 1080 : !showLog)}>活动</button>}
               <button className="tab" onClick={() => setFocus(!focus)}>{focus ? "退出放大" : "放大 ↗"}</button>
             </div>
           </div>
-          {tab === "preview" ? <PreviewPane url={preview} /> : <CodePane files={files} />}
+          <div className="preview-slot" hidden={tab !== "preview"}>
+            <PreviewPane key={reload} url={preview} report={report} onDiagnose={() => setTab("diagnose")} />
+          </div>
+          {tab === "code" && <CodePane files={files} />}
+          {tab === "compare" && <ComparePanel key={(from || "") + versions.length} url={projectUrl} versions={versions}
+            initialFrom={from} live={project.publishedVersionId} />}
+          {tab === "diagnose" && <DiagnosticPanel items={diagnostics} versions={versions} url={projectUrl}
+            modelEnabled={props.modelEnabled} onCompare={() => compare()}
+            onCite={id => {
+              void post(projectUrl + "/diagnostics", { action: "cite", diagnosticId: id })
+                .then(refresh).then(() => { setFocus(false); inputRef.current?.focus(); }).catch(showError);
+            }}
+            onReload={() => { setReload(n => n + 1); setTab("preview"); void refresh().catch(showError); }} />}
         </section>
         <aside className="panel ws-right">
           <div className="panel-head">运行活动<button className="tab" aria-label="收起活动" onClick={() => setShowLog(false)}>×</button></div>

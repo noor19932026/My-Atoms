@@ -321,3 +321,52 @@ button, input, textarea, select { font: inherit; color: inherit; }
   .home-note { line-height: 1.6; }
   .toast { max-width: 90vw; width: max-content; }
 }
+
+/* 方案确认、历史对比和诊断复用工作台的阅读区域 */
+.preview-slot:not([hidden]) { display: flex; flex: 1; min-height: 0; }
+.proposal-card {
+  border: 1px solid #42796f; background: #162526; border-radius: 13px;
+  padding: 14px; display: grid; gap: 11px; font-size: 13px; overflow-wrap: anywhere;
+}
+.proposal-title, .review-buttons, .change-head, .version-pair { display: flex; align-items: center; gap: 8px; }
+.proposal-title { justify-content: space-between; font-size: 14px; color: var(--accent); }
+.proposal-title span, .proposal-meta, .review-note, .unchanged, .diag-meta, .change small {
+  color: var(--muted); font-size: 12px; line-height: 1.55;
+}
+.proposal-card p { margin: 0; line-height: 1.6; }
+.proposal-meta { margin-top: -8px; }
+.review-buttons { justify-content: space-between; gap: 0; flex-wrap: wrap; }
+.review-buttons .btn { padding-inline: 5px; color: var(--text); }
+.changes { border: 1px solid var(--line-2); border-radius: 9px; background: var(--panel); }
+.unchanged, .change { padding: 11px 12px; }
+.change + .change, .unchanged { border-top: 1px solid var(--line); }
+.change-head b { font-size: 11px; color: #9bcaff; flex-shrink: 0; }
+.change-head strong { font-weight: 550; }
+.change-values { font-size: 13px; margin-top: 4px; color: var(--muted); line-height: 1.65; }
+.add b, .changes ins, .changed-file ins, .plus { color: var(--green); text-decoration: none; }
+.remove b, .changes del, .changed-file del, .minus { color: #ffaaa4; text-decoration: none; }
+.risk { padding: 8px 10px; color: #ffce87; border-radius: 6px; background: #392f20; font-size: 12px; line-height: 1.6; }
+.change .risk { margin-top: 8px; }
+.diag-indicator { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-left: 4px; vertical-align: middle; background: var(--amber); }
+.p1-panel { padding: clamp(14px, 2vw, 34px); flex: 1; overflow: auto; line-height: 1.6; overflow-wrap: anywhere; }
+.p1-panel h2 { font-size: 20px; margin: 0 0 14px; }
+.p1-panel h3 { font-size: 14px; margin: 24px 0 9px; }
+.p1-panel p { font-size: 13px; }
+.p1-empty { color: var(--muted); text-align: center; margin: auto; padding: 40px 20px; line-height: 1.8; }
+.version-pair { align-items: end; }
+.version-pair label { display: grid; gap: 4px; flex: 1; min-width: 0; font-size: 12px; color: var(--muted); }
+.version-pair select { color: var(--text); height: 34px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 7px; width: 100%; padding: 0 7px; }
+.changed-file { padding: 10px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.changed-file summary { cursor: pointer; }
+.changed-file summary > span { margin-right: 10px; }
+.changed-file pre { overflow: auto; margin: 10px 0; border-radius: 7px; padding: 12px; background: #0a0d12; }
+.diagnostic { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); margin-top: 16px; padding: 16px; }
+.diagnostic h3 { margin: 4px 0 0; color: var(--amber); }
+.diagnostic-tip { border-left: 2px solid var(--accent); padding-left: 10px; color: #c1e5df; white-space: pre-line; }
+@media (max-width: 820px) {
+  .ws:not(.focused) .ws-body:has(.proposal-card) { grid-template-rows: minmax(250px, 60%) minmax(0,1fr); }
+  .work-pane > .panel-head { padding: 0 6px; }
+  .work-pane > .panel-head .tab { padding: 0 5px; }
+  .menu-item { gap: 4px; padding-inline: 2px; }
+  .menu-item > .btn { padding-inline: 6px; }
+}

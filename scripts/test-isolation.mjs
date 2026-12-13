@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { BASE, client, runtimeToken } from "./client.mjs";
+import { confirmProposal, BASE, client, runtimeToken } from "./client.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 
 const a = client();
@@ -71,7 +71,7 @@ assert.equal((await json(await records(t2, "DELETE", row.id))).ok, false);
 assert.equal(await count(await live()), 1);
 console.log("PASS 环境、访客记录、跨项目令牌和删除隔离");
 
-const iter = await json(await post(a, base + "/runs", { prompt: "给预约加一个来源字段" }));
+const iter = await confirmProposal(a, pid, await json(await post(a, base + "/runs", { prompt: "给预约加一个来源字段" })));
 await wait(a, iter.run.id);
 const v2 = (await details()).project.draftVersionId;
 assert.notEqual(v2, v1);
@@ -92,7 +92,7 @@ assert.equal(await count(await live()), 1);
 assert.deepEqual(await json(await b(BASE + "/api/projects/" + other)), beforeB);
 console.log("PASS 基线、陈旧授权、恢复草稿、线上回退和 B 项目不变");
 
-const again = await json(await post(a, base + "/runs", { prompt: "给预约加一个备注二字段" }));
+const again = await confirmProposal(a, pid, await json(await post(a, base + "/runs", { prompt: "给预约加一个备注二字段" })));
 await wait(a, again.run.id);
 const fields = (await details()).project.spec.collections[0].fields;
 assert.equal(fields.some(f => f.label === "来源"), false);

@@ -28,6 +28,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     })),
     runs,
     history: conversation(project, runs),
+    proposal: store.pendingReview(id),
+    diagnostics: store.diagnostics(id),
     events: runs.length ? store.getEvents(runs[runs.length - 1].id) : [],
     balance: store.getBalance(owner),
   });

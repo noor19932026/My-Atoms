@@ -1,5 +1,5 @@
 // 验证「AI 对话修改」是否真的生效
-import { BASE, client } from "./client.mjs";
+import { confirmProposal, BASE, client } from "./client.mjs";
 const fetch = client();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -29,7 +29,7 @@ console.log("    应用名:", p1.project.spec.appName, "|", p1.project.spec.tagl
 console.log("    结构:", shown(p1.project.spec));
 
 // 2) 自然语言修改：删除 + 新增 + 换色
-const iter = await (
+const iter = await confirmProposal(fetch, created.project.id, await (
   await fetch(`${BASE}/api/projects/${created.project.id}/runs`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -37,7 +37,7 @@ const iter = await (
       prompt: "把主人手机号那个字段删掉，再给寄养订单加一个「护理备注」字段，主色换成绿色",
     }),
   })
-).json();
+).json());
 run = await waitRun(iter.run.id);
 const p2 = await (await fetch(`${BASE}/api/projects/${created.project.id}`)).json();
 console.log("\n【2】对话修改:", run?.status);
@@ -46,13 +46,13 @@ console.log("    结构:", shown(p2.project.spec));
 console.log("    版本数:", p2.versions.length);
 
 // 3) 再加一个集合
-const iter2 = await (
+const iter2 = await confirmProposal(fetch, created.project.id, await (
   await fetch(`${BASE}/api/projects/${created.project.id}/runs`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ prompt: "再增加一个「护理服务」模块，记录服务名称、价格和时长" }),
   })
-).json();
+).json());
 run = await waitRun(iter2.run.id);
 const p3 = await (await fetch(`${BASE}/api/projects/${created.project.id}`)).json();
 console.log("\n【3】新增模块:", run?.status);

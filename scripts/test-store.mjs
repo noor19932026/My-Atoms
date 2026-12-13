@@ -55,3 +55,41 @@ assert.equal(store.publish(pid, original, live.deploymentId), null);
 assert.equal(project().deploymentId, live.deploymentId);
 db.close();
 console.log("PASS 32 个版本保留线上快照，损坏制品拒绝发布");
+
+
+// 在确认任务入队与最终版本提交之间模拟一次真实预览数据写入。
+const reviewPid = store.uid("p_");
+const reviewSpec = {
+  appName: "变更保护", pages: [], collections: [
+    { name: "items", fields: [{ name: "enabled", type: "boolean" }] },
+  ],
+};
+store.createProject("owner", { id: reviewPid, slug: store.uid(""), status: "draft", spec: null });
+const first = { ...candidate(), projectId: reviewPid, mode: "create", baseVersionId: undefined };
+store.beginRun(first);
+store.progress(first.id, "verifying", "test");
+const reviewArtifact = { js: "1", css: "", ms: 1, hash: "test" };
+store.commitVersion(first, "基线", reviewSpec, {}, reviewArtifact);
+const baseVersionId = store.listVersions(reviewPid)[0].id;
+const previewToken = store.issueGrant(reviewPid, "owner", "preview", baseVersionId);
+const insert = (id) => store.withRecords(reviewPid, previewToken, "items", (sql, subject) => {
+  sql.prepare("INSERT INTO records VALUES(?,?,?,?)").run(subject, "items", id, JSON.stringify({ data: { enabled: false } }));
+  return new Response();
+});
+insert("1");
+const candidateSpec = { ...reviewSpec, collections: [] };
+const review = store.saveReview(reviewPid, {
+  baseVersionId, spec: candidateSpec, prompt: "移除字段", source: "rules", model: "test", unchanged: [],
+  changes: [{ area: "items", label: "enabled", before: "布尔", risk: { collection: "items", field: "enabled", check: "filled" } }],
+});
+assert.equal(review.impacts[0].count, 1, "false 也属于有值");
+const attempt = { ...candidate(), projectId: reviewPid, baseVersionId, proposalId: review.id };
+store.beginRun(attempt);
+store.progress(attempt.id, "verifying", "test");
+const originalBalance = store.getBalance("owner");
+insert("2");
+assert.throws(() => store.commitVersion(attempt, "过期候选", candidateSpec, {}, reviewArtifact), store.OutdatedImpact);
+store.stopRun(attempt.id, "failed", "已过期");
+assert.equal(store.listVersions(reviewPid).length, 1);
+assert.equal(store.getBalance("owner"), originalBalance);
+console.log("PASS 提交时再次核对风险统计，保留旧版本和积分");

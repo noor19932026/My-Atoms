@@ -38,3 +38,18 @@ export async function runtimeToken(response) {
   if (!response.ok || !match) throw new Error("无法读取应用授权 " + response.status);
   return match[1];
 }
+
+// 项目内修改必须先拿到服务端提案。脚本显式确认，不能绕过作者工作流。
+export async function confirmProposal(fetch, pid, result) {
+  const { proposal } = result;
+  if (!proposal?.id || !proposal.changes?.length || !proposal.impacts) {
+    throw new Error(result.exchange?.text || result.error || "没有可确认的方案");
+  }
+  const response = await fetch(BASE + "/api/projects/" + pid + "/proposals/" + proposal.id, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action: "confirm" }),
+  });
+  const data = await response.json();
+  if (!response.ok || !data.run?.id) throw new Error(data.error || "确认未返回任务");
+  return data;
+}

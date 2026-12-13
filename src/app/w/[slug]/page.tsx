@@ -3,6 +3,7 @@ import { conversation } from "@/lib/dialogue";
 import Workspace from "@/components/Workspace";
 import * as store from "@/lib/store";
 import { author } from "@/lib/session";
+import { llmEnabled } from "@/lib/llm";
 
 export const dynamic = "force-dynamic";
 
@@ -38,6 +39,9 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
       }))}
       initialRun={lastRun}
       initialHistory={history}
+      initialProposal={store.pendingReview(project.id)}
+      initialDiagnostics={store.diagnostics(project.id)}
+      modelEnabled={llmEnabled()}
       initialEvents={events}
       initialBalance={balance}
       initialPreviewUrl={latest ? `/api/preview/${project.id}?v=${latest.id}` : null}

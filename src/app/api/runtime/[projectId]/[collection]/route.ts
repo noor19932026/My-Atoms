@@ -20,12 +20,12 @@ function validate(body: Record<string, unknown>, fields: Field[]) {
   for (const field of fields) {
     const v = Object.hasOwn(body, field.name) ? body[field.name] : undefined;
     if (v === undefined || v === null || (typeof v === "string" && !v.trim())) {
-      if (field.required) return json({ error: `「${field.label}」为必填项` }, 400);
+      if (field.required) return json({ error: `「${field.label}」为必填项`, reason: "required" }, 400);
       continue;
     }
     if (field.type === "number") {
       const n = Number(v);
-      if (!Number.isFinite(n) || !["string", "number"].includes(typeof v)) return json({ error: `「${field.label}」必须是数字` }, 400);
+      if (!Number.isFinite(n) || !["string", "number"].includes(typeof v)) return json({ error: `「${field.label}」必须是数字`, reason: "number" }, 400);
       clean[field.name] = n;
     } else if (field.type === "boolean") {
       if (typeof v !== "boolean") return json({ error: "布尔值无效" }, 400);
@@ -35,11 +35,11 @@ function validate(body: Record<string, unknown>, fields: Field[]) {
       const s = v;
       if (field.type === "date" && (!/^\d{4}-\d{2}-\d{2}$/.test(s) ||
           !Number.isFinite(Date.parse(s)) || new Date(s).toISOString().slice(0, 10) !== s)) {
-        return json({ error: "日期无效" }, 400);
+        return json({ error: "日期无效", reason: "date" }, 400);
       }
-      if (s.length > 2000) return json({ error: `「${field.label}」内容过长` }, 400);
+      if (s.length > 2000) return json({ error: `「${field.label}」内容超过 2000 个字符`, reason: "length" }, 400);
       if (field.type === "select" && field.options && !field.options.includes(s)) {
-        return json({ error: `「${field.label}」取值不在允许范围` }, 400);
+        return json({ error: `「${field.label}」取值不在允许范围`, reason: "option" }, 400);
       }
       clean[field.name] = s;
     }
@@ -70,9 +70,13 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ projectId: stri
   }
   const result = withRecords(projectId, token, collection, (sql, subject, fields) => {
     const scope = [subject, collection];
+    const visible = (row: { data: Record<string, unknown> }) => {
+      const data = Object.fromEntries(fields.filter(f => Object.hasOwn(row.data, f.name)).map(f => [f.name, row.data[f.name]]));
+      return { ...row, data };
+    };
     if (req.method === "GET" || req.method === "HEAD") {
       const rows = sql.prepare("SELECT body FROM records WHERE subject=? AND collection=? ORDER BY rowid DESC").all(...scope);
-      return json({ data: rows.map(r => JSON.parse(String(r.body))) });
+      return json({ data: rows.map(r => visible(JSON.parse(String(r.body)))) });
     }
     if (req.method === "DELETE") {
       const id = req.nextUrl.searchParams.get("id");
@@ -95,7 +99,7 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ projectId: stri
       row.updatedAt = Date.now();
       sql.prepare("UPDATE records SET body=? WHERE subject=? AND collection=? AND id=?")
         .run(JSON.stringify(row), ...scope, id);
-      return json({ data: row });
+      return json({ data: visible(row) });
     }
     const data = validate(body, fields);
     if (data instanceof Response) return data;

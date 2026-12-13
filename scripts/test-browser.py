@@ -34,6 +34,7 @@ with sync_playwright() as p:
     url = pub.value.json()["url"]
     page.get_by_placeholder("继续描述", exact=False).fill("给预约记录加一个来源字段")
     page.get_by_text("发送 ⏎").click()
+    page.get_by_role("button", name="应用到草稿").click()
     expect(page.get_by_text("版本 2 ▾")).to_be_visible()
     frame.get_by_text("预约记录", exact=True).first.click()
     frame.get_by_text("+ 新增预约记录").click()

@@ -41,13 +41,13 @@ async function stop(server) {
 let server = start();
 try {
   await ready(server);
-  for (const file of ["smoke.mjs", "test-isolation.mjs", "test-store.mjs", "test-p0.mjs"]) {
+  for (const file of ["smoke.mjs", "test-isolation.mjs", "test-store.mjs", "test-p0.mjs", "test-p1.mjs"]) {
     const task = spawn(process.execPath, ["scripts/" + file], { env, windowsHide: true, stdio: "inherit" });
     const [code] = await once(task, "exit");
     assert.equal(code, 0, file);
   }
   if (process.argv.includes("--browser")) {
-    for (const file of ["test-browser.py", "test-p0-browser.py"]) {
+    for (const file of ["test-browser.py", "test-p0-browser.py", "test-p1-browser.py"]) {
       const browser = spawn("python", ["-X", "utf8", "scripts/" + file], { env, windowsHide: true, stdio: "inherit" });
       assert.equal((await once(browser, "exit"))[0], 0, file);
     }

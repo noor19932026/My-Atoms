@@ -1,27 +1,56 @@
 import { generateApp } from "./codegen";
-import { BuildError, buildProject } from "./builder";
+import { buildProject } from "./builder";
 import { diffSummary, planWithLlm, reviseWithLlm } from "./revise";
 import { constrainRevision } from "./dialogue";
 import { planIteration } from "./planner";
-import { llmModel } from "./llm";
+import { compareSpecs, type Candidate } from "./review";
+import { buildFinding, finding } from "./diagnosis";
+import { llmEnabled, llmModel } from "./llm";
 import * as store from "./store";
 import type { Project, Run, Version } from "./types";
 
+export async function propose(project: Project, prompt: string) {
+  const before = project.spec!;
+  const previous = store.pendingReview(project.id);
+  const result = await reviseWithLlm(before, prompt);
+  let { spec, source } = result;
+  if (source === "llm") {
+    const checked = constrainRevision(before, spec, prompt);
+    if (!checked) source = "rules";
+    spec = checked ?? planIteration(prompt, before);
+  }
+  if (source === "rules" && llmEnabled()) {
+    store.recordDiagnostic(project.id, finding("fallback", "规划", "未采用模型返回的结构。", project.draftVersionId));
+  }
+  const diff = compareSpecs(before, spec);
+  if (!diff.changes.length) {
+    const exchange = { id: store.uid("msg_"), ts: Date.now(), prompt, kind: "unchanged" as const,
+      text: "没有可安全应用的变化，未创建新版本。", baseVersionId: project.draftVersionId };
+    store.saveExchange(project.id, exchange);
+    return { exchange };
+  }
+  const proposal = store.saveReview(project.id, { ...diff, spec, prompt, source,
+    model: llmModel(), baseVersionId: project.draftVersionId! }, previous?.id);
+  return { proposal };
+}
+
 export async function startRun(
-  project: Project, prompt: string, mode: Run["mode"], parentRunId?: string, restore?: Version,
+  project: Project, prompt: string, mode: Run["mode"], parentRunId?: string, restore?: Version, candidate?: Candidate,
 ): Promise<Run> {
+  if (mode === "iterate" && !candidate) throw new store.StaleReview();
   const run: Run = {
     id: store.uid("run_"), projectId: project.id, prompt, mode, parentRunId,
     baseVersionId: project.draftVersionId, status: "queued", phase: "queued",
-    model: restore ? "snapshot" : llmModel(), costUsd: 0, credits: 0, repairRound: 0,
+    proposalId: candidate?.id, model: restore ? "snapshot" : candidate?.model ?? llmModel(), costUsd: 0, credits: 0, repairRound: 0,
     cancelRequested: false, startedAt: Date.now(), heartbeatAt: Date.now(),
   };
-  store.beginRun(run);
-  void execute(run, project, restore);
+  const reserved = store.beginRun(run);
+  if (reserved.id !== run.id) return reserved;
+  void execute(run, project, restore, candidate);
   return run;
 }
 
-async function execute(run: Run, project: Project, restore?: Version) {
+async function execute(run: Run, project: Project, restore?: Version, candidate?: Candidate) {
   try {
     if (restore) {
       store.progress(run.id, "verifying", "restore");
@@ -34,21 +63,12 @@ async function execute(run: Run, project: Project, restore?: Version) {
     }
 
     store.progress(run.id, "planning", "pm");
-    const result = project.spec
-      ? await reviseWithLlm(project.spec, run.prompt)
-      : await planWithLlm(run.prompt);
-    let { spec } = result;
-    run.source = result.source;
+    const { spec, source } = candidate ?? await planWithLlm(run.prompt);
+    run.source = source;
+    if (!candidate && source === "rules" && llmEnabled()) {
+      store.recordDiagnostic(project.id, finding("fallback", "规划", "首次规划未采用模型返回的结构。"));
+    }
     if (project.spec) {
-      if (result.source === "llm") {
-        const checked = constrainRevision(project.spec, spec, run.prompt);
-        if (!checked) run.source = "rules";
-        spec = checked ?? planIteration(run.prompt, project.spec);
-      }
-      if (JSON.stringify(project.spec) === JSON.stringify(spec)) {
-        store.finishUnchanged(run, "没有可安全应用的变化。已保留原草稿，未生成新版本。");
-        return;
-      }
       run.summary = diffSummary(project.spec, spec) + "。" + (project.publishedVersionId ? "线上版本保持不变。" : "");
     } else {
       run.summary = "已生成「" + spec.appName + "」。\n" +
@@ -70,7 +90,7 @@ async function execute(run: Run, project: Project, restore?: Version) {
     const label = run.mode === "iterate" ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成";
     store.commitVersion(run, label, spec, files, artifact);
   } catch (error) {
-    const message = error instanceof BuildError ? "编译失败，请检查生成的页面" : "生成未完成，请重试";
-    store.stopRun(run.id, "failed", message);
+    const diagnostic = buildFinding(run, error);
+    store.stopRun(run.id, "failed", diagnostic.title + "，未保存新版本。", diagnostic);
   }
 }

@@ -23,12 +23,20 @@ export function decide(project: Project, input: string) {
   };
   const limit = capabilityLimit(input);
   if (limit) return reply("unsupported", limit);
+  if (/诊断|失败|报错|异常|出错|保存不了|无法保存/.test(input) && !/新增|加一个|字段改/.test(input)) {
+    const item = store.diagnostics(project.id)[0];
+    if (!item) return reply("answer", "暂无错误证据。请在预览中再次操作，再打开「诊断」查看结果。");
+    const version = store.listVersions(project.id).reverse().findIndex(v => v.id === item.versionId);
+    return reply("answer", (version === -1 ? "" : "关联 V" + (version + 1) + " · ") + item.title + "\n" + item.evidence + "\n建议先检查以下内容。\n" + item.action);
+  }
   if (!spec) return { prompt };
   const answer = input.replace(/^(?:就用|选|选择|放在|加在)/, "").replace(/(?:模块|里面|里|吧|。)$/, "");
-  if (last?.choices?.includes(answer)) {
+  if (last?.choices?.includes(answer) && (store.pendingReview(project.id)?.createdAt ?? 0) < last.ts) {
     if (last.baseVersionId !== project.draftVersionId) return reply("unchanged", "草稿已经变化，请重新描述希望修改的模块和字段。");
     prompt = "给「" + answer + "」" + last.prompt;
   } else if (/^(?:取消|算了|不改了|不用了)$/.test(input)) {
+    const pending = store.pendingReview(project.id);
+    if (pending) return { exchange: store.cancelReview(project.id, pending.id), prompt };
     return reply("answer", "已取消，当前草稿保持不变。");
   }
   const named = targets(prompt, spec);
@@ -45,10 +53,6 @@ export function decide(project: Project, input: string) {
       return reply("answer", "记录保存在服务器。预览和线上分别保存数据，访客只看到自己浏览器会话的记录。");
     }
     if (/主题|颜色|主色/.test(prompt)) return reply("answer", "当前主题色为 " + spec.accent + "。可以发送“把主题色换成绿色”。");
-    if (/失败|报错|异常/.test(prompt)) {
-      const error = store.listRuns(project.id).at(-1)?.error;
-      return reply("answer", error || "最近一次构建没有保存错误。请检查必填字段和页面提示，授权过期时刷新页面后重试。");
-    }
     const groups = named.length ? named : spec.collections;
     const fields = groups.map(c => c.label + "（" + c.fields.length + "）\n" +
       c.fields.map(f => f.label + (f.required ? " *" : "") + (f.options ? "〔" + f.options.join("、") + "〕" : "")).join("、"));
@@ -96,7 +100,8 @@ export function conversation(project: Project, runs: Run[]) {
   }
   const notes = store.listExchanges(project.id);
   notes.forEach((note, i) => {
-    const active = i === notes.length - 1 && note.baseVersionId === project.draftVersionId && note.ts >= (runs.at(-1)?.startedAt ?? 0);
+    const active = i === notes.length - 1 && note.baseVersionId === project.draftVersionId && note.ts >= (runs.at(-1)?.startedAt ?? 0)
+      && (!note.choices || (store.pendingReview(project.id)?.createdAt ?? 0) < note.ts);
     turns.push({ ts: note.ts, lines: [
       { role: "me", text: note.prompt },
       { role: "ai", text: note.text, choices: active ? note.choices : undefined },

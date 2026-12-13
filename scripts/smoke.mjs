@@ -1,4 +1,4 @@
-import { BASE, client, runtimeToken } from "./client.mjs";
+import { confirmProposal, BASE, client, runtimeToken } from "./client.mjs";
 
 const fetch = client();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -97,7 +97,7 @@ const iterRes = await fetch(`${BASE}/api/projects/${project.id}/runs`, {
   headers: { "content-type": "application/json" },
   body: JSON.stringify({ prompt: "给预约记录加一个来源字段" }),
 });
-const iter = await iterRes.json();
+const iter = await confirmProposal(fetch, project.id, await iterRes.json());
 ok("发起迭代", iterRes.ok && !!iter.run?.id);
 
 let iterDone = null;

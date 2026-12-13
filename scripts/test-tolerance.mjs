@@ -1,5 +1,5 @@
 // 宽容解析验证：故意用容易让模型输出非常规类型的需求
-import { BASE, client } from "./client.mjs";
+import { confirmProposal, BASE, client } from "./client.mjs";
 const fetch = client();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -26,13 +26,18 @@ async function createProject(prompt) {
 }
 
 async function iterate(id, prompt) {
-  const r = await (
+  const response = await (
     await fetch(`${BASE}/api/projects/${id}/runs`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ prompt }),
     })
   ).json();
+  if (response.exchange) {
+    const p = await (await fetch(BASE + "/api/projects/" + id)).json();
+    return { run: { status: response.exchange.kind }, reply: [response.exchange.text], spec: p.project.spec };
+  }
+  const r = await confirmProposal(fetch, id, response);
   const run = await waitRun(r.run.id);
   const ev = await (await fetch(`${BASE}/api/runs/${r.run.id}/stream`)).text();
   const reply = [...ev.matchAll(/"type":"assistant\.reply","data":(\{.*?\})/g)].map((m) => m[1]);

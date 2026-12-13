@@ -42,13 +42,17 @@ async function request<T>(
 ): Promise<T> {
   const r = runtime();
   const qs = id ? "?id=" + encodeURIComponent(id) : "";
+  const report = (status: number, reason?: string) => {
+    if (window.parent !== window) window.parent.postMessage({ type: "atoms:request-error", status, reason }, "*");
+  };
   const res = await fetch(r.apiBase + "/api/runtime/" + r.projectId + "/" + collection + qs, {
     method,
     credentials: "omit",
     headers: { "content-type": "application/json", "x-app-token": r.token || "" },
     body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  }).catch((error) => { report(-1); throw error; });
   const json = await res.json().catch(() => ({}));
+  if (!res.ok) report(res.status, json.reason);
   if (!res.ok) throw new Error(json.error || "请求失败 " + res.status);
   return json as T;
 }

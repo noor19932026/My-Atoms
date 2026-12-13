@@ -260,7 +260,10 @@ export function planSpec(prompt: string, existing?: Spec | null): Spec {
 }
 
 export function targets(prompt: string, current: Spec) {
-  const text = prompt.toLowerCase();
+  // 新标题或新增字段的名称可能与现有模块同名，不应被识别为编辑目标。
+  const text = prompt.toLowerCase()
+    .replace(/(?:应用|项目|系统)(?:名称|名字|名|标题)?(?:改叫|改名为|改成|改为|叫)[^，。；,\n]*/g, "")
+    .replace(/(?:新增|增加|添加|加上|加)(?:一个|个)?[^，。；,\n]{1,24}?(?:字段|列)/g, "");
   return current.collections.filter(c => {
     const aliases = [c.name, c.label, c.label.replace(/(记录|管理|列表|档案|信息|登记|明细|表)$/, "")];
     return aliases.some(a => a.length >= 2 && text.includes(a.toLowerCase()));
@@ -279,25 +282,58 @@ const COLORS: Record<string, string> = {
 };
 
 export function planIteration(prompt: string, current: Spec): Spec {
+  const clauses = prompt.split(/[，。；;]|同时|然后/).map(s => s.trim()).filter(Boolean);
+  if (clauses.length > 1 && targets(prompt, current).length > 1) {
+    // 各分句按模块名独立定位。不能明确归属的分句不跨模块猜测。
+    return clauses.reduce((spec, clause) => planIteration(clause, spec), current);
+  }
   const next = structuredClone(current);
   const named = targets(prompt, next);
-  const target = named.length === 1 ? named[0] : next.collections.length === 1 ? next.collections[0] : null;
+  const byField = next.collections.filter(c => c.fields.some(f => prompt.includes(f.label)));
+  const target = named.length === 1 ? named[0] : next.collections.length === 1 ? next.collections[0] :
+    !named.length && byField.length === 1 ? byField[0] : null;
+  if (target) {
+    for (const part of prompt.split(/，|,|。|并且|并|同时|然后/)) {
+      const matched = target.fields.filter(field => part.includes(field.label));
+      if (/(?:删除|移除|去掉|删掉)/.test(part) && !/不(?:要|能)?(?:删除|移除|去掉|删掉)|保留/.test(part)) {
+        if (matched.length < target.fields.length) target.fields = target.fields.filter(f => !matched.includes(f));
+        continue;
+      }
+      if (!/改为|设为|改成|改名|设置为|调整为/.test(part)) continue;
+      for (const field of matched) {
+        if (/选填|可选|非必填/.test(part)) delete field.required;
+        else if (/必填/.test(part)) field.required = true;
+        const type = part.match(/(?:改为|改成|设为|调整为)(数字|文本|日期|布尔)/)?.[1];
+        if (type) {
+          field.type = type === "数字" ? "number" : type === "日期" ? "date" : type === "布尔" ? "boolean" : "text";
+          delete field.options;
+        }
+        const renamed = part.match(/改名(?:为|成)?[「“"']?([^」”"'，。]{1,20})/)?.[1]?.trim();
+        if (renamed && !target.fields.some(f => f.label === renamed)) field.label = renamed;
+        const choices = part.match(/选项(?:改为|改成|设为)(.+)/)?.[1]?.split(/[、/]/).map(s => s.trim()).filter(Boolean);
+        if (choices && new Set(choices).size >= 2 && choices.length <= 8) {
+          field.type = "select";
+          field.options = [...new Set(choices)];
+        }
+      }
+    }
+  }
   const label = requestedField(prompt);
   if (target && label && target.fields.length < 8 && !target.fields.some(f => f.label === label)) {
     const options = prompt.match(/(?:选项|可选值|选项为|可选值为)[为是：:\s]*([^。\n]+)/)?.[1]
       ?.split(/[、,，/]/).map(s => s.trim()).filter(Boolean).slice(0, 8);
     const type = options && options.length > 1 ? "select" : /金额|数量|人数|价格|温度|分数|数字/.test(label)
       ? "number" : /日期|生日/.test(label) ? "date" : /备注|说明/.test(label) ? "textarea" : "text";
-    let index = target.fields.length + 1;
-    while (target.fields.some(f => f.name === "extra" + index)) index++;
+    // 删除后再新增不能让新字段读到不同历史字段的值。
+    const name = "extra" + crypto.randomUUID().replaceAll("-", "").slice(0, 16);
     target.fields.push({
-      name: "extra" + index, label, type,
+      name, label, type,
       ...(/必填/.test(prompt) ? { required: true } : {}),
       ...(type === "select" ? { options } : {}),
     });
   }
   const rename = prompt.match(/(?:改名|应用名(?:字)?改|标题改)(?:为|成|叫)?[「“"']?([^」”"'，。\n]{2,20})/);
-  if (rename) next.appName = rename[1].trim();
+  if (rename && (!byField.length || /应用名|标题改/.test(prompt))) next.appName = rename[1].trim();
   if (/配色|主色|主题|颜色|换成.{1,3}色/.test(prompt)) {
     const hex = prompt.match(/#[0-9a-fA-F]{6}\b/);
     const color = prompt.match(/([绿蓝红紫黑橙粉青黄])色/);
