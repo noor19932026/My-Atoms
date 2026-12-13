@@ -49,8 +49,49 @@ export function webFiles(web: WebContent): Record<string, string> {
   return { [MAIN]: entry, [APP]: web.tsx, [CSS]: web.css };
 }
 
-function fail(file: string, message: string, line = 1, column = 0, text = ""): never {
-  throw new BuildError([{ file, line, column, message, text: text.slice(0, 240) }]);
+// 仅使用固定文案。编译器的 message、lineText 和路径都可能含模型输出或宿主信息。
+const hints = {
+  syntax: "检查表达式、字符串、括号和 JSX 标签是否完整闭合。",
+  dependency: "只允许从 React 导入组件和钩子。样式由入口自动加载，请移除其他依赖和动态导入。",
+  types: "检查组件、钩子和事件函数是否在当前作用域内定义，核对名称与导入。",
+  resource: "移除外部资源和页面跳转，改用内联 SVG、CSS 图形或页内锚点。",
+  policy: "移除受限的浏览器或系统操作，改用组件状态与本地计算。",
+  size: "文件或产物超出大小限制，请精简重复代码和内联数据。",
+  timeout: "编译超时，请拆分复杂表达式、精简组件后重试。",
+  compiler: "编译器未生成有效产物，请精简组件并重新构建。",
+};
+type FailureCode = keyof typeof hints;
+type WebIssue = BuildIssue & { code: FailureCode };
+
+function classify(message: string, otherwise: FailureCode = "compiler"): FailureCode {
+  if (/编译超时|timed? ?out/i.test(message)) return "timeout";
+  if (/超过 .*KiB|结果过大|too large/i.test(message)) return "size";
+  if (/外部资源|文件或资源|url-token/i.test(message)) return "resource";
+  if (/导入|找不到模块|Cannot find module|Could not resolve|No matching export|import-is-undefined/i.test(message)) return "dependency";
+  if (/未定义|类型错误|Cannot find name|is not defined|is not assignable|TS(?:2304|2322|2552)/i.test(message)) return "types";
+  if (/export default|语法错误|Expected |Unexpected |Unterminated |Invalid (?:end|syntax)|already been declared|not closed|css-syntax-error|does not match opening/i.test(message)) return "syntax";
+  if (/不允许|不支持|嵌入|有界循环|计时器只能|入口固定/.test(message)) return "policy";
+  return otherwise;
+}
+
+export function describeBuildFailure(error: BuildError): { code: string; message: string } {
+  const item = error.issues[0] as WebIssue | undefined;
+  const code = typeof item?.code === "string" && Object.hasOwn(hints, item.code) ? item.code : classify(item?.message ?? "");
+  const tip = code === "syntax" && item?.file === CSS
+    ? "检查 CSS 选择器、声明分隔符与花括号是否配对。"
+    : code === "syntax" && item?.message.includes("export default")
+      ? "请使用 export default 导出一个完整的 React 组件。"
+      : hints[code];
+  const at = item && [APP, CSS, MAIN].includes(item.file)
+    && Number.isSafeInteger(item.line) && item.line > 0 && item.line <= 2_000_000
+    && Number.isSafeInteger(item.column) && item.column >= 0 && item.column < 2_000_000
+    ? item.file + " 第 " + item.line + " 行，第 " + (item.column + 1) + " 列。" : "";
+  return { code, message: at + tip };
+}
+
+function fail(file: string, message: string, line = 1, column = 0, code = classify(message)): never {
+  const item: WebIssue = { file, line, column, code, message, text: "" };
+  throw new BuildError([item]);
 }
 
 // 静态检查负责尽早指出常见错误。实际的依赖边界由虚拟文件解析器执行，
@@ -72,32 +113,72 @@ const globals = new Set(["window", "document", "self"]);
 const deniedMembers = new Set(["top", "parent", "frames", "location", "history", "open", "close",
   "write", "writeln", "cookie", "domain", "referrer", "defaultView"]);
 
+const injected = new Set(reactExports.map(name => name === "default as React" ? "React" : name));
+// React 19.1 客户端还有这些需要显式导入的 hook。不能依据服务端的 React 条件导出来判断。
+const hooks = new Set([...injected, "useActionState", "useDebugValue", "useImperativeHandle",
+  "useInsertionEffect", "useOptimistic", "useSyncExternalStore"]);
+
+// 只绑定这一棵 TSX 语法树，不解析项目依赖、类型库或磁盘上的任何声明。
+// 只检查可明确定位的组件和回调，避免把浏览器全局对象或类型注解当成缺失依赖。
+function checkReferences(tree: ts.SourceFile, references: ts.Identifier[]) {
+  if (!references.some(ref => !injected.has(ref.text))) return;
+  const host: ts.CompilerHost = {
+    getSourceFile: path => path === APP ? tree : undefined,
+    fileExists: path => path === APP, readFile: () => undefined, writeFile() {},
+    getDefaultLibFileName: () => "", getCurrentDirectory: () => "",
+    getCanonicalFileName: path => path, useCaseSensitiveFileNames: () => true, getNewLine: () => "\n",
+  };
+  const program = ts.createProgram([APP], {
+    noLib: true, noResolve: true, noEmit: true, types: [], jsx: ts.JsxEmit.Preserve,
+  }, host);
+  // 语法残缺时交给打包器报告首个语法错误，避免误报缺少组件。
+  if (program.getSyntacticDiagnostics(tree).length) return;
+  const checker = program.getTypeChecker();
+  for (const ref of references) {
+    if (injected.has(ref.text) || checker.resolveName(ref.text, ref, ts.SymbolFlags.Value, true)) continue;
+    const { line, character } = tree.getLineAndCharacterOfPosition(ref.getStart(tree));
+    fail(APP, hints.types, line + 1, character, "types");
+  }
+}
+
 function validateApp(source: string) {
-  const tree = ts.createSourceFile(APP, source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+  const tree = ts.createSourceFile(APP, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const references: ts.Identifier[] = [];
   let exported = false;
-  function problem(node: ts.Node, message: string): never {
+  function problem(node: ts.Node, message: string, code: FailureCode = "policy"): never {
     const pos = node.getStart(tree);
     const { line, character } = tree.getLineAndCharacterOfPosition(pos);
-    fail(APP, message, line + 1, character, source.slice(pos - character).split(/\r?\n/, 1)[0]);
+    fail(APP, message, line + 1, character, code);
   }
   function inspect(node: ts.Node) {
     if (ts.isImportDeclaration(node)) {
       if (!ts.isStringLiteral(node.moduleSpecifier) || node.moduleSpecifier.text !== "react") {
-        problem(node, 'App 仅允许从 "react" 导入。样式由入口自动加载，请移除其他 import。');
+        problem(node, hints.dependency, "dependency");
+      }
+      const bindings = node.importClause?.namedBindings;
+      if (!node.importClause?.isTypeOnly && bindings && ts.isNamedImports(bindings)) {
+        for (const element of bindings.elements) {
+          const original = element.propertyName ?? element.name;
+          if (!element.isTypeOnly && /^use[A-Z]/.test(original.text) && !hooks.has(original.text)) {
+            problem(original, hints.dependency, "dependency");
+          }
+        }
       }
     }
     if (ts.isImportEqualsDeclaration(node) || (ts.isExportDeclaration(node) && node.moduleSpecifier)
       || ts.isMetaProperty(node) || node.kind === ts.SyntaxKind.ImportKeyword) {
-      problem(node, "不能动态导入、重导出外部文件或访问模块环境。");
+      problem(node, hints.dependency, "dependency");
     }
     if ((ts.isExportAssignment(node) && !node.isExportEquals)
       || ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node))
         && node.modifiers?.some(m => m.kind === ts.SyntaxKind.DefaultKeyword))
       || (ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)
         && node.exportClause.elements.some(e => e.name.text === "default"))) exported = true;
+    if (ts.isExportAssignment(node) && ts.isIdentifier(node.expression)) references.push(node.expression);
 
     if (ts.isIdentifier(node) && denied.has(node.text)) {
-      problem(node, "独立 Web 应用不支持 " + node.text + "，请改用组件状态、本地计算或内联图形。");
+      if (node.text === "require") problem(node, hints.dependency, "dependency");
+      problem(node, hints.policy);
     }
     if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
       const obj = node.expression;
@@ -113,17 +194,27 @@ function validateApp(source: string) {
       problem(node, "不允许离开当前应用。");
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       if (deniedElements.has(node.tagName.getText(tree).toLowerCase())) problem(node, "请移除脚本或外部嵌入元素。");
+      let tag = node.tagName;
+      while (ts.isPropertyAccessExpression(tag)) tag = tag.expression;
+      if (ts.isIdentifier(tag) && /^[A-Z][\w$]*$/.test(tag.text)) references.push(tag);
     }
     if (ts.isJsxAttribute(node)) {
       const attr = node.name.getText(tree).toLowerCase();
+      const callback = node.initializer && ts.isJsxExpression(node.initializer) ? node.initializer.expression : undefined;
+      if (/^on[A-Z]/.test(node.name.getText(tree)) && callback && ts.isIdentifier(callback) &&
+          !["setTimeout", "setInterval"].includes(callback.text) &&
+          /^(?:on|handle|toggle|set|reset|submit|remove|start|stop|update|add|save)[A-Z]|Handler$/.test(callback.text)) {
+        references.push(callback);
+      }
       if (["src", "srcset", "href", "xlinkhref", "action", "formaction", "srcdoc", "poster", "ping"].includes(attr)) {
         const value = node.initializer && ts.isJsxExpression(node.initializer) ? node.initializer.expression : node.initializer;
         if (!value || !ts.isStringLiteralLike(value) || !/^(?:#|data:image\/(?:png|jpeg|webp|gif|svg\+xml)[;,])/i.test(value.text)) {
-          problem(node, "不能加载外部资源或跳转页面，请使用页内锚点、内联 SVG 或 CSS 图形。");
+          problem(node, hints.resource, "resource");
         }
       }
     }
     if (ts.isCallExpression(node)) {
+      if (ts.isIdentifier(node.expression) && /^use[A-Z]/.test(node.expression.text)) references.push(node.expression);
       const name = ts.isIdentifier(node.expression) ? node.expression.text :
         ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : "";
       const arg = node.arguments[0];
@@ -143,6 +234,7 @@ function validateApp(source: string) {
   }
   inspect(tree);
   if (!exported) fail(APP, "请用 export default 导出完整的 React App 组件。");
+  checkReferences(tree, references);
 }
 
 function virtualFiles(app: string, css: string): esbuild.Plugin {
@@ -176,11 +268,14 @@ function virtualFiles(app: string, css: string): esbuild.Plugin {
   };
 }
 
-function issue(message: esbuild.Message): BuildIssue {
+function issue(message: esbuild.Message): WebIssue {
   const at = message.location;
+  const source = [APP, CSS, MAIN].find(path => at?.file === path || at?.file === namespace + ":" + path);
+  const code = classify(message.id + " " + message.text, source ? "syntax" : "compiler");
+  // esbuild 的列偏移量以 UTF-8 字节为单位，转为与 TS 编辑器一致的 UTF-16 列偏移量。
+  const column = at ? Buffer.from(at.lineText).subarray(0, at.column).toString("utf8").length : 0;
   return {
-    file: at?.file.endsWith(CSS) ? CSS : APP, line: at?.line ?? 1, column: at?.column ?? 0,
-    message: message.text.slice(0, 320), text: at?.lineText.slice(0, 240) ?? "",
+    file: source ?? APP, line: at?.line ?? 1, column, code, message: hints[code], text: "",
   };
 }
 

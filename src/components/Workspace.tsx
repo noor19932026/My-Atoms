@@ -23,6 +23,7 @@ import { webLabels, webOrigin } from "./WebShowcase";
 import { projectTitle, rememberProject } from "./studioState";
 import { shouldPlan } from "@/lib/design/intent";
 import { AnswerActions, Questions, useAnswers } from "./design/Question";
+import Acceptance from "./acceptance/Acceptance";
 
 const TERMINAL = new Set(["ready", "failed", "cancelled", "deployed"]);
 const tools = [
@@ -467,6 +468,17 @@ export default function Workspace(props: {
           </button>
           <div className="spacer"/>
           <span className="compact-live">{liveLabel}</span>
+          <Acceptance key={project.id + ":" + project.draftVersionId} projectUrl={projectUrl}
+            versionId={project.draftVersionId} version={versionNumber(project.draftVersionId || "")}
+            busy={locked} remaining={4000 - (input.trim() ? input.trimEnd().length + 1 : 0)}
+            repairBlocked={!props.modelEnabled ? "请先配置模型，再带入修复需求。" :
+              proposal || questions.length ? "请先处理待确认方案或对话中的问题。" : undefined}
+            onDraft={text => {
+              setFocus(false);
+              if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
+              suggest(text);
+              requestAnimationFrame(() => inputRef.current?.focus());
+            }}/>
           <button className="history-btn" title="版本历史" aria-haspopup="dialog" onClick={() => setMenu(true)}>
             <Icon name="history" size={17}/>版本 {versions.length} ▾
           </button>

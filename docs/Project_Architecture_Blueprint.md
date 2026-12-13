@@ -39,6 +39,8 @@ flowchart LR
 
 **代码与验收边界**
 
+- A3 目前是作者按需运行的独立[验收接口](../src/app/api/projects/%5Bid%5D/acceptance/route.ts)。[服务](../src/lib/qa/service.ts)按草稿版本读取校验后的 Web 产物，用标准输入把页面及检查编号交给 [Python 浏览器进程](../src/lib/qa/runner.py)，按项目、作者和版本保存报告。尚未接入下文规划的 `afterBuild` 必检流程。
+
 - [注册表](../src/lib/extensions/registry.ts)和[执行器](../src/lib/extensions/runner.ts)按授权复制、冻结输入并校验输出。两个[业务检查器](../src/lib/modules/checks.ts)分别装配，静态清单由服务端决定。项目规则独立保存，暂未提供租户级插件管理。
 - [编排器](../src/lib/orchestrator.ts)在事务外检查，存储层在写入时复核版本和规则修订号。实际执行器的事务探针仍固定返回 `false`。已接入的阶段为 `afterPlan`、`beforeBuild`、`beforeCommit`、`beforeRestore` 和 `beforePublish`，尚无独立的 `afterBuild` 调用。
 - [契约测试](../scripts/test-extensions.mjs)验证工具停用、事务内拒绝和观察者故障隔离。业务尚未调用 `executeTool` 和 `notify`。去重只覆盖单实例在途事件和最近 1024 条事件，跨重启仍须由宿主保证幂等。

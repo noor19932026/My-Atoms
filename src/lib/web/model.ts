@@ -23,80 +23,195 @@ const editProtocol = `你是前端工程师。基于提供的当前 React 源码
 edits 使用 tsx 或 css，最多 20 处。首选单行且唯一的精确原文，连空格和引号都必须与原文相同，不要改写整个文件。每处 find 独立匹配原文件，不能相互重叠。新增内容通过替换锚点插入。不输出未变化的部分。用正确的 JSON 转义换行和引号，避免二次转义。标题和颜色变更也需落实到页面。无须修改时返回空数组。
 必须修改真正控制界面与逻辑的源码，不能仅在元数据或修改摘要里声称完成。`;
 
-// Do not interpolate model text into a regular expression. Ignore indentation only
-// if the complete multiline block matches at exactly one location.
-function locate(source: string, find: string) {
-  const start = source.indexOf(find);
-  if (start >= 0 && start === source.lastIndexOf(find)) return { start, end: start + find.length };
-  if (start < 0 && find.includes("\n")) {
-    const lines = source.split("\n");
-    const wanted = find.trim().split("\n").map(line => line.trim());
-    let offset = 0;
-    let found: { start: number; end: number } | undefined;
-    for (let i = 0; i + wanted.length <= lines.length; i++) {
-      if (wanted.every((line, j) => lines[i + j].trim() === line)) {
-        if (found) throw new Error("补丁位置不唯一");
-        const length = lines.slice(i, i + wanted.length).join("\n").trimEnd().length;
-        found = { start: offset + lines[i].indexOf(wanted[0]), end: offset + length };
-      }
-      offset += lines[i].length + 1;
-    }
-    if (found) return found;
+export class WebOutputError extends Error {
+  readonly code: "format" | "truncated" | "patch";
+
+  constructor(code: WebOutputError["code"], message: string) {
+    super(message);
+    this.name = "WebOutputError";
+    this.code = code;
   }
-  throw new Error("无法唯一定位修改");
 }
 
-function applyEdits(raw: unknown, previous: WebContent): WebContent {
+function color(raw: unknown, code: "format" | "patch") {
+  const value = typeof raw === "string" && /^#?([a-f\d]{3}|[a-f\d]{6})$/i.exec(raw.trim());
+  if (!value) throw new WebOutputError(code, "主题色须为三位或六位十六进制颜色");
+  const hex = value[1];
+  return "#" + (hex.length === 3 ? hex.replace(/./g, "$&$&") : hex);
+}
+
+// 精确匹配优先。仅在多行原文未命中时，逐行忽略首尾空白和空行。
+// 仍须匹配完整连续的非空行，保留原文件偏移，不用模型文本构造正则。
+function locate(source: string, find: string) {
+  const start = source.indexOf(find);
+  if (start >= 0) {
+    if (start !== source.lastIndexOf(find)) throw new WebOutputError("patch", "补丁位置不唯一，请提供更多相邻原文");
+    return { start, end: start + find.length };
+  }
+  if (find.includes("\n")) {
+    const wanted = find.split("\n").map(line => line.trim()).filter(Boolean);
+    const lines = [];
+    let offset = 0;
+    for (const line of source.split("\n")) {
+      const value = line.trim();
+      if (value) lines.push({ value, start: offset + line.indexOf(value), end: offset + line.trimEnd().length });
+      offset += line.length + 1;
+    }
+    const compact = "\n" + lines.map(line => line.value).join("\n") + "\n";
+    const block = "\n" + wanted.join("\n") + "\n";
+    const pos = compact.indexOf(block);
+    if (pos >= 0) {
+      if (pos !== compact.lastIndexOf(block)) throw new WebOutputError("patch", "补丁位置不唯一，请提供更多相邻原文");
+      const first = compact.slice(0, pos).split("\n").length - 1;
+      return { start: lines[first].start, end: lines[first + wanted.length - 1].end };
+    }
+  }
+  throw new WebOutputError("patch", "找不到补丁原文，请复制当前文件中唯一且连续的原文");
+}
+
+export function applyEdits(raw: unknown, previous: WebContent): WebContent {
   const reply = raw as { title?: unknown; accent?: unknown; summary?: unknown; edits?: unknown };
   if (!Array.isArray(reply?.edits) || reply.edits.length > 20 || typeof reply.summary !== "string") {
-    throw new Error("缺少有效补丁");
+    throw new WebOutputError("patch", "请返回带修改摘要和 edits 数组的 JSON 补丁，最多 20 处");
   }
   const { kind, title, accent, css, tsx } = previous;
   const next = { kind, title, accent, css, tsx, summary: reply.summary.trim().slice(0, 300) };
   if (typeof reply.title === "string" && reply.title.trim()) next.title = reply.title.trim().slice(0, 60);
-  if (typeof reply.accent === "string" && /^#[0-9a-f]{6}$/i.test(reply.accent)) next.accent = reply.accent;
+  if (reply.accent !== undefined) next.accent = color(reply.accent, "patch");
   const spans: { file: "tsx" | "css"; start: number; end: number; replace: string }[] = [];
   for (const edit of reply.edits) {
     const { file } = edit ?? {};
     let { find, replace } = edit ?? {};
     if ((file !== "tsx" && file !== "css") || typeof find !== "string" || !find.trim() || typeof replace !== "string")
-      throw new Error("补丁目标无效");
-    if (find === replace) continue;
+      throw new WebOutputError("patch", "补丁需要 tsx 或 css 目标、非空 find 和字符串 replace");
     const source = file === "tsx" ? tsx : css;
-    // 兼容模型将源码中的换行二次转义的情况，只替换缩进或 JSX 标签前的换行。
-    const lines = (value: string) => value.replace(/\\n(?=[ \t]+|<\/?[a-zA-Z]|\})/g, "\n");
-    if (!source.includes(find)) find = lines(find);
-    replace = lines(replace);
+    const eol = source.includes("\r\n") ? "\r\n" : "\n";
+    // 仅在定位文本也有二次转义迹象时解码，保留正常字符串中的反斜杠。
+    const lines = (value: string) => value.replace(/(?:\\r)?\\n(?=(?:\\r)?\\n|[ \t]|<\/?[a-zA-Z]|\})/g, "\n");
+    if (!source.includes(find) && lines(find) !== find) {
+      find = lines(find);
+      replace = lines(replace);
+    }
+    if (!source.includes(find)) find = find.replace(/\r?\n/g, eol);
+    if (!find.trim()) throw new WebOutputError("patch", "补丁原文不能全为空白");
+    replace = replace.replace(/\r?\n/g, eol);
+    if (find === replace) continue;
     const { start, end } = locate(source, find);
-    if (spans.some(s => s.file === file && s.start < end && s.end > start)) throw new Error("补丁冲突");
+    if (spans.some(s => s.file === file && s.start < end && s.end > start))
+      throw new WebOutputError("patch", "补丁范围重叠，请合并相交的修改");
     spans.push({ file, start, end, replace });
   }
   for (const { file, start, end, replace } of spans.sort((a, b) => b.start - a.start)) {
     next[file] = next[file].slice(0, start) + replace + next[file].slice(end);
   }
-  if (!next.summary || !next.tsx || !next.css) throw new Error("缺少应用内容");
+  if (!next.summary || !next.tsx.trim() || (css.trim() && !next.css.trim()))
+    throw new WebOutputError("patch", "补丁缺少摘要或会清空应用文件");
+  if (next.tsx === tsx && next.css === css) {
+    // 主题变量本身也能改变画面。仅改标题或说明不能当作有效的功能修改。
+    if (next.accent !== accent && next.title === title && /var\(\s*--accent\b/.test(css + tsx)) return next;
+    return previous;
+  }
   return next;
 }
 
-function parseResponse(text: string, kind: WebKind, previous?: WebContent): WebContent {
-  const blocks = new Map<string, string>();
-  for (const match of text.trim().matchAll(/^[ \t]*```(json|tsx|jsx|typescript|javascript|css)[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*\r?$/gmi)) {
-    const name = match[1].toLowerCase().replace(/^(jsx|typescript|javascript)$/, "tsx");
-    if (blocks.has(name)) throw new Error("文件重复");
-    blocks.set(name, match[2].trim());
+type Block = "json" | "tsx" | "css";
+
+function invalid(message: string): never {
+  throw new WebOutputError("format", message);
+}
+
+// 围栏语言和文件名是同一份文件的两种标记。只接受已知别名，绝不拿模型路径写文件。
+function label(input: string): Block {
+  const parts = input.trim().toLowerCase().replace(/^#{1,6}\s+/, "")
+    .replace(/(?:^|\s)(?:file(?:name)?|title|文件名?)\s*[:=：]\s*/g, " ")
+    .replace(/[`*"'：:]/g, " ").trim().split(/\s+/);
+  let result: Block | undefined;
+  for (const part of parts) {
+    const key = part.replace(/^\.\//, "");
+    const type = /^(json|meta(?:data)?(?:\.json)?|元数据)$/.test(key) ? "json"
+      : /^(tsx?|jsx?|typescript|javascript|react|(?:src\/)?app\.[jt]sx)$/.test(key) ? "tsx"
+      : /^(css|(?:src\/)?styles\.css)$/.test(key) ? "css" : undefined;
+    if (!type || (result && type !== result)) invalid("文件标签无效或与围栏语言不一致，请使用 json、tsx、css");
+    result = type;
   }
-  if (!blocks.has("tsx") && !blocks.has("css")) throw new Error("缺少完整源码");
-  const meta = JSON.parse(blocks.get("json") || text.trim().split("\n")[0]);
-  const title = meta?.title ?? previous?.title;
-  const accent = meta?.accent ?? previous?.accent;
-  const tsx = blocks.get("tsx") ?? previous?.tsx;
-  const css = blocks.get("css") ?? previous?.css;
-  if (typeof title !== "string" || !title.trim() || typeof meta?.summary !== "string" ||
-      !meta.summary.trim() || typeof accent !== "string" || !/^#[\da-f]{6}$/i.test(accent) ||
-      !tsx || !css || tsx.length > 54000 || css.length > 32000 || !/export\s+default\b/.test(tsx)) {
-    throw new Error("模型返回的应用文件不完整");
+  return result ?? invalid("缺少文件标签");
+}
+
+function readBlocks(text: string) {
+  const blocks = new Map<Block, string>();
+  const lines = text.trim().replace(/\r\n?/g, "\n").split("\n");
+  let pending: Block | undefined;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    const fence = /^(`{3,}|~{3,})(.*)$/.exec(line);
+    let content: string;
+    let type: Block;
+    if (fence) {
+      const start = ++i;
+      while (i < lines.length && lines[i].trim() !== fence[1]) {
+        if (/^(?:`{3,}|~{3,})/.test(lines[i].trim())) invalid("围栏嵌套或闭合标记不一致");
+        i++;
+      }
+      if (i === lines.length) throw new WebOutputError("truncated", "代码块未闭合，请精简源码并完整输出");
+      content = lines.slice(start, i).join("\n").trim();
+      const info = fence[2].trim();
+      const path = /^(?:\/\/|\/\*)?\s*((?:\.\/)?(?:src\/)?(?:App\.[jt]sx|styles\.css|meta(?:data)?\.json))\s*(?:\*\/)?\s*$/i
+        .exec(content.split("\n", 1)[0]);
+      const header = path && label(path[1]);
+      type = info ? label(info) : pending ?? header ?? (content.startsWith("{") ? "json" : invalid("无标签源码块缺少文件名"));
+      if (header && header !== type) invalid("文件名与代码块类型冲突");
+      if (path) content = content.slice(path[0].length).trim();
+    } else if (line.startsWith("{")) {
+      // 兼容直接写在围栏前的单行或多行 JSON。元数据只有一层。
+      const start = i;
+      while (i < lines.length && !lines[i].trimEnd().endsWith("}")) i++;
+      if (i === lines.length) throw new WebOutputError("truncated", "元数据未闭合，请完整输出 JSON");
+      type = "json";
+      content = lines.slice(start, i + 1).join("\n");
+    } else {
+      if (pending) invalid("缺少文件内容，请使用独立的代码块");
+      pending = label(line);
+      continue;
+    }
+    if (pending && pending !== type) invalid("文件标题与代码块类型冲突");
+    if (blocks.has(type)) invalid("存在重复的 " + type + " 代码块，每种只允许一份");
+    if (!content) invalid("代码块内容为空");
+    blocks.set(type, content);
+    pending = undefined;
   }
-  return { kind, title: title.trim().slice(0, 60), accent, summary: meta.summary.trim().slice(0, 300), tsx, css };
+  if (pending) invalid("文件标题后缺少代码块");
+  return blocks;
+}
+
+function metadata(raw: string) {
+  let data: unknown;
+  try { data = JSON.parse(raw); }
+  catch { invalid("应用元数据不是合法 JSON，请检查引号和转义"); }
+  if (!data || typeof data !== "object" || Array.isArray(data) ||
+      Object.values(data).some(value => typeof value === "object")) invalid("应用元数据须为一层 JSON 对象");
+  // JSON.parse 默认只保留最后一个同名字段，显式拒绝含义不唯一的元数据。
+  const seen = new Set<string>();
+  for (const match of raw.matchAll(/("(?:\\.|[^"\\])*")\s*(:)?/g)) {
+    if (!match[2]) continue;
+    const key = JSON.parse(match[1]);
+    if (seen.has(key)) invalid("应用元数据含有重复字段");
+    seen.add(key);
+  }
+  return data as Record<string, unknown>;
+}
+
+export function parseResponse(text: string, kind: WebKind): WebContent {
+  const blocks = readBlocks(text);
+  const { title, accent, summary } = metadata(blocks.get("json") ?? invalid("缺少 JSON 应用元数据"));
+  const tsx = blocks.get("tsx");
+  const css = blocks.get("css");
+  if (typeof title !== "string" || !title.trim() || typeof summary !== "string" || !summary.trim())
+    invalid("元数据需要非空 title 与 summary");
+  if (!tsx || !css || !/export\s+default\b/.test(tsx))
+    invalid("需要完整的 TSX 默认导出和 CSS 样式");
+  if (tsx.length > 54000 || css.length > 32000) invalid("应用文件超出长度限制，请精简源码");
+  return { kind, title: title.trim().slice(0, 60), accent: color(accent, "format"), summary: summary.trim().slice(0, 300), tsx, css };
 }
 
 export type WebRequest = {
@@ -108,36 +223,45 @@ export type WebRequest = {
 
 export class WebFailure extends Error {}
 
-export async function writeWeb(request: WebRequest, repair?: { error: string; files?: WebContent }): Promise<WebContent> {
+type Repair = { error: string; files?: WebContent };
+
+export function webPrompt(request: WebRequest, repair?: Repair) {
   const { kind, prompt, context, previous } = request;
+  // 首次编译失败也保留源码。补丁错误重试始终以原版本为基线，不放宽到全文覆盖。
   const base = repair?.files ?? previous;
-  // 大文件全文重写容易触及输出上限，修复仍用局部补丁，保留同一次修复预算。
-  const usePatch = previous && (!repair || previous.tsx.length + previous.css.length > 16000);
   const user = JSON.stringify({
     previousRequests: context, currentApp: base && {
       title: base.title, accent: base.accent, summary: base.summary, tsx: base.tsx, css: base.css,
     },
     request: prompt,
-    repair: repair && (usePatch
+    repair: repair && (base
       ? "针对 currentApp 修正上次失败，只给出必要的 JSON 补丁，优先短且唯一的定位行。校验提示："
       : "按原需求修复上次生成，严格输出规定的完整代码块。校验提示：") + repair.error,
   });
-  let text: string | undefined;
-  let patch: unknown;
   const guidance = directions[kind] + "\n" + boundaries;
+  const system = (base ? editProtocol : protocol) + "\n" + guidance;
+  return { base, system, user };
+}
+
+export async function writeWeb(request: WebRequest, repair?: Repair): Promise<WebContent> {
+  const { base, system, user } = webPrompt(request, repair);
   try {
-    if (usePatch) {
-      patch = await chatJson({ system: editProtocol + "\n" + guidance, user, maxTokens: 3600, timeoutMs: 100000 });
-    } else {
-      text = await chatText({
-        system: protocol + "\n" + guidance,
-        user,
-        maxTokens: 6500, timeoutMs: 160000,
-      });
+    if (base) {
+      const patch = await chatJson({ system, user, maxTokens: 3600, timeoutMs: 100000 });
+      return applyEdits(patch, base);
     }
+    const text = await chatText({ system, user, maxTokens: 6500, timeoutMs: 160000 });
+    return parseResponse(text, request.kind);
   } catch (error) {
-    if (error instanceof Error && ["模型输出超长", "模型返回的不是合法 JSON"].includes(error.message)) throw error;
+    if (error instanceof WebOutputError) throw error;
+    if (error instanceof Error && error.message === "模型输出超长")
+      throw new WebOutputError("truncated", "模型输出超长，请精简并完整返回结果");
+    if (error instanceof Error && error.message === "模型返回的不是合法 JSON")
+      throw new WebOutputError("patch", "补丁不是合法 JSON，请检查引号和转义");
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"))
+      throw new WebFailure("代码模型响应超时，请缩小本次修改范围后重试");
+    if (error instanceof Error && error.message === "模型返回为空")
+      throw new WebOutputError("format", "模型返回空内容，请输出完整的应用文件或修改补丁");
     throw new WebFailure("代码模型暂时不可用，请检查网络、模型配置或额度后重试");
   }
-  return usePatch && base ? applyEdits(patch, base) : parseResponse(text!, kind, base);
 }

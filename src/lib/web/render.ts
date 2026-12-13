@@ -20,16 +20,16 @@ export function webResponse({ artifact, title, accent, diagnostics }: Page, embe
     "<script>",
   ].join("\n");
   const monitor = diagnostics ? previewMonitor(artifact.previewMap, before, "try {\n") : "";
-  // 哈希覆盖浏览器实际解析到的完整脚本，包括换行和转义后的结束标签。
+  // 浏览器先把 CRLF/CR 解析为 LF。监控代码来自函数源码，也要在计算哈希前统一换行。
   const script = [
     monitor + "try {",
-    artifact.js.replace(/<\/script/gi, tag => "<\\/" + tag.slice(2)).replace(/\r\n?/g, "\n"),
+    artifact.js.replace(/<\/script/gi, tag => "<\\/" + tag.slice(2)),
     "} catch (error) {",
     ...(diagnostics ? ['  window.dispatchEvent(new CustomEvent("atoms:uncaught", {detail:error}));'] : []),
     '  document.getElementById("root").textContent = "无法启动应用，请返回工作台检查。";',
     '  if (parent !== window) parent.postMessage({type:"atoms:error"}, "*");',
     "}",
-  ].join("\n");
+  ].join("\n").replace(/\r\n?/g, "\n");
   const hash = createHash("sha256").update(script).digest("base64");
   const html = before + script + "</script>\n</body></html>";
   return new Response(html, {

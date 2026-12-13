@@ -52,6 +52,7 @@
 - `src/app/` 存放 Next.js 页面、API 路由和全局样式 `globals.css`。作者工作台位于 `w/[slug]/`，已发布的应用位于 `p/[slug]/`。
 - `src/components/` 存放工作台、代码编辑器和预览组件。
 - `src/lib/store.ts` 默认将 SQLite 数据库保存在 `.data/`。测试时用 `ATOMS_DATA_DIR` 指定独立目录。
+- `src/lib/qa/` 负责当前草稿的验收报告和离线浏览器检查，工作台入口位于 `src/components/acceptance/`。部署时须包含 Python 执行脚本，环境准备见 [README](README.md#运行草稿验收)。未识别的操作保留为未验证。
 - `scripts/` 存放集成测试和浏览器验收脚本。
 
 ## 开发命令
@@ -73,6 +74,7 @@
 ## 测试
 
 - 离线回归前设置 `ATOMS_LLM_DISABLED=1`。完成生产构建后运行 `npm run test:m1`，脚本使用临时服务和独立数据目录。加上 `-- --browser` 可运行浏览器检查。
+- M1 已包含需求一致性、生成格式和构建诊断测试。真实模型专项脚本需另行授权。复验已有草稿时可在隔离测试库使用已保存的真实产物，记录首验、复验及版本是否变化。
 - 冒烟测试会创建项目、写入记录并验证预览、发布、修改和回滚。启动独立测试服务后，在另一终端运行 `node scripts/smoke.mjs`。
 - 真实模型验收会消耗额度。获得授权后，在启用模型的隔离环境中验证。数据应用运行 `node scripts/test-ai.mjs` 和 `node scripts/test-tolerance.mjs`。Web 应用按类型选择 `scripts/test-live-*.py`，参数见[运行验证](README.md#运行验证)。
 - 新增脚本按测试行为命名，如 `scripts/test-<behavior>.mjs`。项目未统一指定测试框架或覆盖率门槛。

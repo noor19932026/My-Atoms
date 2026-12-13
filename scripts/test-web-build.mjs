@@ -158,6 +158,9 @@ for (const [i, page] of pages.entries()) {
   assert.ok(csp.includes(i === 2 ? "frame-ancestors 'none'" : "frame-ancestors 'self'"));
   const body = await page.text();
   assert.equal(body.includes("atoms:log"), i === 0);
+  const inline = body.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/\r\n?/g, "\n");
+  assert.ok(csp.includes("'sha256-" + createHash("sha256").update(inline).digest("base64") + "'"),
+    "浏览器换行规范化后，内联脚本必须与页面摘要一致");
   assert.doesNotMatch(body, /window\.__ATOMS__|token: "[0-9a-f]{64}"/);
   if (!i) preview = { html: body, headers: Object.fromEntries(page.headers) };
 }

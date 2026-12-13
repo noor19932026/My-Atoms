@@ -6,6 +6,7 @@ import { uid } from "../store";
 import type { Project, Run } from "../types";
 import { needsService, offlineHint, serviceHint, webIntent } from "../web/intent";
 import type { DesignSession } from "./types";
+import { briefContent, capabilityProblem, taskKind } from "./consistency";
 
 function reject(message: string): never {
   throw Object.assign(new Error(message), { status: 422 });
@@ -22,7 +23,9 @@ export async function createInitial(
   if (unsupported) reject(unsupported);
   if (!llmEnabled()) throw Object.assign(new Error(offlineHint), { status: 503 });
   const brief = approved?.session.brief;
-  const kind = brief?.kind ?? webIntent(buildPrompt);
+  const kind = brief?.kind ?? taskKind(buildPrompt) ?? webIntent(buildPrompt) ?? "data";
+  const issue = capabilityProblem(kind, brief ? briefContent(brief) : buildPrompt);
+  if (issue) reject(issue);
   if (kind === "site" && /预约|报名|预订/.test(buildPrompt) && needsService(buildPrompt)) reject(serviceHint);
   const now = Date.now();
   const prompt = brief ? ["按已确认方案开发「" + brief.title + "」", brief.goal, ...brief.features].join("\n") : buildPrompt;
@@ -30,7 +33,7 @@ export async function createInitial(
     id: uid("p_"), slug: uid("").slice(0, 16), name: brief?.title || prompt.slice(0, 24),
     prompt, status: "draft", spec: null, createdAt: now, updatedAt: now,
   };
-  const run = await startRun(project, prompt, "create", { owner, bind: approved?.bind, buildPrompt, approvedKind: brief?.kind });
+  const run = await startRun(project, prompt, "create", { owner, bind: approved?.bind, buildPrompt, approvedKind: kind });
   return { project, run };
 }
 

@@ -15,6 +15,7 @@ export type DesignBrief = {
 export type DesignQuestion = { id: string; question: string; options: string[]; recommended?: string };
 export type DesignMessage = { id: string; role: "user" | "assistant"; text: string; ts: number };
 export type DesignResult = {
+  resetContext?: boolean;
   brief: DesignBrief;
   questions: DesignQuestion[];
   reply: string;
@@ -40,6 +41,7 @@ export type DesignSession = {
   runId?: string;
 };
 export type DesignInput = {
+  history?: import("./consistency").DiscussionTurn[];
   prompt: string;
   previous?: DesignSession;
   plan: boolean;

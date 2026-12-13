@@ -2,9 +2,9 @@ import type { Project, Run, RunEvent, Spec } from "../types";
 import { llmEnabled } from "../llm";
 import { BuildError } from "../builder";
 import * as store from "../store";
-import { buildWeb, webFiles } from "./build";
+import { buildWeb, describeBuildFailure, webFiles } from "./build";
 import { needsService, offlineHint, serviceHint } from "./intent";
-import { WebFailure, writeWeb } from "./model";
+import { WebFailure, WebOutputError, writeWeb } from "./model";
 import type { WebContent, WebKind } from "./types";
 
 function definition(web: WebContent): Spec {
@@ -26,71 +26,72 @@ function contextFor(project: Project) {
   return history;
 }
 
-function describeFailure(error: unknown) {
-  if (error instanceof Error && error.message === "模型输出超长") {
-    return "上次输出超长被截断。用简洁代码重写，样式每条规则一行，图形只用少量几何元素，不重复列出细节。优先保留交互。";
-  }
-  if (error instanceof Error && ["无法唯一定位修改", "补丁冲突", "补丁目标无效", "缺少有效补丁"].includes(error.message)) {
-    return error.message + "。请核对当前文件，避免覆盖无关改动。";
-  }
-  if (error instanceof BuildError) {
-    return error.issues.slice(0, 2).map(e => e.file + " 行 " + e.line + "，列 " + e.column +
-      "：" + e.message.slice(0, 120) + "，相关行 " + e.text.slice(0, 180)).join(" / ");
-  }
-  return "检查响应格式、默认导出和依赖。仅使用 React、本地状态和浏览器自带的绘图能力。";
+// 对外错误和事件仅使用受控分类。原始编译器输出可能包含用户源码或宿主机路径。
+export function generationIssue(error: unknown) {
+  if (error instanceof BuildError) return describeBuildFailure(error);
+  if (error instanceof WebOutputError) return { code: error.code, message: error.message };
+  return null;
 }
 
-function announceBuild(run: Run, web: WebContent, retry: boolean) {
-  if (!retry) {
+type Issue = NonNullable<ReturnType<typeof generationIssue>>;
+
+function announceBuild(run: Run, web: WebContent, built: boolean, corrected?: Issue) {
+  if (!built) {
+    // 输出不完整时还未进入构建，不能虚报一次编译失败。
+    const events: [RunEvent["type"], RunEvent["data"]][] = [];
+    if (corrected) events.push(["repair.started", { round: 1, stage: "output", ...corrected }]);
     store.progress(run.id, "scaffolding", "architect", [
-      ["spec.ready", { kind: web.kind, title: web.title }],
+      ...events, ["spec.ready", { kind: web.kind, title: web.title }],
     ]);
     store.progress(run.id, "implementing", "engineer");
   }
   const paths = Object.keys(webFiles(web));
   store.progress(run.id, "verifying", "reviewer", [
     ...paths.map((path): ["file.updated", RunEvent["data"]] =>
-      ["file.updated", { path, action: retry ? "update" : "create" }]),
+      ["file.updated", { path, action: built ? "update" : "create" }]),
     ["build.started", { files: paths.length }],
   ]);
 }
 
-/** First versions and private proposals may be repaired once. Confirmed files never go back to the model. */
+// 每轮任务仅纠正一次可恢复的输出或构建问题。用户可以重新提交，确认候选时不再调用模型。
 export async function prepareWeb(project: Project, prompt: string, kind: WebKind, owner: string, run?: Run, preparationId?: string) {
   if (!llmEnabled()) throw new WebFailure(offlineHint);
   if (kind === "site" && /预约|报名|预订/.test(prompt) && needsService(prompt)) throw new WebFailure(serviceHint);
   const previous = project.spec?.web;
   const context = previous ? contextFor(project) : undefined;
   const request = { kind, prompt, previous, context };
-  let repair: { error: string; files?: WebContent } | undefined;
-  let building = false;
+  let correction: { issue: Issue; files?: WebContent } | undefined;
   for (;;) {
     let web: WebContent | undefined;
     try {
-      web = await writeWeb(request, repair);
-      if (previous && web.tsx === previous.tsx && web.css === previous.css && web.accent === previous.accent
-          && previous.title !== web.title) throw new Error("请在源码中落实显示名称和功能改动");
-      if (run) {
-        announceBuild(run, web, building);
-        building = true;
+      web = await writeWeb(request, correction && { error: correction.issue.message, files: correction.files });
+      if (previous && web.tsx === previous.tsx && web.css === previous.css && web.accent === previous.accent &&
+          (previous.title !== web.title || previous.summary !== web.summary)) {
+        throw new WebOutputError("patch", "修改仅更新了说明或标题，请在组件或样式中落实本次需求。");
       }
+      if (run) announceBuild(run, web, !!correction?.files, correction?.issue);
       const files = webFiles(web);
       const artifact = await buildWeb(files);
       return { spec: definition(web), files, source: "llm" as const, artifact };
     } catch (error) {
-      if (error instanceof WebFailure) throw error;
-      if (repair) {
-        if (error instanceof Error && error.message === "模型输出超长") {
-          throw new WebFailure("模型返回的代码超出单次长度限制。建议先生成主要页面，再分轮添加细节");
-        }
-        throw new WebFailure("应用文件未通过校验，请简化需求或换一种描述后重试");
+      const issue = generationIssue(error);
+      // 服务不可用、取消、租约和事务冲突不属于模型输出错误。
+      if (!issue) throw error;
+      const stage = error instanceof BuildError ? "构建" : "生成结果";
+      if (correction || issue.code === "timeout" || issue.code === "compiler") {
+        const attempt = correction ? "自动修正后仍未通过" : "未通过";
+        throw new WebFailure(stage + attempt + "校验。" + issue.message + (previous ? "已保留原草稿。" : ""));
       }
-      const limit = store.reserveRequest(owner, true, run?.id ?? preparationId);
-      if (limit) throw new WebFailure(limit);
-      if (run && building) {
-        store.progress(run.id, "repairing", "engineer", [["repair.started", { round: 1 }]]);
+      const expired = store.reserveRequest(owner, true, run?.id ?? preparationId);
+      if (expired) throw new WebFailure(expired);
+      if (run && error instanceof BuildError) {
+        store.progress(run.id, "repairing", "engineer", [
+          ["build.failed", { errors: [issue] }],
+          ["repair.started", { round: 1, stage: "build", ...issue }],
+        ]);
       }
-      repair = { error: describeFailure(error), files: web };
+      // 有完整文件时仅纠正候选的局部错误；无效补丁始终从可信的原稿重新定位。
+      correction = { issue, files: error instanceof BuildError ? web : undefined };
     }
   }
 }

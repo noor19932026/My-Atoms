@@ -108,7 +108,8 @@ try {
   const beforeRestart = await verifySavedPages();
   for (const file of [
     "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
-    "test-turn-time.mjs", "test-repair-patch.mjs",
+    "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
+    "test-generation-repair-format.mjs", "test-generation-repair-build.mjs",
     "test-design-store.mjs", "test-design-agent.mjs", "test-design-handoff.mjs", "test-design-api.mjs",
   ]) {
     const task = spawn(process.execPath, ["scripts/" + file], { env, windowsHide: true, stdio: "inherit" });
