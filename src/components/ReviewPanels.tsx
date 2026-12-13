@@ -7,13 +7,17 @@ import type { Protection } from "@/lib/protection-types";
 import type { Diagnostic } from "@/lib/types";
 import type { RuntimeFrame, RuntimeLog } from "@/lib/preview-log";
 import { MessageFooter } from "./MessageFooter";
+import { candidateState } from "./acceptance/repair";
+import RepairStatus from "./acceptance/RepairStatus";
 import RuntimeLogPanel, { type RepairControls } from "./RuntimeLogPanel";
 
 type VersionChoice = { id: string; label: string; createdAt: number };
 export type ReviewAction = "confirm" | "cancel" | "refresh" | "adjust";
 
 function ProposalFooter({ proposal }: { proposal: Proposal }) {
+  const state = proposal.repair && candidateState(proposal.repair);
   const text = [
+    ...(state ? [state.label + " · 尚未应用", state.detail] : []),
     proposal.prompt,
     ...(proposal.repair ? [proposal.repair.cause, proposal.repair.verification] : []),
     ...proposal.changes.map(item => item.area + " · " + item.label + "：" +
@@ -61,8 +65,10 @@ function Changes({ review, proposal }: { review: Review; proposal?: Proposal }) 
   </div>;
 }
 
-export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswers, recheck, onAction, onEdit, manage, protection, modelEnabled, web = false }: {
+export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswers, recheck, onAction, onEdit, manage, protection, modelEnabled, web = false, currentVersionId, onSync }: {
   web?: boolean;
+  currentVersionId?: string;
+  onSync: () => void;
   waitingForAnswers?: boolean;
   modelEnabled: boolean;
   proposal: Proposal;
@@ -74,8 +80,15 @@ export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswe
   onAction: (action: ReviewAction) => void;
   onEdit: () => void;
 }) {
+  const repair = proposal.repair && candidateState(proposal.repair);
+  if (repair && proposal.baseVersionId !== currentVersionId) return <section aria-label="历史方案" className="proposal-card">
+    <strong>修复候选已过期</strong>
+    <p>这份方案基于其他版本，不能应用到当前草稿。</p>
+    <button className="btn btn-sm" disabled={locked} onClick={onSync}>重新同步</button>
+  </section>;
   if (!modelEnabled || proposal.source !== "llm") return <section aria-label="历史方案" className="proposal-card">
     <strong>{!modelEnabled ? "模型未配置" : "旧版本的本地方案"}</strong>
+    {repair && <RepairStatus state={repair} scope="历史方案 · 尚未应用"/>}
     <p>已保留当前草稿。{!modelEnabled ? "请配置模型后再继续修改。" : "请取消旧方案，重新向 AI 提交修改需求。"}</p>
     <button className="btn btn-sm" disabled={locked} onClick={() => onAction("cancel")}>取消方案</button>
     <ProposalFooter proposal={proposal}/>
@@ -91,6 +104,7 @@ export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswe
       {web ? "AI 生成 · " + proposal.model : proposal.model}
       {" · "}{proposal.changes.length} 项变化
     </div>
+    {repair && <RepairStatus state={repair} scope="尚未应用"/>}
     {proposal.repair ? <>
       <p>{proposal.prompt}</p>
       <p><strong>可能的原因</strong> · {proposal.repair.cause}</p>

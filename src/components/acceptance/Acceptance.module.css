@@ -17,7 +17,14 @@
 .trigger [data-status], .panel [data-status] { --ink: #354fc1; --wash: #edf1ff; color: var(--ink); }
 .trigger [data-status="passed"], .panel [data-status="passed"] { --ink: #08745b; --wash: #ebf9f2; }
 .trigger [data-status="failed"], .panel [data-status="failed"] { --ink: #b13236; --wash: #fff1f1; }
-.trigger [data-status="needs_review"], .panel [data-status="needs_review"], .panel [data-status="skipped"] { --ink: #90510d; --wash: #fff6e3; }
+.trigger :is([data-status="needs_review"], [data-status="superseded"], [data-status="timed_out"]),
+.panel :is([data-status="needs_review"], [data-status="superseded"], [data-status="timed_out"], [data-status="skipped"]) { --ink: #90510d; --wash: #fff6e3; }
+.repair { width: 100%; min-width: 0; padding: 11px 13px; border-radius: 12px; background: #fff5de; color: #875009; overflow-wrap: anywhere; }
+.repair[data-repair="verified"] { background: #e7f7ee; color: #07674d; }
+.repair > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
+.repair strong { display: inline-flex; align-items: center; font-size: 13px; gap: 5px; }
+.repair small { color: inherit; font-size: 12px; }
+.repair > p { padding-top: 5px; margin: 0; line-height: 1.65; font-size: 13px; white-space: pre-wrap; color: #394255; }
 .panel { padding: 18px 20px 0; line-height: 1.65; overflow-wrap: anywhere; }
 .intro, .list li > div, .actions > div {
   display: flex;
