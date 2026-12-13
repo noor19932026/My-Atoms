@@ -22,10 +22,15 @@ function candidate() {
 const spec = { appName: "测试", tagline: "测试", accent: "#123456", collections: [], pages: [] };
 const commit = run => store.commitVersion(run, "测试", spec, { "src/main.tsx": "1" },
   { js: "1", css: "", ms: 1, hash: "fixture" });
+function verify(id) {
+  for (const status of ["planning", "scaffolding", "implementing", "verifying"]) {
+    store.progress(id, status, "test");
+  }
+}
 function begin() {
   const run = candidate();
   store.beginRun(run);
-  store.progress(run.id, "verifying", "test");
+  verify(run.id);
   return run;
 }
 const stale = candidate();
@@ -69,7 +74,7 @@ const reviewSpec = {
 store.createProject("owner", { ...draft, id: reviewPid, slug: store.uid("") });
 const first = { ...candidate(), projectId: reviewPid, mode: "create", baseVersionId: undefined };
 store.beginRun(first);
-store.progress(first.id, "verifying", "test");
+verify(first.id);
 const reviewArtifact = { js: "1", css: "", ms: 1, hash: "test" };
 store.commitVersion(first, "基线", reviewSpec, {}, reviewArtifact);
 const baseVersionId = store.listVersions(reviewPid)[0].id;
@@ -87,7 +92,7 @@ const review = store.saveReview(reviewPid, {
 assert.equal(review.impacts[0].count, 1, "false 也属于有值");
 const attempt = { ...candidate(), projectId: reviewPid, baseVersionId, proposalId: review.id };
 store.beginRun(attempt);
-store.progress(attempt.id, "verifying", "test");
+verify(attempt.id);
 const originalBalance = store.getBalance("owner");
 insert("2");
 assert.throws(() => store.commitVersion(attempt, "过期候选", candidateSpec, {}, reviewArtifact), store.OutdatedImpact);
@@ -95,3 +100,55 @@ store.stopRun(attempt.id, "failed", "已过期");
 assert.equal(store.listVersions(reviewPid).length, 1);
 assert.equal(store.getBalance("owner"), originalBalance);
 console.log("PASS 提交时再次核对风险统计，保留旧版本和积分");
+
+// 仅检查存储事务。这里不调用或替换模型，也不将数据库夹具作为应用验收。
+const current = store.ownedProject("owner", reviewPid);
+const lastRun = store.listRuns(reviewPid).at(-1);
+const context = { baseVersionId, lastRunId: lastRun.id };
+const note = { id: store.uid("msg_"), kind: "clarify", ts: Date.now(), prompt: "调整字段", text: "选择模块",
+  choices: ["记录"], baseVersionId, basedOnProposal: null, basedOnRun: lastRun.id };
+const lease = store.beginWebPreparation(reviewPid, baseVersionId);
+assert.ok(lease);
+assert.equal(store.beginWebPreparation(reviewPid, baseVersionId), null);
+store.saveDiscussion(reviewPid, note, lease, context);
+assert.throws(() => store.saveDiscussion(reviewPid, note, lease, context), store.StaleReview);
+assert.equal(store.currentClarification(current, note, lastRun).id, note.id);
+assert.equal(store.currentClarification(current, { ...note, basedOnRun: first.id }, lastRun), undefined);
+assert.equal(store.currentClarification(current, { ...note, baseVersionId: "expired" }, lastRun), undefined);
+const afterQuestion = { ...context, lastExchangeId: note.id };
+store.finishWebPreparation(lease);
+assert.throws(() => store.saveDiscussion(reviewPid, note, lease, afterQuestion), store.StaleReview);
+const nextLease = store.beginWebPreparation(reviewPid, baseVersionId);
+const reviewData = { baseVersionId, spec: reviewSpec, prompt: "调整字段", source: "rules", model: "test",
+  changes: [{ area: "items", label: "enabled", after: "可选" }], unchanged: [] };
+const answered = { ...note, id: store.uid("msg_"), choices: undefined, kind: "answer", replyTo: note.id };
+const guard = { ...afterQuestion, answer: answered };
+const pending = store.saveReview(reviewPid, reviewData, undefined, nextLease, guard);
+assert.throws(() => store.saveReview(reviewPid, reviewData, undefined, nextLease, guard), store.StaleReview);
+assert.equal(store.listExchanges(reviewPid).filter(e => e.id === answered.id).length, 1);
+assert.equal(store.currentClarification(current, note, lastRun), undefined);
+store.finishWebPreparation(nextLease);
+const followup = { ...note, id: store.uid("msg_"), basedOnProposal: pending.id };
+store.saveExchange(reviewPid, followup);
+assert.equal(store.currentClarification(current, followup, lastRun).id, followup.id);
+assert.throws(() => store.beginRun({ ...candidate(), projectId: reviewPid, baseVersionId, proposalId: pending.id }), store.StaleReview);
+assert.throws(() => store.saveReview(reviewPid, reviewData, pending.id), store.StaleReview);
+const waiting = store.beginWebPreparation(reviewPid, baseVersionId);
+store.cancelReview(reviewPid, pending.id);
+assert.throws(() => store.saveDiscussion(reviewPid, note, waiting,
+  { ...context, pendingId: pending.id, lastExchangeId: followup.id }), store.StaleReview);
+store.finishWebPreparation(waiting);
+assert.equal(store.listVersions(reviewPid).length, 1);
+assert.equal(store.pendingReview(reviewPid), null);
+console.log("PASS 现有项目追问绑定任务与草稿，拒绝并发、重复和过期回答，提案与答复同一事务保存");
+
+// 仅验证本地准入逻辑，不请求模型服务。模拟仍带旧环境变量的安装。
+process.env.ATOMS_MODEL_CALLS_PER_DAY = "1";
+process.env.ATOMS_REQUESTS_PER_MINUTE = "1";
+for (let n = 0; n < 125; n++) assert.equal(store.reserveRequest("volume", true), null);
+assert.equal(store.reserveRequest("volume", false), null);
+assert.match(store.reserveRequest("volume", false), /频繁/);
+assert.equal(store.reserveRequest("volume", true), null);
+assert.match(store.reserveRequest("volume", true, lease), /超时/);
+assert.match(store.reserveRequest("volume", true, first.id), /停止/);
+console.log("PASS 超过旧每日及分钟阈值仍允许模型调用，非模型计数独立，过期任务仍被拒绝");

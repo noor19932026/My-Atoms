@@ -18,6 +18,12 @@ def send(page, text):
     button(page, "发送 ⏎").click()
 
 
+def ask_fields(page):
+    button(page, "查看字段").click()
+    expect(page.get_by_label("项目对话")).to_have_value("这个应用有哪些字段？")
+    button(page, "发送 ⏎").click()
+
+
 def check_history(page, state):
     lines = page.locator(".chat > .msg")
     expect(lines).to_have_count(len(state["history"]))
@@ -103,7 +109,8 @@ with sync_playwright() as api:
         expect(page.locator(".proposal-card")).to_have_count(0)
         send(page, "加一个来源字段")
         expect(page.get_by_text("加到哪个模块", exact=False)).to_be_visible()
-        button(page, "查看字段").click()
+        button(page, "暂不回答").click()
+        ask_fields(page)
         expect(page.get_by_text("* 为必填字段。", exact=False)).to_be_visible()
         send(page, prompt)
         page.route("**/api/runs/*/stream", replay_stream, times=2)
@@ -118,7 +125,7 @@ with sync_playwright() as api:
         button(page, "版本 2 ▾").click()
         button(page, "恢复草稿").click()
         expect(page.locator(".version-card")).to_have_count(3)
-        button(page, "查看字段").click()
+        ask_fields(page)
         expect(page.get_by_text("* 为必填字段。", exact=False)).to_have_count(2)
         send(page, prompt)
         button(page, "应用到草稿").click()
@@ -133,14 +140,14 @@ with sync_playwright() as api:
 
         page.route(project, conflicting_history, times=1)
         with page.expect_response(project) as data:
-            button(page, "查看字段").click()
+            ask_fields(page)
         check_history(page, data.value.json())
         latest = page.locator(".chat .task-steps").last
         latest.locator(".step-toggle").click()
         expect(latest.get_by_text("预览已更新", exact=True)).to_have_count(1)
         page.route(project, legacy_history, times=1)
         with page.expect_response(project):
-            button(page, "查看字段").click()
+            ask_fields(page)
         expect(page.locator(".chat > .msg-me[data-run-id]")).to_have_count(0)
         ids = page.locator(".version-card").evaluate_all("cards => cards.map(c => c.dataset.versionId)")
         assert ids == [v["id"] for v in reversed(state["versions"])]

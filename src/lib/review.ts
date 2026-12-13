@@ -1,4 +1,6 @@
 import type { Field, Spec, Version } from "./types";
+import type { ReadonlyData } from "./extensions/contracts";
+import type { Conflict } from "./protection-types";
 
 export type Change = {
   area: string;
@@ -11,12 +13,16 @@ export type Change = {
 export type Review = { changes: Change[]; unchanged: string[] };
 export type Impact = { index: number; count: number; manual: number; sample: number };
 export type Proposal = Review & {
+  repair?: { cause: string; verification: string; diff: FileChange };
+  ruleRevision?: number;
+  conflicts?: Conflict[];
   id: string;
   prompt: string;
   baseVersionId: string;
   model: string;
   source: "rules" | "llm";
   createdAt: number;
+  preparationMs?: number;
   impacts: Impact[] | null;
 };
 export type Candidate = Proposal & { spec: Spec; fingerprint: string };
@@ -24,18 +30,37 @@ export type FileChange = { path: string; kind: "新增" | "移除" | "修改"; a
 export type Comparison = Review & { files: FileChange[] };
 
 const types = { text: "文本", textarea: "长文本", date: "日期", number: "数字", select: "单选", boolean: "是非" };
-function describe(f: Field) {
+function describe(f: ReadonlyData<Field>) {
   return [types[f.type], f.required ? "必填" : "选填", f.options?.join("、")].filter(Boolean).join(" · ");
 }
 
-export function compareSpecs(before: Spec, after: Spec): Review {
+// 顺序同时用于 P1 风险指纹与确认卡。内部属性只给检查器，公开 Review 仍沿用原格式。
+export type Delta = { attribute: string; collection?: string; field?: string; before?: string; after?: string };
+
+export function describeChanges(before: ReadonlyData<Spec>, after: ReadonlyData<Spec>) {
   const changes: Change[] = [];
+  const deltas: Delta[] = [];
   const unchanged: string[] = [];
-  function change(area: string, label: string, a?: string, b?: string, risk?: Change["risk"]) {
-    if (a !== b) changes.push({ area, label, before: a, after: b, risk });
+  function change(area: string, label: string, a?: string, b?: string, risk?: Change["risk"], delta?: Delta) {
+    if (a === b) return;
+    changes.push({ area, label, before: a, after: b, risk });
+    deltas.push({ before: a, after: b, ...(delta ?? { attribute: "display" }) });
   }
   change("应用", "名称", before.appName, after.appName);
-  change("应用", "简介", before.tagline, after.tagline);
+  if (before.web && after.web) {
+    const files = [
+      ["App.tsx", before.web.tsx, after.web.tsx],
+      ["styles.css", before.web.css, after.web.css],
+    ];
+    const touched = files.filter(([, a, b]) => a !== b).map(([name]) => name);
+    if (touched.length) {
+      changes.push({ area: "源码", label: touched.join("、"), before: "当前草稿", after: after.web.summary });
+      deltas.push({ attribute: "source" });
+    }
+    unchanged.push(...files.filter(([, a, b]) => a === b).map(([name]) => name));
+  } else {
+    change("应用", "简介", before.tagline, after.tagline);
+  }
   change("应用", "主题色", before.accent, after.accent);
   const pages = new Set([...before.pages, ...after.pages].map(p => p.id));
   for (const id of pages) {
@@ -49,12 +74,13 @@ export function compareSpecs(before: Spec, after: Spec): Review {
     const b = after.collections.find(c => c.name === name);
     const area = b?.label || a!.label;
     if (!a || !b) {
-      const list = (fields: Field[]) => fields.map(f => f.label + "（" + describe(f) + "）").join("、");
-      change(area, "模块", a && list(a.fields), b && list(b.fields), a ? { collection: name, check: "all" } : undefined);
+      const list = (fields: ReadonlyData<Field[]>) => fields.map(f => f.label + "（" + describe(f) + "）").join("、");
+      change(area, "模块", a && list(a.fields), b && list(b.fields), a ? { collection: name, check: "all" } : undefined,
+        { attribute: "collection", collection: name });
       continue;
     }
     const start = changes.length;
-    change(area, "模块名称", a.label, b.label);
+    change(area, "模块名称", a.label, b.label, undefined, { attribute: "label", collection: name });
     const keys = new Set([...a.fields, ...b.fields].map(f => f.name));
     for (const key of keys) {
       const old = a.fields.find(f => f.name === key);
@@ -63,16 +89,20 @@ export function compareSpecs(before: Spec, after: Spec): Review {
       const ref = { collection: name, field: key };
       if (!old || !next) {
         change(area, label, old && describe(old), next && describe(next),
-          old ? { ...ref, check: "filled" } : next?.required ? { ...ref, check: "missing" } : undefined);
+          old ? { ...ref, check: "filled" } : next?.required ? { ...ref, check: "missing" } : undefined,
+          { ...ref, attribute: "field", after: next && String(!!next.required) });
         continue;
       }
-      change(area, "字段名称", old.label, next.label);
-      change(area, label + " · 类型", types[old.type], types[next.type], { ...ref, check: "filled" });
+      change(area, "字段名称", old.label, next.label, undefined, { ...ref, attribute: "label" });
+      change(area, label + " · 类型", types[old.type], types[next.type], { ...ref, check: "filled" },
+        { ...ref, attribute: "type" });
       change(area, label + " · 约束", old.required ? "必填" : "选填", next.required ? "必填" : "选填",
-        next.required ? { ...ref, check: "missing" } : undefined);
+        next.required ? { ...ref, check: "missing" } : undefined,
+        { ...ref, attribute: "required", before: String(!!old.required), after: String(!!next.required) });
       const reduced = old.options?.some(o => !next.options?.includes(o));
       change(area, label + " · 选项", old.options?.join("、") || "无", next.options?.join("、") || "无",
-        reduced ? { ...ref, check: "options", options: next.options || [] } : undefined);
+        reduced ? { ...ref, check: "options", options: [...(next.options ?? [])] } : undefined,
+        { ...ref, attribute: "options", before: JSON.stringify(old.options ?? []), after: JSON.stringify(next.options ?? []) });
     }
     if (start === changes.length) {
       change(area, "字段顺序", a.fields.map(f => f.label).join("、"), b.fields.map(f => f.label).join("、"));
@@ -82,11 +112,15 @@ export function compareSpecs(before: Spec, after: Spec): Review {
   if (before.pages.length === after.pages.length && before.pages.every(p => after.pages.some(b => b.id === p.id))) {
     change("页面", "导航顺序", before.pages.map(p => p.id).join(" · "), after.pages.map(p => p.id).join(" · "));
   }
-  return { changes, unchanged };
+  return { review: { changes, unchanged }, deltas };
 }
 
-// 文件只来自两个已提交快照。限制比较范围，避免长文件占用过多内存。
-function fileChange(path: string, old?: string, next?: string): FileChange {
+export function compareSpecs(before: ReadonlyData<Spec>, after: ReadonlyData<Spec>): Review {
+  return describeChanges(before, after).review;
+}
+
+// 文件来自已提交快照或服务端编译过的修复候选。限制比较范围，避免长文件占用过多内存。
+export function fileChange(path: string, old?: string, next?: string): FileChange {
   const a = old?.split("\n") || [];
   const b = next?.split("\n") || [];
   const lines: string[] = [];
@@ -115,7 +149,8 @@ function fileChange(path: string, old?: string, next?: string): FileChange {
   return { path, kind: old === undefined ? "新增" : next === undefined ? "移除" : "修改", added, removed, lines };
 }
 
-export function compareVersions(a: Version, b: Version): Comparison {
+type Comparable = ReadonlyData<Pick<Version, "spec" | "files">>;
+export function compareVersions(a: Comparable, b: Comparable): Comparison {
   const paths = Array.from(new Set([...Object.keys(a.files), ...Object.keys(b.files)])).sort();
   return {
     ...compareSpecs(a.spec, b.spec),

@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { readLog, type LogEntry } from "@/lib/preview-log";
 import { Icon } from "./StudioIcons";
 
-export default function PreviewPane({ url, report, onDiagnose }: {
-  url: string | null; report: (status: number, reason?: string) => void; onDiagnose: () => void;
+export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, progress, failure, retry }: {
+  webLabel?: string; progress?: string; failure?: string; retry?: () => void;
+  url: string | null; report?: (status: number, reason?: string) => void; onDiagnose?: () => void;
+  onLog?: (entry: LogEntry) => void;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
@@ -17,21 +20,47 @@ export default function PreviewPane({ url, report, onDiagnose }: {
   const src = url ? `${url}${url.includes("?") ? "&" : "?"}r=${nonce}` : null;
 
   useEffect(() => {
+    let second = 0, count = 0;
+    const reported = new Map<string, number>();
     function onMessage(e: MessageEvent) {
       if (!ref.current || e.source !== ref.current.contentWindow) return;
       const d = e.data;
       if (!d || typeof d !== "object") return;
-      if (d.type === "atoms:ready") setReady(true);
+      const now = Date.now();
+      if (now - second >= 1000) { second = now; count = 0; }
+      if (d.type === "atoms:log" && onLog && ++count <= 50) {
+        const entry = readLog(d);
+        if (!entry || entry.kind === "ready" || entry.kind === "request") return;
+        onLog(entry);
+        if (entry.kind !== "console") setError(entry.message);
+      }
+      if (d.type === "atoms:ready" && ++count <= 50) {
+        setReady(true);
+        onLog?.({ kind: "ready", level: "info", message: "应用已加载", frames: [] });
+      }
       if (d.type === "atoms:error" || d.type === "atoms:request-error") {
-        setError(d.type === "atoms:error" ? "脚本运行异常" : "数据请求失败");
-        report(d.type === "atoms:error" ? 0 : d.status, d.reason);
+        const status = d.type === "atoms:error" ? 0 : d.status;
+        if (!Number.isInteger(status) || status < -1 || status > 599) return;
+        if (status === 0) {
+          setError(current => current || "脚本运行异常");
+        } else {
+          const message = status < 0 ? "数据请求未收到响应" : "数据请求失败 · HTTP " + status;
+          setError(message);
+          if (++count <= 50) onLog?.({ kind: "request", level: "error", message, frames: [] });
+        }
+        const reason = status === 400 && ["length", "required", "number", "date", "option"].includes(d.reason)
+          ? d.reason : undefined;
+        const key = status + "/" + (reason || "");
+        if (now - (reported.get(key) || 0) < 5000) return;
+        reported.set(key, now);
+        report?.(status, reason);
       }
     }
     // A restored preview can finish before hydration. Install the bridge first.
     window.addEventListener("message", onMessage);
     setListening(true);
     return () => window.removeEventListener("message", onMessage);
-  }, [report]);
+  }, [report, onLog, src]);
 
   useEffect(() => {
     setReady(false);
@@ -45,9 +74,10 @@ export default function PreviewPane({ url, report, onDiagnose }: {
           <button className={"tab" + (!mobile ? " active" : "")} aria-pressed={!mobile} onClick={() => setMobile(false)}><Icon name="desktop" size={15}/>桌面</button>
           <button className={"tab" + (mobile ? " active" : "")} aria-pressed={mobile} onClick={() => setMobile(true)}><Icon name="phone" size={15}/>手机</button>
         </div>
-        <span className="url">预览数据与线上分开</span>
+        <span className="url" title={webLabel}>{webLabel || (url ? "预览数据与线上分开" : "")}</span>
         {error ? (
-          <button className="btn btn-sm badge-red" onClick={onDiagnose}>查看诊断</button>
+          onDiagnose ? <button className="btn btn-sm badge-red" onClick={onDiagnose}>查看诊断</button> :
+            <span className="badge badge-red">预览异常</span>
         ) : ready ? (
           <span className="badge badge-green">
             <span className="dot" />
@@ -78,15 +108,19 @@ export default function PreviewPane({ url, report, onDiagnose }: {
             key={src}
             ref={ref}
             src={src}
-            sandbox="allow-scripts allow-forms allow-modals"
+            sandbox={webLabel ? "allow-scripts" : "allow-scripts allow-forms allow-modals"}
             referrerPolicy="no-referrer"
             title="应用预览"
           />
         </div>
       ) : (
         <div className="preview-empty">
-          <Icon name="layers" size={36}/><strong>等待应用预览</strong>
-          <span>构建通过后，应用会显示在这里。</span>
+          {failure ? <><Icon name="history" size={30}/><strong>还没有可用的版本</strong>
+            <span>{failure}</span>
+            <button className="btn" onClick={retry}>重新编辑需求</button></> :
+            <><Icon name="layers" size={36}/><strong>{progress || "等待应用预览"}</strong>
+              {progress && <div className="build-track" aria-hidden="true"/>}
+              <span>构建通过后，应用会显示在这里。</span></>}
         </div>
       )}
 

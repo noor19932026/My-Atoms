@@ -1,4 +1,5 @@
 import { notFound } from "next/navigation";
+import { features } from "@/lib/features";
 import { conversation } from "@/lib/dialogue";
 import Workspace from "@/components/Workspace";
 import * as store from "@/lib/store";
@@ -14,16 +15,16 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   const project = entry && store.ownedProject(owner, entry.id);
   if (!project) notFound();
 
-  const [files, versions, runs, balance] = await Promise.all([
+  const [files, versions, runs] = await Promise.all([
     store.getFiles(project),
     store.listVersions(project.id),
     store.listRuns(project.id),
-    store.getBalance(owner),
   ]);
 
   const latest = versions[0] ?? null;
   const lastRun = runs.length ? runs[runs.length - 1] : null;
 
+  const capabilities = features();
   const history = conversation(project, runs, versions);
   const events = lastRun ? store.getEvents(lastRun.id) : [];
 
@@ -43,10 +44,10 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
       initialRun={lastRun}
       initialHistory={history}
       initialProposal={store.pendingReview(project.id)}
-      initialDiagnostics={store.diagnostics(project.id)}
+      capabilities={capabilities}
+      initialDiagnostics={capabilities.diagnostics ? store.diagnostics(project.id) : []}
       modelEnabled={llmEnabled()}
       initialEvents={events}
-      initialBalance={balance}
       initialPreviewUrl={latest ? `/api/preview/${project.id}?v=${latest.id}` : null}
     />
   );

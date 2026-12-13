@@ -8,7 +8,7 @@ const events: readonly EventType[] = [
   "afterCommit", "afterPublish", "onRuntimeError", "onRunFailure", "onPlanningFallback",
 ];
 const permitted: Record<Binding["extension"]["kind"], readonly Capability[]> = {
-  check: ["changes", "candidate"],
+  check: ["changes", "candidate", "rules"],
   tool: ["snapshots", "diagnostic"],
   observer: ["event"],
 };

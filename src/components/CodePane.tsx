@@ -1,12 +1,16 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { RuntimeFrame } from "@/lib/preview-log";
 import { Icon } from "./StudioIcons";
+import styles from "./RuntimeLogPanel.module.css";
 
 /** 只读代码视图：目录树 + 内容，让"生成的是真代码"这件事可见 */
-export default function CodePane({ files }: { files: Record<string, string> }) {
+export default function CodePane({ files, location }: { files: Record<string, string>; location?: RuntimeFrame }) {
   const paths = useMemo(() => Object.keys(files).sort(), [files]);
-  const [active, setActive] = useState<string>(() => paths.find((p) => p === "src/App.tsx") ?? paths[0] ?? "");
+  const [active, setActive] = useState<string>(() => location && paths.includes(location.file)
+    ? location.file : paths.find((p) => p === "src/App.tsx") ?? paths[0] ?? "");
+  const highlighted = useRef<HTMLDivElement>(null);
 
   const [query, setQuery] = useState("");
   const selected = paths.includes(active) ? active : paths[0] || "";
@@ -23,10 +27,20 @@ export default function CodePane({ files }: { files: Record<string, string> }) {
     return Array.from(map.entries());
   }, [paths, query]);
 
-  const lines = current.split("\n");
+  const lines = current.split(/\r?\n/);
+  const target = location?.file === selected && location.line > 0 && location.line <= lines.length ? location : undefined;
+  useEffect(() => {
+    if (!target) return;
+    highlighted.current?.focus({ preventScroll: true });
+    highlighted.current?.scrollIntoView({ block: "center", inline: "nearest" });
+  }, [target?.file, target?.line, target?.column]);
 
   return <>
-    <div className="code-heading"><Icon name="code" size={15}/>{selected || "源代码"} · 只读</div>
+    <div className={"code-heading " + styles.codeTitle}>
+      <Icon name="code" size={15}/>
+      <span title={selected}>{selected || "源代码"}</span>
+      {target && ":" + target.line + ":" + target.column} · 只读
+    </div>
     <div className="code-split">
       <div className="tree">
         <label className="find"><Icon name="search" size={15}/><input type="search" aria-label="搜索文件" placeholder="搜索文件" value={query} onChange={e => setQuery(e.target.value)}/></label>
@@ -53,14 +67,17 @@ export default function CodePane({ files }: { files: Record<string, string> }) {
         {current ? (
           <pre>
             {lines.map((line, i) => (
-              <div key={i} style={{ display: "flex" }}>
+              <div key={i} style={{ display: "flex" }} data-line={i + 1}
+                {...(target?.line === i + 1 && {
+                  ref: highlighted, className: styles.target, tabIndex: -1, "aria-current": "location" as const,
+                })}>
                 <span
                   style={{
                     width: 34,
                     flex: "0 0 34px",
                     textAlign: "right",
                     paddingRight: 12,
-                    color: "#939bae",
+                    color: target?.line === i + 1 ? "var(--amber)" : "#939bae",
                     userSelect: "none",
                   }}
                 >

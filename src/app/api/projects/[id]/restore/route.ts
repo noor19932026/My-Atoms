@@ -1,5 +1,6 @@
 import { accessProject, missing } from "@/lib/session";
-import { getVersion } from "@/lib/store";
+import { getVersion, ProtectionError } from "@/lib/store";
+import { ruleResponse } from "@/lib/protection";
 import { startRun } from "@/lib/orchestrator";
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -10,9 +11,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   const version = getVersion(id, String(body?.versionId || ""));
   if (!version) return missing();
   try {
-    const run = await startRun(project, "恢复草稿", "restore", version.runId, version);
+    const run = await startRun(project, "恢复草稿", "restore", { parentRunId: version.runId, restore: version });
     return Response.json({ run });
-  } catch {
+  } catch (error) {
+    if (error instanceof ProtectionError) return ruleResponse(error);
     return Response.json({ error: "项目忙或草稿已变化" }, { status: 409 });
   }
 }

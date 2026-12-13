@@ -1,11 +1,36 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Proposal, Review, Comparison } from "@/lib/review";
+import type { Proposal, Review, Comparison, FileChange } from "@/lib/review";
+import { ConflictList } from "./ProtectionPanel";
+import type { Protection } from "@/lib/protection-types";
 import type { Diagnostic } from "@/lib/types";
+import type { RuntimeFrame, RuntimeLog } from "@/lib/preview-log";
+import { MessageFooter } from "./MessageFooter";
+import RuntimeLogPanel, { type RepairControls } from "./RuntimeLogPanel";
 
 type VersionChoice = { id: string; label: string; createdAt: number };
-export type ReviewAction = "confirm" | "cancel" | "refresh";
+export type ReviewAction = "confirm" | "cancel" | "refresh" | "adjust";
+
+function ProposalFooter({ proposal }: { proposal: Proposal }) {
+  const text = [
+    proposal.prompt,
+    ...(proposal.repair ? [proposal.repair.cause, proposal.repair.verification] : []),
+    ...proposal.changes.map(item => item.area + " · " + item.label + "：" +
+      (item.before ?? "无") + " → " + (item.after ?? "移除")),
+    ...(proposal.conflicts?.map(conflict => conflict.message) ?? []),
+  ].join("\n");
+  return <MessageFooter text={text} copyLabel="复制方案" finishedAt={proposal.createdAt}
+    durationMs={proposal.preparationMs}/>;
+}
+
+function CodeChanges({ file }: { file: FileChange }) {
+  return <details className="changed-file">
+    <summary><span className="mono">{file.path}</span> <span>{file.kind}</span> <ins>+{file.added}</ins> <del>−{file.removed}</del></summary>
+    <pre>{file.lines.map((line, i) => <span key={i} className={line[0] === "+" ? "plus" : "minus"}>{line}{"\n"}</span>)}</pre>
+    {file.lines.length < file.added + file.removed && <p className="muted">只展示前 80 行差异。</p>}
+  </details>;
+}
 
 function Changes({ review, proposal }: { review: Review; proposal?: Proposal }) {
   return <div className="changes">
@@ -25,7 +50,7 @@ function Changes({ review, proposal }: { review: Review; proposal?: Proposal }) 
         {proposal && item.risk && <div className="risk">
           {impact ? <>
             {impact.count} 条{item.risk.check === "missing" ? "缺值" : item.risk.check === "options" ? "选项不匹配" :
-              item.risk.check === "filled" ? "有值" : "受影响"} · 手工 {impact.manual} / 模拟 {impact.sample}
+              item.risk.check === "filled" ? "有值" : "受影响"}
           </> : "未统计，暂时无法应用"}
           <div>{mode === "remove" ? "新版不再显示，历史值保留。" : "历史数据不会自动转换，编辑时可能需要补填或调整。"}</div>
         </div>}
@@ -36,33 +61,70 @@ function Changes({ review, proposal }: { review: Review; proposal?: Proposal }) 
   </div>;
 }
 
-export function ProposalCard({ proposal, base, disabled, recheck, onAction, onEdit }: {
+export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswers, recheck, onAction, onEdit, manage, protection, modelEnabled, web = false }: {
+  web?: boolean;
+  waitingForAnswers?: boolean;
+  modelEnabled: boolean;
   proposal: Proposal;
+  protection?: Protection;
+  manage: () => void;
   base: number;
   disabled: boolean;
   recheck: boolean;
   onAction: (action: ReviewAction) => void;
   onEdit: () => void;
 }) {
+  if (!modelEnabled || proposal.source !== "llm") return <section aria-label="历史方案" className="proposal-card">
+    <strong>{!modelEnabled ? "模型未配置" : "旧版本的本地方案"}</strong>
+    <p>已保留当前草稿。{!modelEnabled ? "请配置模型后再继续修改。" : "请取消旧方案，重新向 AI 提交修改需求。"}</p>
+    <button className="btn btn-sm" disabled={locked} onClick={() => onAction("cancel")}>取消方案</button>
+    <ProposalFooter proposal={proposal}/>
+  </section>;
   const hasRisk = proposal.changes.some(c => c.risk);
+  const disabled = locked || waitingForAnswers;
+  const conflicts = proposal.conflicts ?? [];
+  const blocked = conflicts.length > 0;
+  const verified = protection?.rules.length && proposal.ruleRevision === protection.revision && !blocked;
   return <section aria-label="待确认方案" className="proposal-card">
-    <div className="proposal-title"><strong>待确认方案</strong><span>基于 V{base}</span></div>
+    <div className="proposal-title"><strong>{proposal.repair ? "AI 修复方案" : "待确认方案"}</strong><span>基于 V{base}</span></div>
     <div className="proposal-meta">
-      {proposal.source === "llm" ? proposal.model : proposal.model === "本地引擎" ? "本地规则" : "模型未采用 · 本地规则"}
+      {web ? "AI 生成 · " + proposal.model : proposal.model}
       {" · "}{proposal.changes.length} 项变化
     </div>
-    <p>{proposal.prompt}</p>
+    {proposal.repair ? <>
+      <p>{proposal.prompt}</p>
+      <p><strong>可能的原因</strong> · {proposal.repair.cause}</p>
+    </> : <p><span className="muted">原始需求 · </span>{proposal.prompt}</p>}
+    {!!verified && <div className="checked-rules">
+      已检查 {protection?.rules.length} 条保护规则，仅应用下列变更。
+    </div>}
+    {blocked && <div className="proposal-blocked" role="alert">
+      <strong>与需求保护冲突</strong>
+      <ConflictList conflicts={conflicts}/>
+      <div className="chips">
+        <button className="btn btn-primary" disabled={disabled} onClick={() => onAction("adjust")}>保留受保护项并重新提案</button>
+        <button className="plain-btn" disabled={disabled} onClick={manage}>管理保护规则</button>
+      </div>
+    </div>}
     <Changes review={proposal} proposal={proposal} />
-    {hasRisk && <div className="review-note">仅统计你的预览记录 · {new Date(proposal.createdAt).toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai" })}</div>}
-    <div className="review-note">应用后生成新草稿，线上保持不变。{proposal.model !== "本地引擎" && "规划可能已消耗模型额度，确认时不再调用模型。"}</div>
-    {recheck && <div role="alert" className="risk">统计已过期。请刷新分析后再次确认。</div>}
-    <button className="btn btn-primary" disabled={disabled || recheck || !proposal.impacts}
+    {proposal.repair && <>
+      <CodeChanges file={proposal.repair.diff}/>
+      <p><strong>复测步骤</strong> · {proposal.repair.verification}</p>
+    </>}
+    {!web && hasRisk && <div className="review-note">仅统计你的预览记录 · {new Date(proposal.createdAt).toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai" })}</div>}
+    {web ? <div className="web-review-note">当前预览为 V{base}。确认后将加载 V{base + 1}，线上版本保持不变。</div> :
+      blocked ? <div className="review-note">保留受保护的内容，重新检查其余修改。新方案仍需确认。</div> :
+      <div className="review-note">应用后生成新草稿，线上保持不变。规划可能已消耗模型额度，确认时不再调用模型。</div>}
+    {waitingForAnswers ? <div role="status" className="risk">还有问题待回答。请先完成讨论，或取消这份方案。</div> :
+      recheck && <div role="alert" className="risk">统计已过期。请刷新分析后再次确认。</div>}
+    <button className={blocked ? "btn" : "btn btn-primary"} disabled={disabled || blocked || recheck || !proposal.impacts}
       onClick={() => onAction("confirm")}>应用到草稿</button>
     <div className="review-buttons">
       <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={onEdit}>调整方案</button>
-      {hasRisk && <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={() => onAction("refresh")}>刷新分析</button>}
-      <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={() => onAction("cancel")}>取消</button>
+      {!web && hasRisk && <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={() => onAction("refresh")}>刷新分析</button>}
+      <button className="btn btn-ghost btn-sm" disabled={locked} onClick={() => onAction("cancel")}>取消</button>
     </div>
+    <ProposalFooter proposal={proposal}/>
   </section>;
 }
 
@@ -107,21 +169,24 @@ export function ComparePanel({ url, versions, initialFrom, live }: {
         {!diff.changes.length && <p>两版应用结构一致。</p>}
         <Changes review={diff} />
         <h3>源文件 · {diff.files.length} 个变化</h3>
-        {diff.files.map(file => <details key={file.path} className="changed-file">
-          <summary><span className="mono">{file.path}</span> <span>{file.kind}</span> <ins>+{file.added}</ins> <del>−{file.removed}</del></summary>
-          <pre>{file.lines.map((line, i) => <span key={i} className={line[0] === "+" ? "plus" : "minus"}>{line}{"\n"}</span>)}</pre>
-          {file.lines.length < file.added + file.removed && <p className="muted">只展示前 80 行差异。</p>}
-        </details>)}
+        {diff.files.map(file => <CodeChanges key={file.path} file={file}/>)}
       </>}
   </section>;
 }
 
-export function DiagnosticPanel({ url, items, versions, modelEnabled, onCompare, onReload, onCite }: {
+export function DiagnosticPanel({
+  url, items, versions, modelEnabled, onCompare, onReload, onCite, logs, files, onClearLogs, onLocate, repair,
+}: {
   url: string;
   items: Diagnostic[];
+  repair: RepairControls;
   versions: VersionChoice[];
   modelEnabled: boolean;
-  onCompare: () => void;
+  logs: RuntimeLog[];
+  files: Record<string, string>;
+  onClearLogs: () => void;
+  onLocate: (frame: RuntimeFrame) => void;
+  onCompare?: () => void;
   onReload: () => void;
   onCite: (id: string) => void;
 }) {
@@ -142,8 +207,10 @@ export function DiagnosticPanel({ url, items, versions, modelEnabled, onCompare,
   }
   return <section className="p1-panel" aria-label="错误诊断">
     <h2>错误诊断</h2>
+    <RuntimeLogPanel key={versions[0]?.id} logs={logs} files={files} version={versions.length} repair={repair}
+      onClearLogs={onClearLogs} onLocate={onLocate}/>
     <p className="muted">最近 20 条规划、构建与预览事件。诊断不会修改项目或创建版本。</p>
-    {!items.length && <div className="p1-empty">暂无错误记录<br />如遇到问题，请在预览中重现，再来这里检查。</div>}
+    {!items.length && <div className="p1-empty">暂无诊断记录</div>}
     {items.map(d => {
       const i = versions.findIndex(v => v.id === d.versionId);
       return <article className="diagnostic" key={d.id}>
@@ -155,12 +222,13 @@ export function DiagnosticPanel({ url, items, versions, modelEnabled, onCompare,
         <div className="chips">
           {d.stage === "预览" && <button className="btn btn-sm" onClick={onReload}>重载预览</button>}
           <button className="btn btn-sm" onClick={() => onCite(d.id)}>带入对话</button>
-          {versions.length > 1 && <button className="btn btn-sm" onClick={onCompare}>对比最近版本</button>}
+          {onCompare && versions.length > 1 && <button className="btn btn-sm" onClick={onCompare}>对比最近版本</button>}
           {modelEnabled && <button className="btn btn-sm" disabled={!!pending} onClick={() => void explain(d.id)}>
             {pending === d.id ? "分析中…" : "请求 AI 分析"}</button>}
         </div>
       </article>;
     })}
-    {modelEnabled && items.length > 0 && <p className="muted">AI 分析只发送错误分类与脱敏证据，会消耗一次模型调用。</p>}
+    {modelEnabled && items.length > 0 && <p className="muted">「请求 AI 分析」只发送错误分类与脱敏证据。
+      {repair.blocked ? "" : "需要修改代码时，在上方选择一条错误并点击「让 AI 修复」。"}</p>}
   </section>;
 }

@@ -1,12 +1,13 @@
 /** v1 只装配受信任的内置实现。授权、候选保管和最终写入都属于宿主。 */
 import type { Spec } from "../types";
 import type { Comparison } from "../review";
+import type { Rule } from "../protection-types";
 
 export type CheckStage = "afterPlan" | "beforeBuild" | "afterBuild" | "beforeCommit" | "beforeRestore" | "beforePublish";
 export type EventType = "afterCommit" | "afterPublish" | "onRuntimeError" | "onRunFailure" | "onPlanningFallback";
 export type Operation = "create" | "iterate" | "restore" | "publish";
-export type Capability = "changes" | "candidate" | "snapshots" | "diagnostic" | "event";
-type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
+export type Capability = "changes" | "candidate" | "rules" | "snapshots" | "diagnostic" | "event";
+export type ReadonlyData<T> = T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
 type Result<T> = T | Promise<T>;
 
 // 只传入服务端已核定的标识。deadlineAt 是整次调用的绝对截止时间（毫秒）。
@@ -31,6 +32,7 @@ export type Context = Readonly<Omit<HostCall, "deadlineAt" | "signal"> & {
 export type CheckInput = ReadonlyData<{
   changes?: { collection?: string; field?: string; attribute: string; before?: string; after?: string }[];
   candidate?: Spec;
+  rules?: Rule[];
 }>;
 
 export interface CheckResult {
@@ -45,7 +47,7 @@ export interface CheckResult {
 export type Snapshot = { projectId: string; id: string; spec: Spec; files: Record<string, string> };
 export type ToolCommand = ReadonlyData<{
   snapshots?: { from: Snapshot; to: Snapshot };
-  diagnostic?: { id: string; code: string; evidence: string; action: string };
+  diagnostic?: { id: string; code: string; evidence: string; action: string; stage?: "构建" | "预览" | "规划" };
 }>;
 export type ToolResult =
   | { kind: "comparison"; data: Comparison }

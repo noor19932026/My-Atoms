@@ -98,7 +98,7 @@ export default function Gallery({ featured, projects, search, onClear }: {
       <div className="community-empty">
         <div className="empty-orbit" aria-hidden="true"><i/><i/><span><Icon name="globe" size={30}/></span></div>
         <div><strong>还没有公开作品</strong><p>在工作台选择「分享」，将已发布的应用公开到资源库。</p></div>
-        {!featured ? shareAction : canShare ? shareAction : <Link className="plain-btn" href="/templates">浏览模板 <Icon name="arrow" size={15}/></Link>}
+        {(!featured || canShare) && shareAction}
       </div>}
     {selecting && <ChooseProject projects={projects} close={() => setSelecting(false)}/>}
   </>;

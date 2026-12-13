@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { BuildArtifact } from "./builder";
 import type { Diagnostic, Exchange, Project, Resource, Run, RunEvent, RunEventType, ShareCommand, Spec, Version } from "./types";
 import type { Candidate, Change, Impact, Proposal } from "./review";
+import type { Conflict, Protection, Rule } from "./protection-types";
 
 const root = process.env.ATOMS_DATA_DIR || path.join(process.cwd(), ".data");
 export const uid = (prefix: string) => prefix + randomUUID().replaceAll("-", "");
@@ -36,6 +37,16 @@ function db() {
       run TEXT UNIQUE REFERENCES runs(id), body TEXT NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON proposals(pid) WHERE state='pending';
+    CREATE TABLE IF NOT EXISTS web_preparations (
+      pid TEXT PRIMARY KEY REFERENCES projects(id), id TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS protections (
+      pid TEXT PRIMARY KEY REFERENCES projects(id), revision INTEGER NOT NULL, rules TEXT NOT NULL, pending TEXT
+    );
+    CREATE TABLE IF NOT EXISTS rule_changes (
+      pid TEXT REFERENCES projects(id), revision INTEGER, action TEXT, body TEXT, ts INTEGER,
+      PRIMARY KEY(pid,revision)
+    );
     CREATE TABLE IF NOT EXISTS diagnostics (
       id TEXT PRIMARY KEY, pid TEXT REFERENCES projects(id), body TEXT NOT NULL
     );
@@ -86,6 +97,7 @@ function db() {
     throw error;
   }
   connection = sql;
+  recoverExpiredRuns();
   return sql;
 }
 
@@ -149,6 +161,14 @@ function readObject<T>(raw: unknown): T | null {
 }
 
 function validSpec(spec: Spec | null): spec is Spec {
+  if (spec && spec.web !== undefined) {
+    const app = spec.web;
+    return !!app && ["game", "site", "tool", "general"].includes(app.kind)
+      && isText(app.tsx) && !!app.tsx && isText(app.css) && isText(app.summary)
+      && isText(app.title) && !!app.title && isText(app.accent) && /^#[\da-f]{6}$/i.test(app.accent)
+      && app.title === spec.appName && app.accent === spec.accent && app.summary === spec.tagline
+      && Array.isArray(spec.collections) && !spec.collections.length && Array.isArray(spec.pages) && !spec.pages.length;
+  }
   return !!spec && isText(spec.appName) && isText(spec.tagline) && isText(spec.accent)
     && Array.isArray(spec.pages) && spec.pages.every(p => isText(p?.id) && isText(p.title))
     && Array.isArray(spec.collections) && spec.collections.every(c => isText(c?.name) && isText(c.label)
@@ -201,6 +221,11 @@ export function getBalance(owner: string) {
 const runColumns = "id,pid,body,active,credits,heartbeat_ms";
 const running = new Set(["queued", "planning", "scaffolding", "implementing", "verifying", "repairing"]);
 const terminal = new Set(["ready", "failed", "cancelled", "deployed"]);
+const transitions: Partial<Record<Run["status"], Run["status"][]>> = {
+  queued: ["planning"], planning: ["scaffolding"], scaffolding: ["implementing"],
+  implementing: ["verifying"], verifying: ["repairing"], repairing: ["verifying"],
+};
+const leaseMs = 120_000;
 
 function readRun(row?: Row) {
   const run = readObject<Run>(row?.body);
@@ -224,15 +249,23 @@ function activeRun(id: string) {
 // 只回收超过整个任务时间预算的执行，迟到的编译结果会在提交事务里被拒绝。
 export function expireRun(id: string) {
   const run = getRun(id);
-  if (run && !run.finishedAt && Date.now() - run.heartbeatAt >= 120_000) {
+  if (run && !run.finishedAt && Date.now() - run.heartbeatAt >= leaseMs) {
     transaction(() => {
       const active = activeRun(id);
-      if (active && Date.now() - active.heartbeatAt >= 120_000) stop(active, "failed", "任务已超时，请重试");
+      if (active && Date.now() - active.heartbeatAt >= leaseMs) stop(active, "failed", "任务已超时，请重试");
     });
   }
 }
 
+// 多个实例共享数据库时只回收已过期的租约，不抢占其他实例还在执行的任务。
+export function recoverExpiredRuns() {
+  const rows = db().prepare("SELECT id FROM runs WHERE active=1 AND heartbeat_ms<=?").all(Date.now() - leaseMs);
+  for (const row of rows) expireRun(String(row.id));
+}
+
 export function listRuns(pid: string) {
+  const stale = db().prepare("SELECT id FROM runs WHERE pid=? AND active=1 AND heartbeat_ms<=?").get(pid, Date.now() - leaseMs);
+  if (stale) expireRun(String(stale.id));
   return db().prepare("SELECT " + runColumns + " FROM runs WHERE pid=? ORDER BY rowid").all(pid).map(readRun).filter(present);
 }
 
@@ -244,7 +277,47 @@ export function listExchanges(pid: string) {
   return db().prepare("SELECT body FROM exchanges WHERE pid=? ORDER BY rowid").all(pid)
     .map(row => readObject<Exchange>(row.body)).filter(present)
     .filter(x => isText(x.prompt) && isText(x.text) && Number.isFinite(x.ts)
+      && (x.model === undefined || isText(x.model))
+      && (x.questions === undefined || (Array.isArray(x.questions) && x.questions.length <= 3 &&
+        x.questions.every(q => q && isText(q.id) && isText(q.question) && Array.isArray(q.options) &&
+          q.options.length <= 6 && q.options.every(isText) && (!q.recommended || q.options.includes(q.recommended)))))
       && (x.choices === undefined || (Array.isArray(x.choices) && x.choices.every(isText))));
+}
+
+// SSR、项目刷新和提交回答使用同一判定，旧库的模块选择仍按原时间戳校验。
+export function currentClarification(project: Project, last: Exchange | undefined, run?: Run) {
+  if (!last || !isText(last.id) || last.kind !== "clarify" || !(last.choices?.length || last.questions?.length) ||
+      !project.draftVersionId || project.draftVersionId !== last.baseVersionId ||
+      (run && (!run.finishedAt || last.ts < run.startedAt))) return;
+  if (last.basedOnRun !== undefined && last.basedOnRun !== (run?.id ?? null)) return;
+  const pending = pendingReview(project.id);
+  if (last.basedOnProposal === undefined ? (pending?.createdAt ?? 0) >= last.ts :
+      last.basedOnProposal !== (pending?.id ?? null)) return;
+  return last;
+}
+
+export type DiscussionGuard = {
+  baseVersionId: string;
+  lastExchangeId?: string;
+  lastRunId?: string;
+  pendingId?: string;
+  answer?: Exchange;
+};
+
+// 模型等待期间可能发生过取消、回滚或另一页的提问。只在最终写事务中接受仍对应原上下文的结果。
+export function checkDiscussion(pid: string, preparation: string | undefined, guard: DiscussionGuard) {
+  if (!preparation || !db().prepare("SELECT 1 FROM web_preparations WHERE id=? AND pid=? AND expires>?")
+      .get(preparation, pid, Date.now()) || projectById(pid)?.draftVersionId !== guard.baseVersionId ||
+      pendingReview(pid)?.id !== guard.pendingId || listExchanges(pid).at(-1)?.id !== guard.lastExchangeId ||
+      db().prepare("SELECT id FROM runs WHERE pid=? ORDER BY rowid DESC LIMIT 1").get(pid)?.id !== guard.lastRunId)
+    throw new StaleReview();
+}
+
+export function saveDiscussion(pid: string, note: Exchange, preparation: string | undefined, guard: DiscussionGuard) {
+  transaction(() => {
+    checkDiscussion(pid, preparation, guard);
+    saveExchange(pid, note);
+  });
 }
 
 function limit(name: string, fallback: number) {
@@ -253,27 +326,55 @@ function limit(name: string, fallback: number) {
 }
 
 function atCapacity(now: number) {
+  // 仅在运维显式配置时限制并行构建数。默认不限制不同项目。
+  const capacity = limit("ATOMS_CONCURRENCY", 0);
+  if (!capacity) return false;
   const row = db().prepare("SELECT count(*) n FROM runs WHERE active=1 AND heartbeat_ms>? AND heartbeat_ms<=?")
-    .get(now - 120_000, now);
-  return Number(row?.n) >= limit("ATOMS_CONCURRENCY", 4);
+    .get(now - leaseMs, now);
+  const web = db().prepare("SELECT count(*) n FROM web_preparations WHERE expires>?").get(now);
+  return Number(row?.n) + Number(web?.n) >= capacity;
 }
 
-// 在发起模型请求之前预留次数。失败、取消同样占用供应商预算。
-export function reserveRequest(owner: string, model: boolean): string | null {
+// 提案生成是同步 HTTP 请求。防止刷新或另一个标签页重复调用模型，崩溃后自动释放。
+export function beginWebPreparation(pid: string, base: string) {
   return transaction(() => {
     const now = Date.now();
-    const sql = db();
-    sql.prepare("DELETE FROM requests WHERE ts < ?").run(now - 86_400_000);
-    const count = sql.prepare("SELECT count(*) n FROM requests WHERE owner=? AND ts>?").get(owner, now - 60_000);
-    if (Number(count?.n) >= limit("ATOMS_REQUESTS_PER_MINUTE", 30)) return "操作过于频繁，请稍后重试";
-    if (model) {
-      const used = sql.prepare("SELECT count(*) n FROM requests WHERE model=1").get();
-      if (Number(used?.n) >= limit("ATOMS_MODEL_CALLS_PER_DAY", 100)) return "过去 24 小时的模型调用次数已用完，仍可查看已有应用";
-    }
-    if (atCapacity(now)) return "正在处理其他生成任务，请稍后重试";
-    sql.prepare("INSERT INTO requests VALUES(?,?,?)").run(owner, now, Number(model));
-    return null;
+    db().prepare("DELETE FROM web_preparations WHERE expires<=?").run(now);
+    if (atCapacity(now) || projectById(pid)?.draftVersionId !== base ||
+        db().prepare("SELECT 1 FROM runs WHERE pid=? AND active=1").get(pid)) return null;
+    const id = uid("prep_");
+    const saved = db().prepare("INSERT OR IGNORE INTO web_preparations(pid,id,expires) VALUES(?,?,?)")
+      .run(pid, id, now + 400_000);
+    return saved.changes ? id : null;
   });
+}
+
+export function finishWebPreparation(id: string) {
+  db().prepare("DELETE FROM web_preparations WHERE id=?").run(id);
+}
+
+// 模型调用仅记录时间与任务有效性，不按次数或频率拦截。非模型操作单独计数。
+export function reserveRequest(owner: string, model: boolean, runningId?: string): string | null {
+  return transaction(() => reserveInsideTransaction(owner, model, runningId));
+}
+
+function reserveInsideTransaction(owner: string, model: boolean, runningId?: string): string | null {
+  const now = Date.now();
+  const sql = db();
+  sql.prepare("DELETE FROM requests WHERE ts < ?").run(now - 86_400_000);
+  if (!model) {
+    const count = sql.prepare("SELECT count(*) n FROM requests WHERE owner=? AND model=0 AND ts>?").get(owner, now - 60_000);
+    if (Number(count?.n) >= limit("ATOMS_REQUESTS_PER_MINUTE", 30)) return "操作过于频繁，请稍后重试";
+  }
+  if (runningId?.startsWith("prep_")) {
+    if (!sql.prepare("SELECT 1 FROM web_preparations WHERE id=? AND expires>?").get(runningId, now))
+      return "方案准备已超时";
+  } else if (runningId) {
+    const run = activeRun(runningId);
+    if (!run || now - run.heartbeatAt >= leaseMs) return "任务已停止";
+  } else if (!model && atCapacity(now)) return "正在处理其他生成任务，请稍后重试";
+  sql.prepare("INSERT INTO requests VALUES(?,?,?)").run(owner, now, Number(model));
+  return null;
 }
 
 function insertRun(run: Run, active: boolean) {
@@ -303,12 +404,19 @@ export function getEvents(run: string, after = 0) {
     }).filter(present);
 }
 
+function attachDiagnostic(run: Run, item: Diagnostic) {
+  if (process.env.ATOMS_DISABLE_DIAGNOSTICS === "1") return;
+  try {
+    recordDiagnostic(run.projectId, item);
+    run.diagnostic = item;
+  } catch { /* 诊断附表不可用时仍须持久化任务终态。 */ }
+}
+
 function stop(run: Run, status: "cancelled" | "failed", error?: string) {
   if (status === "failed" && !run.diagnostic && /超时|中断/.test(error || "")) {
-    run.diagnostic = { id: uid("diag_"), ts: Date.now(), versionId: run.baseVersionId, stage: "构建",
+    attachDiagnostic(run, { id: uid("diag_"), ts: Date.now(), versionId: run.baseVersionId, stage: "构建",
       code: "timeout", title: "任务超时或中断", evidence: "超过任务时限仍未完成。",
-      action: "请检查模型服务状态，缩小本次变更范围后重试。" };
-    recordDiagnostic(run.projectId, run.diagnostic);
+      action: "请检查模型服务状态，缩小本次变更范围后重试。" });
   }
   Object.assign(run, { status, phase: status, error, finishedAt: Date.now(), cancelRequested: status === "cancelled" });
   writeRun(run, false);
@@ -316,8 +424,20 @@ function stop(run: Run, status: "cancelled" | "failed", error?: string) {
   event(run.id, "run.done", { status, error });
 }
 
-export function beginRun(run: Run) {
+export type InitialBinding = (sql: DatabaseSync, project: Project, run: Run) => void;
+
+export function beginRun(run: Run, initial?: { owner: string; project: Project; bind?: InitialBinding; reserveModel?: boolean }) {
   return transaction(() => {
+    if (run.status !== "queued" || run.finishedAt !== undefined || run.credits !== 0) throw new Error("任务初态无效");
+    if (initial) {
+      if (run.mode !== "create" || initial.project.id !== run.projectId || run.baseVersionId || run.proposalId)
+        throw new Error("项目和首次任务不匹配");
+      if (initial.reserveModel !== undefined) {
+        const limit = reserveInsideTransaction(initial.owner, initial.reserveModel);
+        if (limit) throw Object.assign(new Error(limit), { status: 429 });
+      }
+      createProject(initial.owner, initial.project);
+    }
     if (run.proposalId) {
       const entry = proposalEntry(run.projectId, run.proposalId);
       if (entry?.run) {
@@ -326,19 +446,30 @@ export function beginRun(run: Run) {
         return previous;
       }
       if (entry?.state !== "pending" || entry.candidate.baseVersionId !== run.baseVersionId) throw new StaleReview();
+      if (db().prepare("SELECT 1 FROM web_preparations WHERE pid=? AND expires>?").get(run.projectId, Date.now()))
+        throw new StaleReview();
+      assertNoOpenQuestions(run.projectId);
       verifyImpact(run.projectId, entry.candidate);
-      if (atCapacity(Date.now())) throw new Error("生成任务繁忙，请稍后重试");
+      if (entry.candidate.conflicts?.length || (entry.candidate.ruleRevision ?? 0) !== (run.ruleRevision ?? 0))
+        throw new StaleReview();
     }
     const row = db().prepare("SELECT " + runColumns + " FROM runs WHERE pid=? AND active=1").get(run.projectId);
     const previous = readRun(row);
     if (row && !previous) throw new Error("当前项目的任务记录损坏");
     if (previous) {
-      if (Date.now() - previous.heartbeatAt < 120_000) throw new Error("已有生成任务在进行中");
+      if (Date.now() - previous.heartbeatAt < leaseMs) throw new Error("已有生成任务在进行中");
       stop(previous, "failed", "任务已中断，请重试");
     }
     const project = projectById(run.projectId);
     if (!project || project.draftVersionId !== run.baseVersionId) throw new Error("草稿已变化，请刷新");
+    if (atCapacity(Date.now())) throw new Error("生成任务繁忙，请稍后重试");
+    assertRevision(run.projectId, run.ruleRevision);
     insertRun(run, true);
+    event(run.id, "run.status", { status: "queued", phase: "queued" });
+    if (initial?.bind) {
+      const result: unknown = initial.bind(db(), initial.project, run);
+      if (result instanceof Promise) throw new Error("首次任务绑定必须同步完成");
+    }
     if (run.proposalId) db().prepare("UPDATE proposals SET state='accepted',run=? WHERE id=? AND pid=?")
       .run(run.id, run.proposalId, run.projectId);
     return run;
@@ -349,21 +480,29 @@ export function stopRun(id: string, status: "cancelled" | "failed", error?: stri
   return transaction(() => {
     const run = activeRun(id);
     if (!run) return false;
-    if (diagnostic) {
-      run.diagnostic = diagnostic;
-      recordDiagnostic(run.projectId, diagnostic);
-    }
+    if (diagnostic) attachDiagnostic(run, diagnostic);
     if (status === "failed" && run.status === "verifying") event(run.id, "build.failed", { errors: [{ message: error }] });
     stop(run, status, error);
     return true;
   });
 }
 
+// 网络请求可以比单次租约更长。过期或已取消的任务不能续租。
+export function renewRun(id: string) {
+  const now = Date.now();
+  return db().prepare("UPDATE runs SET heartbeat_ms=? WHERE id=? AND active=1 AND heartbeat_ms>?")
+    .run(now, id, now - leaseMs).changes === 1;
+}
+
 export function progress(id: string, status: Run["status"], phase: string, events: [RunEventType, RunEvent["data"]][] = []) {
   transaction(() => {
     const run = activeRun(id);
-    if (!run || !running.has(status)) throw new Error("任务已停止或目标状态无效");
-    writeRun({ ...run, status, phase }, true);
+    if (!run || Date.now() - run.heartbeatAt >= leaseMs) throw new Error("任务已停止或租约已过期");
+    const allowed = run.mode === "restore" ? run.status === "queued" && status === "verifying"
+      : transitions[run.status]?.includes(status);
+    if (!allowed || events.some(([type]) => ["run.done", "run.status", "cost.updated", "preview.ready"].includes(type)))
+      throw new Error("任务状态转换无效");
+    writeRun({ ...run, status, phase, repairRound: run.repairRound + (status === "repairing" ? 1 : 0) }, true);
     event(id, "run.status", { status, phase });
     for (const [type, data] of events) event(id, type, data);
   });
@@ -420,21 +559,32 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
     const project = projectById(pid);
     const current = activeRun(run.id);
     if (!project || current?.status !== "verifying" || current.projectId !== pid ||
+        Date.now() - current.heartbeatAt >= leaseMs || (current.mode === "restore") !== !!restoredFrom ||
         current.baseVersionId !== project.draftVersionId || current.baseVersionId !== run.baseVersionId)
       throw new Error("任务已停止或基线已更改");
     if (!validSpec(spec) || !Object.values(files).every(isText)) throw new Error("候选版本不完整");
+    if (!!spec.web !== !!artifact.web || (spec.web && (artifact.hash !== digest(JSON.stringify(files))
+      || files["src/App.tsx"] !== spec.web.tsx || files["src/styles.css"] !== spec.web.css))) {
+      throw new Error("源码和构建产物不一致");
+    }
+    assertRevision(pid, current.ruleRevision, spec);
     if (current.proposalId) {
       const entry = proposalEntry(pid, current.proposalId);
       if (!entry || entry.run !== run.id || JSON.stringify(entry.candidate.spec) !== JSON.stringify(spec)) throw new StaleReview();
       verifyImpact(pid, entry.candidate);
     }
     db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
+    db().prepare("UPDATE protections SET pending=NULL WHERE pid=?").run(pid);
     db().prepare("INSERT OR IGNORE INTO artifacts VALUES(?,?,?)").run(pid, artifactHash, body);
     if (!getArtifact(pid, artifactHash)) throw new Error("构建产物校验失败");
     db().prepare("INSERT INTO versions VALUES(?,?,?,?,?,?,?)")
       .run(pid, summary.id, run.id, artifactHash, JSON.stringify(summary), JSON.stringify(spec), JSON.stringify(files));
     updateProject({ ...project, draftVersionId: summary.id, spec, status: "preview_ready" });
     const credits = restoredFrom ? 0 : current.mode === "create" ? 4 : 1.5;
+    if (spec.web && !restoredFrom) {
+      if (run.source === "rules") current.model = "本地模板";
+      event(run.id, "assistant.reply", { text: run.summary, source: run.source });
+    }
     writeRun({ ...current, status: "ready", phase: "done", finishedAt: Date.now(), credits,
       source: run.source, summary: run.summary }, false);
     const owner = String(db().prepare("SELECT owner FROM projects WHERE id=?").get(pid)!.owner);
@@ -455,12 +605,13 @@ export function getDeployment(project: Project) {
   return row ? { id: String(row.id), versionId: String(row.version), runId: String(row.run), createdAt: Number(row.created) } : null;
 }
 
-export function publish(pid: string, versionId: string, expected: string | null) {
+export function publish(pid: string, versionId: string, expected: string | null, ruleRevision = 0) {
   return transaction(() => {
     const project = projectById(pid);
     if (!project || (project.deploymentId ?? null) !== expected) return null;
     const version = getVersion(pid, versionId);
     if (!version || !getArtifact(pid, version.artifactHash)) return null;
+    assertRevision(pid, ruleRevision, version.spec);
     const deploymentId = uid("d_");
     db().prepare("INSERT INTO deployments VALUES(?,?,?,?)").run(deploymentId, pid, versionId, Date.now());
     const url = "/p/" + project.slug;
@@ -471,21 +622,43 @@ export function publish(pid: string, versionId: string, expected: string | null)
 
 export type Environment = "preview" | "live";
 
-export function issueGrant(pid: string, subject: string, env: Environment | "community", binding: string) {
+export function issueGrant(pid: string, subject: string, env: Environment | "community" | "history", binding: string) {
   const token = randomBytes(32).toString("hex");
   db().prepare("DELETE FROM grants WHERE expires<=?").run(Date.now());
   db().prepare("INSERT INTO grants VALUES(?,?,?,?,?,?)")
-    .run(digest(token), pid, subject, env, binding, Date.now() + 3600_000);
+    .run(digest(token), pid, subject, env, binding, Date.now() + (env === "history" ? 900_000 : 3600_000));
   return token;
 }
 
+type Fields = Spec["collections"][number]["fields"];
+
 export function withRecords(pid: string, token: string, collection: string,
-  handle: (sql: DatabaseSync, subject: string, fields: Version["spec"]["collections"][number]["fields"]) => Response) {
+  handle: (sql: DatabaseSync, subject: string, fields: Fields) => Response,
+  history?: (rows: Row[], fields: Fields) => Response) {
   // 版本检查与记录写入在同一把元数据写锁内，发布不能在检查与写入之间切换。
   return transaction(() => {
     const grant = db().prepare("SELECT subject,env,binding FROM grants WHERE hash=? AND pid=? AND expires>?")
       .get(digest(token), pid, Date.now());
     if (!grant) return 401;
+    // 历史授权只允许按旧结构读取作者当前预览记录，不把连接交给通用写处理器。
+    if (grant.env === "history") {
+      if (!history) return 403;
+      if (!ownedProject(String(grant.subject), pid)) return 401;
+      const version = getVersion(pid, String(grant.binding));
+      if (!version) return 409;
+      const group = version.spec.collections.find(c => c.name === collection);
+      if (!group) return 400;
+      const file = path.join(root, "apps", pid, "preview.sqlite");
+      if (!existsSync(file)) return history([], group.fields);
+      const records = new DatabaseSync(file, { readOnly: true });
+      try {
+        const rows = records.prepare("SELECT body FROM records WHERE subject=? AND collection=? ORDER BY rowid DESC")
+          .all(grant.subject, collection);
+        return history(rows, group.fields);
+      } finally {
+        records.close();
+      }
+    }
     let row: Row | undefined;
     let dir: string;
     let filename: string;
@@ -530,6 +703,115 @@ export class StaleReview extends Error {
   constructor() {
     super("草稿或待确认方案已变化，请查看最新方案。");
   }
+}
+
+export class ProtectionError extends Error {
+  readonly conflicts: Conflict[];
+  constructor(message = "保护规则已变化，请刷新后重新确认", conflicts: Conflict[] = []) {
+    super(message);
+    this.conflicts = conflicts;
+  }
+}
+
+function validRules(value: unknown): value is Rule[] {
+  return Array.isArray(value) && value.every(r => r && isText(r.id) && isText(r.collection) && isText(r.label)
+    && ["exists", "required", "type"].includes(r.kind) && (r.field === undefined || isText(r.field))
+    && (r.kind === "exists" || !!r.field) && (r.kind !== "type" || isText(r.fieldType)));
+}
+
+export function protection(pid: string): Protection {
+  const row = db().prepare("SELECT revision,rules,pending FROM protections WHERE pid=?").get(pid);
+  if (!row) return { revision: 0, rules: [], pending: null };
+  const rules = readObject<{ items: Rule[] }>(row.rules)?.items;
+  const pending = readObject<NonNullable<Protection["pending"]>>(row.pending);
+  if (!Number.isSafeInteger(row.revision) || !validRules(rules) || (row.pending !== null &&
+    (!pending || !isText(pending.id) || !isText(pending.prompt) || !isText(pending.baseVersionId)
+      || pending.revision !== row.revision || !validRules(pending.rules)))) {
+    throw new ProtectionError("保护规则记录无法读取，已暂停修改该项目");
+  }
+  return { revision: Number(row.revision), rules, pending };
+}
+
+// 事务中只按已确认的稳定标识复查约束，不调用扩展、模型或异步代码。
+function assertRules(spec: Spec, rules: Rule[]) {
+  const conflicts: Conflict[] = [];
+  for (const rule of rules) {
+    const group = spec.collections.find(c => c.name === rule.collection);
+    const field = group?.fields.find(f => f.name === rule.field);
+    if (!group || (rule.field && !field) || (rule.kind === "required" && !field?.required)
+      || (rule.kind === "type" && field?.type !== rule.fieldType)) {
+      conflicts.push({ ruleId: rule.id, message: rule.label });
+    }
+  }
+  if (conflicts.length) throw new ProtectionError("与已确认的保护规则冲突", conflicts);
+}
+
+function assertRevision(pid: string, revision = 0, target?: Spec) {
+  const state = protection(pid);
+  if (state.revision !== revision) throw new ProtectionError();
+  if (state.rules.length && process.env.ATOMS_DISABLE_PROTECTION === "1")
+    throw new ProtectionError("保护检查暂不可用，请稍后重试");
+  if (target) assertRules(target, state.rules);
+}
+
+type RuleChange =
+  | { action: "propose"; baseVersionId: string; prompt: string; rules: Rule[] }
+  | { action: "confirm" | "cancel"; pendingId: string }
+  | { action: "remove"; ruleId: string };
+
+export function changeProtection(pid: string, expected: number, change: RuleChange): Protection {
+  return transaction(() => {
+    const project = projectById(pid);
+    const state = protection(pid);
+    if (!project?.spec || !project.draftVersionId || state.revision !== expected) throw new ProtectionError();
+    let applied: Rule[] = [];
+    if (change.action === "propose") {
+      if (project.draftVersionId !== change.baseVersionId) throw new StaleReview();
+      const seen = new Set(state.rules.map(ruleKey));
+      const rules = change.rules.filter(rule => {
+        const key = ruleKey(rule);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).map(rule => ({ ...rule, id: uid("rule_") }));
+      if (!rules.length || !validRules(rules)) throw new ProtectionError("没有可新增的保护规则");
+      assertRules(project.spec, rules);
+      state.pending = { id: uid("guard_"), prompt: change.prompt, baseVersionId: change.baseVersionId,
+        rules, revision: state.revision };
+    } else if (change.action === "remove") {
+      applied = state.rules.filter(r => r.id === change.ruleId);
+      if (!applied.length) throw new ProtectionError();
+      state.rules = state.rules.filter(r => r.id !== change.ruleId);
+      state.pending = null;
+    } else {
+      const pending = state.pending;
+      if (!pending || pending.id !== change.pendingId || pending.baseVersionId !== project.draftVersionId)
+        throw new ProtectionError("待确认规则已变化，请刷新后重试");
+      if (change.action === "confirm") {
+        applied = pending.rules;
+        assertRules(project.spec, applied);
+        state.rules.push(...applied);
+      }
+      saveExchange(pid, { id: uid("msg_"), ts: Date.now(), prompt: pending.prompt, kind: "answer",
+        text: applied.length ? "已保护 " + applied.map(r => r.label).join("、") + "。" : "已取消本次保护设置。",
+        baseVersionId: project.draftVersionId });
+      state.pending = null;
+    }
+    if (applied.length) {
+      state.revision++;
+      db().prepare("INSERT INTO rule_changes VALUES(?,?,?,?,?)")
+        .run(pid, state.revision, change.action, JSON.stringify(applied), Date.now());
+      db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
+    }
+    db().prepare(`INSERT INTO protections(pid,revision,rules,pending) VALUES(?,?,?,?)
+      ON CONFLICT(pid) DO UPDATE SET revision=excluded.revision,rules=excluded.rules,pending=excluded.pending`)
+      .run(pid, state.revision, JSON.stringify({ items: state.rules }), state.pending && JSON.stringify(state.pending));
+    return state;
+  });
+}
+
+function ruleKey(rule: Rule) {
+  return JSON.stringify([rule.collection, rule.field, rule.kind, rule.fieldType]);
 }
 
 export class OutdatedImpact extends Error {
@@ -596,6 +878,15 @@ export function pendingReview(pid: string) {
   return candidate ? publicReview(candidate) : null;
 }
 
+function assertNoOpenQuestions(pid: string) {
+  const project = projectById(pid);
+  const latest = listExchanges(pid).at(-1);
+  if (project && latest?.kind === "clarify") {
+    const run = readRun(db().prepare("SELECT " + runColumns + " FROM runs WHERE pid=? ORDER BY rowid DESC LIMIT 1").get(pid));
+    if (currentClarification(project, latest, run ?? undefined)) throw new StaleReview();
+  }
+}
+
 export function proposalEntry(pid: string, id: string) {
   const row = db().prepare(`SELECT id,state,run,body FROM proposals p WHERE pid=? AND id=?
     AND (run IS NULL OR EXISTS (SELECT 1 FROM runs r WHERE r.id=p.run AND r.pid=p.pid))`).get(pid, id);
@@ -604,16 +895,26 @@ export function proposalEntry(pid: string, id: string) {
 }
 
 export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt" | "impacts" | "fingerprint">,
-  previousId?: string) {
+  previousId?: string, preparationId?: string, discussion?: DiscussionGuard) {
   return transaction(() => {
+    if (discussion) checkDiscussion(pid, preparationId, discussion);
+    else if (preparationId && !db().prepare("SELECT 1 FROM web_preparations WHERE id=? AND pid=? AND expires>?")
+      .get(preparationId, pid, Date.now())) throw new StaleReview();
+    if (previousId && !preparationId) {
+      if (db().prepare("SELECT 1 FROM web_preparations WHERE pid=? AND expires>?").get(pid, Date.now()))
+        throw new StaleReview();
+      assertNoOpenQuestions(pid);
+    }
     const project = projectById(pid);
     const pending = db().prepare("SELECT id FROM proposals WHERE pid=? AND state='pending'").get(pid);
     if (!project || project.draftVersionId !== draft.baseVersionId || pending?.id !== previousId ||
       db().prepare("SELECT id FROM runs WHERE pid=? AND active=1").get(pid)) throw new StaleReview();
+    assertRevision(pid, draft.ruleRevision);
     const candidate: Candidate = { ...draft, ...impact(pid, draft.changes), id: uid("prop_"), createdAt: Date.now() };
     db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
     db().prepare("INSERT INTO proposals(id,pid,state,body) VALUES(?,?,'pending',?)")
       .run(candidate.id, pid, JSON.stringify(candidate));
+    if (discussion?.answer) saveExchange(pid, discussion.answer);
     return publicReview(candidate);
   });
 }
@@ -623,7 +924,7 @@ export function cancelReview(pid: string, id: string) {
     const entry = proposalEntry(pid, id);
     if (!entry || entry.state !== "pending") throw new StaleReview();
     db().prepare("UPDATE proposals SET state='cancelled' WHERE pid=? AND id=?").run(pid, id);
-    const note: Exchange = { id: uid("msg_"), ts: Date.now(), prompt: entry.candidate.prompt,
+    const note: Exchange = { id: uid("msg_"), ts: Date.now(), durationMs: entry.candidate.preparationMs, prompt: entry.candidate.prompt,
       text: "已取消方案，草稿和线上版本保持不变。", kind: "unchanged" };
     saveExchange(pid, note);
     return note;
@@ -755,7 +1056,7 @@ export function communityPreview(id: string, subject: string) {
   return transaction(() => {
     const resource = getResource(id);
     const { spec, artifact } = readSnapshot(id);
-    const token = issueGrant(id, subject, "community", resource.revision);
+    const token = artifact.web ? "" : issueGrant(id, subject, "community", resource.revision);
     return { artifact, projectId: id, title: resource.title, accent: spec.accent, token };
   });
 }
@@ -777,7 +1078,7 @@ export function remixResource(id: string, owner: string, expectedRevision: strin
     }
     const now = Date.now();
     db().prepare("DELETE FROM requests WHERE ts < ?").run(now - 86_400_000);
-    const count = db().prepare("SELECT count(*) AS n FROM requests WHERE owner=? AND ts>?").get(owner, now - 60_000);
+    const count = db().prepare("SELECT count(*) AS n FROM requests WHERE owner=? AND model=0 AND ts>?").get(owner, now - 60_000);
     if (Number(count?.n) >= limit("ATOMS_REQUESTS_PER_MINUTE", 30)) {
       throw new CommunityError(429, "操作过于频繁，请稍后重试");
     }

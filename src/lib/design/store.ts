@@ -1,0 +1,298 @@
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import type { DesignMessage, DesignResult, DesignSession } from "./types";
+
+export class DesignError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const conflict = () => new DesignError(409, "讨论已更新，请刷新后再试");
+const missing = () => new DesignError(404, "讨论不存在");
+const leaseMs = 120_000;
+let connection: DatabaseSync | undefined;
+
+function db() {
+  if (connection) return connection;
+  const root = process.env.ATOMS_DATA_DIR || path.join(process.cwd(), ".data");
+  mkdirSync(root, { recursive: true });
+  const sql = new DatabaseSync(path.join(root, "platform.sqlite"));
+  try {
+    sql.exec(`
+      PRAGMA busy_timeout=3000;
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS design_sessions (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, revision INTEGER NOT NULL, status TEXT NOT NULL,
+        created INTEGER NOT NULL, updated INTEGER NOT NULL,
+        pid TEXT UNIQUE, slug TEXT, run TEXT UNIQUE, approved_revision INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS design_by_owner ON design_sessions(owner,updated DESC);
+      CREATE TABLE IF NOT EXISTS design_messages (
+        id TEXT PRIMARY KEY, sid TEXT NOT NULL REFERENCES design_sessions(id),
+        revision INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, ts INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS design_by_session ON design_messages(sid);
+      CREATE TABLE IF NOT EXISTS requirement_versions (
+        sid TEXT NOT NULL REFERENCES design_sessions(id), revision INTEGER NOT NULL,
+        body TEXT NOT NULL, build_prompt TEXT NOT NULL, created INTEGER NOT NULL,
+        PRIMARY KEY(sid,revision)
+      );
+      CREATE TABLE IF NOT EXISTS design_requests (
+        owner TEXT NOT NULL, request TEXT NOT NULL, sid TEXT NOT NULL,
+        signature TEXT NOT NULL, lease TEXT, expires INTEGER,
+        PRIMARY KEY(owner,request)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS design_active ON design_requests(sid) WHERE lease IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS design_pending_edits (
+        sid TEXT PRIMARY KEY REFERENCES design_sessions(id), message TEXT NOT NULL
+      );
+    `);
+  } catch (error) {
+    sql.close();
+    throw error;
+  }
+  connection = sql;
+  return sql;
+}
+
+// 仅在保存或领取本轮处理权时持有写锁。模型请求和编译都在事务之外。
+function write<T>(action: (sql: DatabaseSync) => T): T {
+  const sql = db();
+  sql.exec("BEGIN IMMEDIATE");
+  try {
+    const result = action(sql);
+    sql.exec("COMMIT");
+    return result;
+  } catch (error) {
+    sql.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+const text = z.string().trim().max(4000);
+const item = text.min(1);
+const list = z.array(item).max(48);
+const versionSchema = z.object({
+  brief: z.object({
+    kind: z.enum(["game", "site", "tool", "data", "general"]),
+    title: text, goal: text, audience: text, features: list, design: text, constraints: list,
+    assumptions: list, outOfScope: list, acceptanceCriteria: list, openQuestions: list,
+  }),
+  questions: z.array(z.object({
+    id: item, question: item, options: list, recommended: text.optional(),
+  })).max(3),
+  source: z.enum(["rules", "llm"]),
+  model: item.optional(),
+});
+const resultSchema = versionSchema.extend({ reply: item, ready: z.boolean(), buildPrompt: text });
+const sessionQuery = `SELECT s.id,s.revision,s.status,s.created,s.updated,s.pid,s.slug,s.run,s.approved_revision,
+    v.body,v.build_prompt,e.message AS pending_message FROM design_sessions s JOIN requirement_versions v
+    ON v.sid=s.id AND v.revision=s.revision LEFT JOIN design_pending_edits e ON e.sid=s.id WHERE s.owner=?`;
+
+type Row = Record<string, unknown>;
+function decode(sql: DatabaseSync, row: Row): DesignSession {
+  const id = String(row.id);
+  const version = versionSchema.parse(JSON.parse(String(row.body)));
+  const needsRevision = !row.pid && row.status !== "cancelled" && (!!row.pending_message || version.source !== "llm");
+  const messages: DesignMessage[] = sql.prepare(
+    "SELECT id,role,text,ts FROM design_messages WHERE sid=? AND revision<=? ORDER BY rowid",
+  ).all(id, Number(row.revision)).map(m => ({ id: String(m.id), role: m.role === "user" ? "user" : "assistant",
+    text: String(m.text), ts: Number(m.ts) }));
+  return {
+    id, status: needsRevision ? "clarifying" : row.status as DesignSession["status"], revision: Number(row.revision),
+    createdAt: Number(row.created), updatedAt: Number(row.updated), ...version, messages,
+    ...(needsRevision ? { needsRevision: true, questions: [],
+      pendingMessage: row.pending_message ? String(row.pending_message) : undefined } : {}),
+    ...(row.pid ? { project: { id: String(row.pid), slug: String(row.slug) }, runId: String(row.run) } : {}),
+  };
+}
+
+function lookup(sql: DatabaseSync, owner: string, id: string) {
+  const row = sql.prepare(sessionQuery + " AND s.id=?").get(owner, id);
+  if (!row) throw missing();
+  return row;
+}
+
+export function getSession(owner: string, id: string) {
+  const sql = db();
+  return decode(sql, lookup(sql, owner, id));
+}
+
+export function getFrozenPrompt(owner: string, projectId: string) {
+  const row = db().prepare(sessionQuery + " AND s.pid=? AND s.status='handed_off' AND s.revision=s.approved_revision")
+    .get(owner, projectId);
+  if (!row?.build_prompt) return;
+  const version = versionSchema.parse(JSON.parse(String(row.body)));
+  if (version.source === "llm") return { prompt: String(row.build_prompt), kind: version.brief.kind };
+}
+
+export function listSessions(owner: string) {
+  const sql = db();
+  const rows = sql.prepare(sessionQuery + " ORDER BY s.updated DESC,s.rowid DESC LIMIT 50").all(owner);
+  const sessions: DesignSession[] = [];
+  for (const row of rows) {
+    try {
+      sessions.push(decode(sql, row));
+    } catch (error) {
+      if (!(error instanceof SyntaxError || error instanceof z.ZodError)) throw error;
+    }
+  }
+  return sessions;
+}
+
+export type DesignCommand = {
+  owner: string;
+  requestId: string;
+  action: "create" | "messages" | "plan" | "cancel" | "confirm";
+  sessionId?: string;
+  expectedRevision?: number;
+  prompt?: string;
+};
+
+export type Turn = DesignCommand & {
+  sessionId: string;
+  startedAt: number;
+  lease: string;
+  previous?: DesignSession;
+  buildPrompt?: string;
+};
+
+type Start = { replay: DesignSession } | { busy: true } | { turn: Turn };
+
+export function beginTurn(command: DesignCommand): Start {
+  const { owner, action, requestId, sessionId, expectedRevision, prompt } = command;
+  if (!owner) throw missing();
+  const signature = createHash("sha256").update(JSON.stringify([action, sessionId, expectedRevision, prompt])).digest("hex");
+  return write(sql => {
+    const now = Date.now();
+    sql.prepare("DELETE FROM design_requests WHERE owner=? AND lease IS NOT NULL AND expires<=?").run(owner, now);
+    const seen = sql.prepare("SELECT sid,signature,lease FROM design_requests WHERE owner=? AND request=?")
+      .get(owner, requestId);
+    if (seen) {
+      if (seen.signature !== signature) throw new DesignError(409, "请求编号已被用于其他操作");
+      if (seen.lease) return { busy: true };
+      return { replay: decode(sql, lookup(sql, owner, String(seen.sid))) };
+    }
+
+    const id = sessionId ?? "plan_" + randomUUID();
+    let previous: DesignSession | undefined;
+    let buildPrompt: string | undefined;
+    if (action !== "create") {
+      const current = lookup(sql, owner, id);
+      previous = decode(sql, current);
+      // 双击可产生两个不同的请求号。确认过的修订始终重放原项目和首次任务。
+      if (action === "confirm" && previous.status === "handed_off" && current.approved_revision === expectedRevision)
+        return { replay: previous };
+      if (previous.revision !== expectedRevision || previous.status === "handed_off" || previous.status === "cancelled")
+        throw conflict();
+      if (action === "confirm") {
+        if (previous.source !== "llm" || previous.needsRevision || previous.status !== "pending_confirmation" || previous.questions.length ||
+          previous.brief.openQuestions.length || !current.build_prompt)
+          throw new DesignError(409, "请先补齐关键需求，生成可确认方案");
+        buildPrompt = String(current.build_prompt);
+      }
+      // 允许取消正在等待模型的讨论。迟到的结果因租约失效而不能覆盖取消状态。
+      if (action === "cancel") sql.prepare("DELETE FROM design_requests WHERE sid=? AND lease IS NOT NULL").run(id);
+      const pending = sql.prepare("SELECT signature FROM design_requests WHERE sid=? AND lease IS NOT NULL").get(id);
+      if (pending) {
+        if (action === "confirm" && pending.signature === signature) return { busy: true };
+        throw new DesignError(409, "该讨论正在处理其他消息，请稍后刷新");
+      }
+      if (action === "plan" && previous.pendingMessage) throw new DesignError(409, "请先重发尚未处理的最新需求");
+      // 先失效旧卡，再等待模型。失败、超时或进程退出时也不能用旧方案启动开发。
+      if (action === "messages") sql.prepare(`INSERT INTO design_pending_edits(sid,message) VALUES(?,?)
+        ON CONFLICT(sid) DO UPDATE SET message=excluded.message`).run(id, prompt!);
+    }
+    const lease = randomUUID();
+    sql.prepare("INSERT INTO design_requests(owner,request,sid,signature,lease,expires) VALUES(?,?,?,?,?,?)")
+      .run(owner, requestId, id, signature, lease, now + leaseMs);
+    return { turn: { ...command, sessionId: id, previous, lease, buildPrompt, startedAt: now } };
+  });
+}
+
+export function releaseTurn(turn: Turn) {
+  db().prepare("DELETE FROM design_requests WHERE owner=? AND request=? AND lease=?")
+    .run(turn.owner, turn.requestId, turn.lease);
+}
+
+function finishClaim(sql: DatabaseSync, turn: Turn) {
+  const updated = sql.prepare(`UPDATE design_requests SET lease=NULL,expires=NULL
+    WHERE owner=? AND request=? AND sid=? AND lease=? AND expires>?`)
+    .run(turn.owner, turn.requestId, turn.sessionId, turn.lease, Date.now());
+  if (!updated.changes) throw conflict();
+}
+
+function message(sql: DatabaseSync, sid: string, revision: number, role: DesignMessage["role"], value: string, ts: number) {
+  sql.prepare("INSERT INTO design_messages(id,sid,revision,role,text,ts) VALUES(?,?,?,?,?,?)")
+    .run("msg_" + randomUUID(), sid, revision, role, value, ts);
+}
+
+export function saveTurn(turn: Turn, answer: DesignResult) {
+  if (!["create", "messages", "plan"].includes(turn.action)) throw conflict();
+  const parsed = resultSchema.safeParse(answer);
+  if (!parsed.success) throw new DesignError(503, "需求分析未返回有效内容，请重试");
+  const { brief, questions, reply, ready, buildPrompt, source, model } = parsed.data;
+  if (source !== "llm") throw new DesignError(503, "只接受真实模型生成的方案，请检查模型配置");
+  if (ready && (questions.length || brief.openQuestions.length || !brief.title || !brief.goal ||
+      !brief.features.length || !brief.acceptanceCriteria.length || buildPrompt.length < 2))
+    throw new DesignError(503, "方案信息不完整，请补充需求或重新整理");
+  const status = ready ? "pending_confirmation" : "clarifying";
+  const { owner, sessionId: id, action } = turn;
+  const revision = (turn.expectedRevision ?? 0) + 1;
+  return write(sql => {
+    finishClaim(sql, turn);
+    const now = Date.now();
+    if (action === "create") {
+      sql.prepare("INSERT INTO design_sessions(id,owner,revision,status,created,updated) VALUES(?,?,?,?,?,?)")
+        .run(id, owner, revision, status, now, now);
+    } else {
+      const updated = sql.prepare(`UPDATE design_sessions SET revision=?,status=?,updated=?
+        WHERE id=? AND owner=? AND revision=? AND status IN ('clarifying','pending_confirmation')`)
+        .run(revision, status, now, id, owner, revision - 1);
+      if (!updated.changes) throw conflict();
+    }
+    sql.prepare("INSERT INTO requirement_versions(sid,revision,body,build_prompt,created) VALUES(?,?,?,?,?)")
+      .run(id, revision, JSON.stringify({ brief, questions, source, model }), ready ? buildPrompt : "", now);
+    sql.prepare("DELETE FROM design_pending_edits WHERE sid=?").run(id);
+    message(sql, id, revision, "user", action === "plan" ? "整理开发方案" : turn.prompt!, turn.startedAt);
+    message(sql, id, revision, "assistant", reply, now);
+    return decode(sql, lookup(sql, owner, id));
+  });
+}
+
+export function cancelDiscussion(turn: Turn) {
+  if (turn.action !== "cancel" || !turn.previous) throw conflict();
+  const { owner, sessionId: id } = turn;
+  return write(sql => {
+    finishClaim(sql, turn);
+    const updated = sql.prepare(`UPDATE design_sessions SET status='cancelled',updated=?
+      WHERE id=? AND owner=? AND revision=? AND status IN ('clarifying','pending_confirmation')`)
+      .run(Date.now(), id, owner, turn.previous!.revision);
+    if (!updated.changes) throw conflict();
+    sql.prepare("DELETE FROM design_pending_edits WHERE sid=?").run(id);
+    return decode(sql, lookup(sql, owner, id));
+  });
+}
+
+// 只由首次任务的写事务同步调用。任何一步失败，项目、首次任务和需求绑定一起回滚。
+export function bindProject(sql: DatabaseSync, turn: Turn, project: { id: string; slug: string }, run: { id: string }) {
+  if (turn.action !== "confirm" || !turn.previous || !turn.buildPrompt) throw conflict();
+  finishClaim(sql, turn);
+  const result = sql.prepare(`UPDATE design_sessions SET status='handed_off',pid=?,slug=?,run=?,
+      approved_revision=revision,updated=?
+    WHERE id=? AND owner=? AND revision=? AND status='pending_confirmation' AND pid IS NULL
+      AND NOT EXISTS (SELECT 1 FROM design_pending_edits e WHERE e.sid=design_sessions.id)
+      AND EXISTS (SELECT 1 FROM requirement_versions v WHERE v.sid=design_sessions.id
+        AND v.revision=design_sessions.revision AND v.build_prompt=? AND json_extract(v.body,'$.source')='llm')
+      AND EXISTS (SELECT 1 FROM projects p JOIN runs r ON r.pid=p.id
+        WHERE p.id=? AND p.owner=design_sessions.owner AND p.slug=? AND r.id=?)`)
+    .run(project.id, project.slug, run.id, Date.now(), turn.sessionId, turn.owner, turn.previous.revision,
+      turn.buildPrompt, project.id, project.slug, run.id);
+  if (!result.changes) throw conflict();
+}

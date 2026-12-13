@@ -1,4 +1,6 @@
 import { renderPreviewHtml } from "./builder";
+import { webResponse } from "./web/render";
+import { features } from "./features";
 import { communityPreview, getArtifact, getDeployment, getVersion, issueGrant, type Environment } from "./store";
 import type { Project } from "./types";
 
@@ -10,17 +12,41 @@ export function applicationPage(project: Project, subject: string, env: Environm
   const version = getVersion(project.id, id);
   const artifact = version && getArtifact(project.id, version.artifactHash);
   if (!version || !artifact) return new Response("版本产物不可用", { status: 503 });
+  const diagnostics = preview && features().diagnostics;
+  if (artifact.web) {
+    const page = { title: version.spec.appName, accent: version.spec.accent, diagnostics };
+    if (diagnostics && !artifact.previewMap) {
+      return import("./web/build").then(({ legacyPreview }) => legacyPreview(version.files, artifact))
+        .catch(() => artifact).then(result => webResponse({ ...page, artifact: result }, true));
+    }
+    return webResponse({ ...page, artifact }, preview);
+  }
+  if (version.spec.web) return new Response("Web 产物不匹配", { status: 503 });
 
   const html = renderPreviewHtml({
-    artifact, projectId: project.id, title: version.spec.appName, accent: version.spec.accent,
+    artifact, projectId: project.id, title: version.spec.appName, accent: version.spec.accent, diagnostics,
     token: issueGrant(project.id, subject, env, binding),
   });
   return serveApp(html, preview);
 }
 
 export function resourcePage(id: string, subject: string) {
-  const html = renderPreviewHtml(communityPreview(id, subject));
-  return serveApp(html, true);
+  const snapshot = communityPreview(id, subject);
+  if (snapshot.artifact.web) return webResponse(snapshot, true);
+  return serveApp(renderPreviewHtml(snapshot), true);
+}
+
+export function historyPage(project: Project, subject: string, versionId: string) {
+  const version = getVersion(project.id, versionId);
+  if (!version) return new Response("版本不存在", { status: 404 });
+  const artifact = getArtifact(project.id, version.artifactHash);
+  if (!artifact) return new Response("版本产物不可用", { status: 503 });
+  if (artifact.web) return webResponse({ artifact, title: version.spec.appName, accent: version.spec.accent }, true);
+  if (version.spec.web) return new Response("Web 产物不匹配", { status: 503 });
+  return serveApp(renderPreviewHtml({
+    artifact, projectId: project.id, title: version.spec.appName, accent: version.spec.accent, readOnly: true,
+    token: issueGrant(project.id, subject, "history", version.id),
+  }), true);
 }
 
 function serveApp(html: string, embeddable: boolean) {

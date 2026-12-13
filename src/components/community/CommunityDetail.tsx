@@ -97,9 +97,9 @@ export default function CommunityDetail({ id, standalone = false }: { id: string
   return <div className="resource-detail community-detail">
     <header className="resource-nav">
       <Link href="/"><Mark/>Atoms Mini</Link>
-      <Link href="/resources">资源库</Link><Link href="/templates">模板</Link>
+      <Link href="/resources">资源库</Link>
       <div className="spacer"/>
-      <a className="btn" href="/projects"><Icon name="folder" size={16}/>我的项目</a>
+      <Link className="btn" href="/projects"><Icon name="folder" size={16}/>我的项目</Link>
     </header>
     <main>
       <nav aria-label="当前位置"><Link href="/resources">资源库</Link><Icon name="next" size={13}/>{work.category}</nav>
@@ -126,7 +126,7 @@ export default function CommunityDetail({ id, standalone = false }: { id: string
         <div><h3>创作者</h3><b><span className="work-sigil" style={{ backgroundColor: workColor(work.accent) }}>
           <Icon name="user" size={16}/></span>{work.author}</b></div>
         <div><h3>关于作品</h3><p>{work.description || "创作者暂未填写简介。"}</p>
-          <small>体验数据与作者的线上应用隔离，请使用演示数据。</small></div>
+          <small>体验数据与作者的线上应用隔离，请勿填写敏感信息。</small></div>
       </div>
     </main>
   </div>;

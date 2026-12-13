@@ -1,7 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // 模型接入层：OpenAI 兼容协议，可换 qwen / gpt / deepseek
-// 只做一件事：把「自然语言 + 当前 Spec」变成「新的 Spec」
-// 不让模型写代码 —— 代码由确定性生成器产出，这是能编译通过的关键。
+// 数据应用使用 JSON 规划，Web 路径发送独立的源码协议并在宿主侧校验。
 // ─────────────────────────────────────────────────────────────
 
 // 端点、模型、密钥从同一配置选取，多个预设同时出现时禁止猜测。
@@ -17,19 +16,21 @@ const API_KEY = process.env.LLM_API_KEY || (preset?.url === BASE_URL ? preset.ke
 
 export const llmEnabled = () =>
   process.env.ATOMS_LLM_DISABLED !== "1" && Boolean(API_KEY && MODEL && BASE_URL);
-export const llmModel = () => (llmEnabled() ? MODEL : "本地引擎");
+export const llmModel = () => (llmEnabled() ? MODEL : "模型未配置");
 
 function stripFences(text: string): string {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/);
   return (fenced ? fenced[1] : text).trim();
 }
 
-export async function chatJson(args: {
+type ChatRequest = {
   system: string;
   user: string;
   maxTokens?: number;
   timeoutMs?: number;
-}): Promise<unknown> {
+};
+
+export async function chatText(args: ChatRequest, jsonMode = false): Promise<string> {
   if (!llmEnabled()) throw new Error("未配置模型 API Key");
 
   const res = await fetch(`${BASE_URL}/chat/completions`, {
@@ -47,7 +48,7 @@ export async function chatJson(args: {
       ],
       temperature: 0.2,
       max_tokens: args.maxTokens ?? 1600,
-      response_format: { type: "json_object" },
+      ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
     }),
     signal: AbortSignal.timeout(args.timeoutMs ?? 30000),
   });
@@ -57,13 +58,18 @@ export async function chatJson(args: {
   }
 
   const json = (await res.json()) as {
-    choices?: { message?: { content?: string } }[];
+    choices?: { message?: { content?: string }; finish_reason?: string }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
 
   const text = json.choices?.[0]?.message?.content;
-  if (!text) throw new Error("模型返回为空");
+  if (!text || typeof text !== "string") throw new Error("模型返回为空");
+  if (json.choices?.[0]?.finish_reason === "length") throw new Error("模型输出超长");
+  return text;
+}
 
+export async function chatJson(args: ChatRequest): Promise<unknown> {
+  const text = await chatText(args, true);
   try {
     return JSON.parse(stripFences(text));
   } catch {

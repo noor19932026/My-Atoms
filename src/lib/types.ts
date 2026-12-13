@@ -2,6 +2,9 @@
 // 领域模型：一次「生成」的完整状态都在这里
 // ─────────────────────────────────────────────────────────────
 
+import type { WebContent } from "./web/types";
+import type { DesignQuestion } from "./design/types";
+
 export type FieldType = "text" | "textarea" | "number" | "date" | "select" | "boolean";
 
 export interface Field {
@@ -29,6 +32,7 @@ export interface Page {
 }
 
 export interface Spec {
+  web?: WebContent;
   appName: string;
   tagline: string;
   accent: string;
@@ -82,11 +86,14 @@ export interface Run {
   cancelRequested: boolean;
   startedAt: number;
   finishedAt?: number;
+  /** 已确认方案的处理时间，不含等待用户确认的时间。 */
+  preparationMs?: number;
   heartbeatAt: number;
   unchanged?: boolean;
   source?: "llm" | "rules" | "snapshot";
   summary?: string;
   proposalId?: string;
+  ruleRevision?: number;
   diagnostic?: Diagnostic;
 }
 
@@ -107,19 +114,29 @@ export interface Diagnostic {
 export interface Exchange {
   id: string;
   ts: number;
+  durationMs?: number;
   prompt: string;
   text: string;
   kind: "answer" | "clarify" | "unsupported" | "unchanged";
   choices?: string[];
+  questions?: DesignQuestion[];
+  model?: string;
+  replyTo?: string;
+  basedOnProposal?: string | null;
+  basedOnRun?: string | null;
   baseVersionId?: string;
 }
 
 export interface ChatLine {
   role: "me" | "ai";
   text: string;
+  finishedAt?: number;
+  durationMs?: number;
   runId?: string;
   versionId?: string;
   choices?: string[];
+  questions?: DesignQuestion[];
+  exchangeId?: string;
   source?: string;
 }
 

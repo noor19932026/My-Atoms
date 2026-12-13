@@ -4,8 +4,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { previewMap, previewMonitor, type PreviewMap } from "./preview-monitor";
 
 export interface BuildArtifact {
+  web?: true;
+  previewMap?: PreviewMap;
   js: string;
   css: string;
   hash: string;
@@ -50,7 +53,8 @@ export async function buildProject(files: Record<string, string>): Promise<Build
       jsx: "automatic",
       loader: { ".css": "css" },
       logLevel: "silent",
-      sourcemap: false,
+      sourcemap: "external",
+      sourcesContent: false,
       minify: false,
       // 从宿主 node_modules 解析 react / react-dom
       nodePaths: [path.join(process.cwd(), "node_modules")],
@@ -67,6 +71,7 @@ export async function buildProject(files: Record<string, string>): Promise<Build
     }
 
     const artifact: BuildArtifact = {
+      previewMap: previewMap(result.outputFiles),
       js: jsFile.text,
       css: cssFile?.text ?? "",
       hash: crypto.createHash("sha256").update(JSON.stringify(files)).digest("hex"),
@@ -100,11 +105,13 @@ export function renderPreviewHtml(opts: {
   accent: string;
   title: string;
   token: string;
+  readOnly?: boolean;
+  diagnostics?: boolean;
 }): string {
   const safeJs = opts.artifact.js.replace(/<\/script/gi, "<\\/script");
   const safeCss = opts.artifact.css.replace(/<\/style/gi, "<\\/style");
 
-  return `<!doctype html>
+  const before = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
@@ -113,6 +120,7 @@ export function renderPreviewHtml(opts: {
 <style>${safeCss}</style>
 <!-- 主题色必须放在应用 CSS 之后，否则同优先级下会被覆盖 -->
 <style>:root{--accent:${opts.accent};--accent-soft:color-mix(in srgb, ${opts.accent} 12%, #fff);}</style>
+${opts.readOnly ? "<style>.btn-primary,.record-table th:last-child,.record-table td:last-child,form.form{display:none!important}</style>" : ""}
 </head>
 <body>
 <div id="root"></div>
@@ -123,16 +131,18 @@ export function renderPreviewHtml(opts: {
     token: ${JSON.stringify(opts.token ?? null)}
   };
   window.addEventListener("error", function (e) {
-    try { window.parent.postMessage({ type: "atoms:error", message: String(e.message) }, "*"); } catch (_) {}
+    try { window.parent.postMessage({ type: "atoms:error" }, "*"); } catch (_) {}
   });
   window.addEventListener("unhandledrejection", function (e) {
-    try { window.parent.postMessage({ type: "atoms:error", message: String(e.reason) }, "*"); } catch (_) {}
+    try { window.parent.postMessage({ type: "atoms:error" }, "*"); } catch (_) {}
   });
   window.addEventListener("load", function () {
     try { window.parent.postMessage({ type: "atoms:ready" }, "*"); } catch (_) {}
   });
-</script>
-<script type="module">${safeJs}</script>
+`;
+  const after = '</script>\n<script type="module">\n';
+  const monitor = opts.diagnostics ? previewMonitor(opts.artifact.previewMap, before, after) : "";
+  return `${before}${monitor}${after}${safeJs}</script>
 </body>
 </html>`;
 }

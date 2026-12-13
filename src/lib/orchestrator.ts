@@ -1,56 +1,128 @@
 import { generateApp } from "./codegen";
 import { buildProject } from "./builder";
-import { diffSummary, planWithLlm, reviseWithLlm } from "./revise";
+import { DataPlanFailure, diffSummary, planWithLlm, reviseWithLlm } from "./revise";
 import { constrainRevision } from "./dialogue";
-import { planIteration } from "./planner";
-import { compareSpecs, type Candidate } from "./review";
+import type { Candidate } from "./review";
+import { analyzeChange, keepProtected } from "./modules";
+import { inspectRules } from "./protection";
+import { features } from "./features";
 import { buildFinding, finding } from "./diagnosis";
 import { llmEnabled, llmModel } from "./llm";
+import { prepareWeb, webSummary } from "./web/engine";
+import { buildWeb, webFiles } from "./web/build";
+import { offlineHint, webIntent } from "./web/intent";
+import { WebFailure } from "./web/model";
+import type { WebKind } from "./web/types";
 import * as store from "./store";
-import type { Project, Run, Version } from "./types";
+import type { Project, Run, Spec, Version } from "./types";
 
-export async function propose(project: Project, prompt: string) {
+function host(project: Project, run?: Run) {
+  return { projectId: project.id, baseVersionId: project.draftVersionId, requestId: run?.id ?? store.uid("req_"),
+    runId: run?.id, proposalId: run?.proposalId };
+}
+
+export async function reviewCandidate(project: Project, spec: Spec, revision: number) {
+  const call = host(project);
+  const diff = await analyzeChange(call, project.spec!, spec);
+  const protection = await inspectRules(call, "iterate", "afterPlan", spec, revision);
+  return { ...diff, ...protection };
+}
+
+export async function propose(project: Project, prompt: string, owner: string, preparationId?: string,
+  discussion?: store.DiscussionGuard) {
+  const startedAt = Date.now();
   const before = project.spec!;
   const previous = store.pendingReview(project.id);
-  const result = await reviseWithLlm(before, prompt);
-  let { spec, source } = result;
-  if (source === "llm") {
-    const checked = constrainRevision(before, spec, prompt);
-    if (!checked) source = "rules";
-    spec = checked ?? planIteration(prompt, before);
-  }
-  if (source === "rules" && llmEnabled()) {
-    store.recordDiagnostic(project.id, finding("fallback", "规划", "未采用模型返回的结构。", project.draftVersionId));
-  }
-  const diff = compareSpecs(before, spec);
+  const { revision } = store.protection(project.id);
+  // 连续补充需求时，沿用尚未确认的文件，最终仍然相对已提交的版本计算差异。
+  const supplement = (before.web || discussion) && previous?.source === "llm";
+  const pending = supplement ? store.proposalEntry(project.id, previous.id) : null;
+  if (supplement && (pending?.state !== "pending" || pending.candidate.spec.web?.kind !== before.web?.kind ||
+      previous.baseVersionId !== project.draftVersionId)) throw new store.StaleReview();
+  const current = pending?.candidate.spec ?? before;
+  const result = before.web
+    ? await prepareWeb(pending ? { ...project, spec: pending.candidate.spec } : project,
+      prompt, before.web.kind, owner, undefined, preparationId)
+    : await reviseWithLlm(current, prompt);
+  const spec = before.web ? result.spec : constrainRevision(current, result.spec, prompt);
+  if (!spec) throw new DataPlanFailure("模型返回的变更超出指定范围或未包含目标字段，已保留原有内容，请重新描述需求");
+  const diff = await reviewCandidate(project, spec, revision);
+  // 追问得到明确指令时，同一次请求已先完成一次需求分析。
+  const elapsed = (discussion?.answer?.durationMs ?? 0) + Math.max(0, Date.now() - startedAt);
   if (!diff.changes.length) {
-    const exchange = { id: store.uid("msg_"), ts: Date.now(), prompt, kind: "unchanged" as const,
+    const exchange = { id: store.uid("msg_"), ts: Date.now(), durationMs: elapsed, prompt, kind: "unchanged" as const,
       text: "没有可安全应用的变化，未创建新版本。", baseVersionId: project.draftVersionId };
-    store.saveExchange(project.id, exchange);
+    if (discussion) store.saveDiscussion(project.id, exchange, preparationId, discussion);
+    else store.saveExchange(project.id, exchange);
     return { exchange };
   }
-  const proposal = store.saveReview(project.id, { ...diff, spec, prompt, source,
-    model: llmModel(), baseVersionId: project.draftVersionId! }, previous?.id);
+  const combined = pending && !prompt.startsWith(pending.candidate.prompt)
+    ? pending.candidate.prompt + "\n补充：" + prompt : prompt;
+  const proposal = store.saveReview(project.id, { ...diff, spec, prompt: combined.slice(-4000), source: result.source,
+    preparationMs: (pending?.candidate.preparationMs ?? 0) + elapsed,
+    model: llmModel(), baseVersionId: project.draftVersionId! }, previous?.id, preparationId, discussion);
   return { proposal };
 }
 
-export async function startRun(
-  project: Project, prompt: string, mode: Run["mode"], parentRunId?: string, restore?: Version, candidate?: Candidate,
-): Promise<Run> {
-  if (mode === "iterate" && !candidate) throw new store.StaleReview();
+export async function reviseProposal(project: Project, candidate: Candidate, adjust: boolean) {
+  const startedAt = Date.now();
+  if (candidate.source !== "llm") throw new store.StaleReview();
+  const { rules, revision } = store.protection(project.id);
+  if (revision !== (candidate.ruleRevision ?? 0)) throw new store.ProtectionError();
+  if (adjust && !candidate.conflicts?.length) throw new store.StaleReview();
+  const spec = adjust ? keepProtected(project.spec!, candidate.spec, rules) : candidate.spec;
+  const diff = await reviewCandidate(project, spec, revision);
+  if (!diff.changes.length) throw new store.ProtectionError("保留受保护内容后没有其他改动，请取消方案或补充需求。");
+  const preparationMs = candidate.preparationMs === undefined ? undefined
+    : candidate.preparationMs + Math.max(0, Date.now() - startedAt);
+  return store.saveReview(project.id, { ...candidate, spec, ...diff, preparationMs }, candidate.id);
+}
+
+type RunOptions = {
+  parentRunId?: string;
+  restore?: Version;
+  candidate?: Candidate;
+  owner?: string;
+  requester?: string;
+  bind?: store.InitialBinding;
+  buildPrompt?: string;
+  approvedKind?: WebKind | "data";
+};
+
+export async function startRun(project: Project, prompt: string, mode: Run["mode"], options: RunOptions = {}): Promise<Run> {
+  const { parentRunId, restore, candidate, owner } = options;
+  if ((mode === "iterate") !== !!candidate || (mode === "restore") !== !!restore) throw new store.StaleReview();
+  if (mode === "create" && !llmEnabled()) throw Object.assign(new Error(offlineHint), { status: 503 });
+  if (candidate && candidate.source !== "llm") throw new store.StaleReview();
   const run: Run = {
     id: store.uid("run_"), projectId: project.id, prompt, mode, parentRunId,
+    preparationMs: candidate?.preparationMs,
     baseVersionId: project.draftVersionId, status: "queued", phase: "queued",
     proposalId: candidate?.id, model: restore ? "snapshot" : candidate?.model ?? llmModel(), costUsd: 0, credits: 0, repairRound: 0,
     cancelRequested: false, startedAt: Date.now(), heartbeatAt: Date.now(),
   };
-  const reserved = store.beginRun(run);
+  if (candidate) {
+    // 复验服务端保存的差异，确认时不重新调用模型，也不接受客户端提交候选。
+    const diff = await analyzeChange(host(project, run), project.spec!, candidate.spec);
+    if (JSON.stringify(diff.changes) !== JSON.stringify(candidate.changes)) throw new store.StaleReview();
+    const checked = await inspectRules(host(project, run), mode, "beforeBuild", candidate.spec, candidate.ruleRevision ?? 0);
+    run.ruleRevision = checked.ruleRevision;
+  } else if (restore) {
+    const checked = await inspectRules({ ...host(project, run), targetVersionId: restore.id }, mode, "beforeRestore", restore.spec);
+    run.ruleRevision = checked.ruleRevision;
+  }
+  const reserved = store.beginRun(run, owner ? {
+    owner, project, bind: options.bind, reserveModel: llmEnabled(),
+  } : undefined);
   if (reserved.id !== run.id) return reserved;
-  void execute(run, project, restore, candidate);
+  // Keep the frozen build instruction out of the public project, run and chat log.
+  const execution = options.buildPrompt ? { ...run, prompt: options.buildPrompt } : run;
+  void execute(execution, project, owner ?? options.requester, restore, candidate, options.approvedKind);
   return run;
 }
 
-async function execute(run: Run, project: Project, restore?: Version, candidate?: Candidate) {
+async function execute(run: Run, project: Project, owner?: string, restore?: Version, candidate?: Candidate,
+  approvedKind?: RunOptions["approvedKind"]) {
   try {
     if (restore) {
       store.progress(run.id, "verifying", "restore");
@@ -58,16 +130,39 @@ async function execute(run: Run, project: Project, restore?: Version, candidate?
       if (!artifact) throw new Error("历史产物缺失或校验失败");
       run.source = "snapshot";
       run.summary = "已从历史版本恢复草稿。线上版本和业务记录保持不变。";
+      await inspectRules({ ...host(project, run), targetVersionId: restore.id }, "restore", "beforeCommit",
+        restore.spec, run.ruleRevision);
       store.commitVersion(run, "恢复 · " + restore.label.slice(0, 28), restore.spec, restore.files, artifact, restore.id);
       return;
     }
 
     store.progress(run.id, "planning", "pm");
+    // 已确认的类型随冻结需求一起交接。内容中提到其他产品不能改变生成路径。
+    const kind = candidate ? candidate.spec.web?.kind
+      : approvedKind === "data" ? null : approvedKind ?? webIntent(run.prompt);
+    if (kind) {
+      const timer = setInterval(() => {
+        try { if (!store.renewRun(run.id)) clearInterval(timer); }
+        catch { clearInterval(timer); }
+      }, 20_000);
+      try {
+        const prepared = candidate ? await buildConfirmed(run, candidate) :
+          await prepareWeb(project, run.prompt, kind, owner!, run);
+        const { spec, source, artifact, files } = prepared;
+        run.source = source;
+        run.summary = candidate?.repair
+          ? "修复方案已应用到新草稿，编译通过。请在预览中复测。\n" + candidate.repair.verification
+          : webSummary(spec, run.prompt, !!candidate);
+        await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
+        store.commitVersion(run, candidate ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成",
+          spec, files, artifact);
+      } finally {
+        clearInterval(timer);
+      }
+      return;
+    }
     const { spec, source } = candidate ?? await planWithLlm(run.prompt);
     run.source = source;
-    if (!candidate && source === "rules" && llmEnabled()) {
-      store.recordDiagnostic(project.id, finding("fallback", "规划", "首次规划未采用模型返回的结构。"));
-    }
     if (project.spec) {
       run.summary = diffSummary(project.spec, spec) + "。" + (project.publishedVersionId ? "线上版本保持不变。" : "");
     } else {
@@ -87,10 +182,35 @@ async function execute(run: Run, project: Project, restore?: Version, candidate?
       ["build.started", { files: Object.keys(files).length }],
     ]);
     const artifact = await buildProject(files);
+    await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
     const label = run.mode === "iterate" ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成";
     store.commitVersion(run, label, spec, files, artifact);
   } catch (error) {
-    const diagnostic = buildFinding(run, error);
-    store.stopRun(run.id, "failed", diagnostic.title + "，未保存新版本。", diagnostic);
+    if (error instanceof WebFailure || error instanceof DataPlanFailure) {
+      const diagnostic = { ...finding("generation", "构建", error.message, run.baseVersionId),
+        title: error instanceof WebFailure ? "Web 应用未生成" : "数据应用未生成",
+        action: "检查模型状态或调整需求后，在项目对话中重试。" };
+      store.stopRun(run.id, "failed", error.message + "，未保存新版本。", diagnostic);
+      return;
+    }
+    let diagnostic;
+    try {
+      if (features().diagnostics && !(error instanceof store.ProtectionError)) diagnostic = buildFinding(run, error);
+    } catch { /* 分类失败时仍以同一个任务结束。 */ }
+    const title = error instanceof store.ProtectionError ? error.message : diagnostic?.title ?? "生成未完成";
+    store.stopRun(run.id, "failed", title + "，未保存新版本。", diagnostic);
   }
+}
+
+// A confirmation reuses the server-owned candidate. A failed build cannot change approved code.
+async function buildConfirmed(run: Run, candidate: Candidate) {
+  const web = candidate.spec.web!;
+  store.progress(run.id, "scaffolding", "architect", [["spec.ready", { kind: web.kind, title: web.title }]]);
+  const files = webFiles(web);
+  const prior = store.getVersion(run.projectId, candidate.baseVersionId)?.files;
+  const changed = Object.keys(files).filter(path => files[path] !== prior?.[path]);
+  store.progress(run.id, "implementing", "engineer",
+    changed.map(path => ["file.updated", { path, action: "update" }]));
+  store.progress(run.id, "verifying", "reviewer", [["build.started", { files: Object.keys(files).length }]]);
+  return { spec: candidate.spec, source: candidate.source, files, artifact: await buildWeb(files) };
 }

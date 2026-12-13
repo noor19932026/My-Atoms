@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { ChatLine, Run, RunEvent } from "@/lib/types";
 import { Icon } from "./StudioIcons";
+import { RunningTime } from "./MessageFooter";
 
 export interface VersionLite {
   id: string;
@@ -66,8 +67,16 @@ export function linkResults(messages: ChatLine[], runs: Run[], versions: Version
   return result;
 }
 
+export function RequestFeedback({ text, detail }: { text: string; detail?: string }) {
+  return <div className="request-feedback">
+    <span role="status"><i className="spinner"/>{text}</span>
+    <RunningTime/>
+    {detail && <small>{detail}</small>}
+  </div>;
+}
+
 type Step = { title: string; note?: string; files?: string[]; error?: boolean };
-function stepsOf(events: RunEvent[], run: Run) {
+function stepsOf(events: RunEvent[], run: Run, web: boolean) {
   const rows: Step[] = [];
   const files = new Set<string>();
   const seen = new Set<number>();
@@ -83,8 +92,8 @@ function stepsOf(events: RunEvent[], run: Run) {
         break;
       }
       case "assistant.reply":
-        rows.push({ title: data.source === "llm" ? "模型规划 · " + run.model :
-          run.model === "本地引擎" ? "本地规则" : "已回退到本地规则" });
+        rows.push({ title: data.source === "llm" ? (web ? "AI 生成 · " : "模型规划 · ") + run.model :
+          "历史本地版本" });
         break;
       case "file.updated": files.add(String(data.path)); break;
       case "build.passed":
@@ -105,8 +114,8 @@ function stepsOf(events: RunEvent[], run: Run) {
   return rows;
 }
 
-export function TaskSteps({ task, events, running = false, expanded = false }: {
-  task: Run; events?: RunEvent[]; running?: boolean; expanded?: boolean;
+export function TaskSteps({ task, events, running = false, expanded = false, web = false }: {
+  web?: boolean; task: Run; events?: RunEvent[]; running?: boolean; expanded?: boolean;
 }) {
   const [open, setOpen] = useState(expanded);
   const [past, setPast] = useState<RunEvent[]>();
@@ -128,7 +137,7 @@ export function TaskSteps({ task, events, running = false, expanded = false }: {
       }).catch(() => { if (!abort.signal.aborted) setFailed(true); });
     return () => abort.abort();
   }, [open, task.id, events, past, running, retry]);
-  const steps = stepsOf(events ?? past ?? [], task);
+  const steps = stepsOf(events ?? past ?? [], task, web);
   const passed = (events ?? past)?.some(e => e.type === "build.passed");
   return <div className="task-steps">
     <button className="step-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -136,6 +145,7 @@ export function TaskSteps({ task, events, running = false, expanded = false }: {
       {running ? STATUS[task.status] : steps.length ? steps.length + " 个步骤" : "查看执行过程"}
       {passed && task.mode !== "restore" && <span>编译通过</span>}
       <Icon name="down" size={14}/>
+      {running && <RunningTime task={task}/>}
     </button>
     {open && <div className="step-list">
       {steps.map((step, i) => <div className={step.error ? "step danger" : "step"} key={i}>
@@ -147,15 +157,17 @@ export function TaskSteps({ task, events, running = false, expanded = false }: {
   </div>;
 }
 
-export function VersionCard({ number, current, live, version, inspect, history }: {
-  number: number; current: boolean; live: boolean; version: VersionLite; inspect: () => void; history: () => void;
+export function VersionCard({ number, current, live, version, inspect, compare, history }: {
+  number: number; current: boolean; live: boolean; version: VersionLite; inspect: () => void; compare?: () => void; history: () => void;
 }) {
   return <div className="version-card" data-version-id={version.id}>
-    <button onClick={inspect}>
+    <button onClick={compare ?? inspect}>
       <span><Icon name="layers" size={16}/>版本 V{number}{current && <small>当前草稿</small>}{live && <small>线上</small>}</span>
       <strong>{version.label}</strong>
-      <span>{version.fileCount} 个文件 · {current ? "查看预览" : "与草稿对比"}<Icon name="arrow" size={14}/></span>
+      <span>{version.fileCount} 个文件 · {compare ? "与草稿对比" : current ? "查看预览" : "只读预览"}<Icon name="arrow" size={14}/></span>
     </button>
+    {!current && compare && <button className="card-preview" aria-label={"只读预览 V" + number}
+      onClick={inspect}><Icon name="eye" size={14}/>只读预览</button>}
     <button className="icon-btn" title="查看版本历史" aria-label={"查看 V" + number + " 的版本历史"} onClick={history}><Icon name="history" size={16}/></button>
   </div>;
 }

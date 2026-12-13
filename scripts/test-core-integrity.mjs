@@ -69,7 +69,10 @@ function generate(p, id) {
   store.beginRun(run);
   assert.match(store.reserveRequest("other", false), /正在处理/);
   assert.throws(() => store.progress(id, "ready", "done"));
-  store.progress(id, "verifying", "test");
+  assert.throws(() => store.progress(id, "verifying", "test"));
+  for (const status of ["planning", "scaffolding", "implementing", "verifying"]) {
+    store.progress(id, status, "test");
+  }
   store.commitVersion(run, "正常版本", spec, files, artifact);
   assert.equal(store.getRun(id).credits, 4);
   assert.equal(store.reserveRequest("other", false), null);

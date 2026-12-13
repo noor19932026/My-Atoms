@@ -1,7 +1,3 @@
-import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import path from "node:path";
-
 export const BASE = process.env.ATOMS_BASE_URL || "http://localhost:3000";
 
 export function client(initial = "") {
@@ -18,19 +14,6 @@ export function client(initial = "") {
     }
     return response;
   };
-}
-
-// 种子数据脚本共用独立的本地作者，避免写入浏览器用户项目。
-export async function seedClient() {
-  const dir = process.env.ATOMS_DATA_DIR || ".data";
-  await mkdir(dir, { recursive: true });
-  const file = path.join(dir, ".seed-session");
-  try {
-    await writeFile(file, randomBytes(32).toString("hex"), { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-  }
-  return client(await readFile(file, "utf8"));
 }
 
 export async function runtimeToken(response) {

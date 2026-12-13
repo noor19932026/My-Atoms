@@ -1,4 +1,5 @@
 import { author } from "@/lib/session";
+import { features } from "@/lib/features";
 import { conversation } from "@/lib/dialogue";
 import * as store from "@/lib/store";
 
@@ -19,6 +20,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
 
   return Response.json({
     project,
+    capabilities: features(),
+    protection: store.protection(id),
     deployment: store.getDeployment(project),
     files,
     versions: versions.map((v) => ({
@@ -31,7 +34,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     runs,
     history: conversation(project, runs, versions),
     proposal: store.pendingReview(id),
-    diagnostics: store.diagnostics(id),
+    diagnostics: features().diagnostics ? store.diagnostics(id) : [],
     events: runs.length ? store.getEvents(runs[runs.length - 1].id) : [],
     balance: store.getBalance(owner),
   });

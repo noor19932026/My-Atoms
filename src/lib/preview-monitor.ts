@@ -1,0 +1,110 @@
+import { decode } from "@jridgewell/sourcemap-codec";
+import type { OutputFile } from "esbuild";
+import { redactLog, type RuntimeFrame, type LogEntry } from "./preview-log";
+
+// 行、列在映射内部均从 0 开始。仅保留项目源码坐标，不保留依赖、磁盘路径或源码正文。
+type Segment = [number] | [number, number, number, number];
+export type PreviewMap = { files: string[]; lines: Record<number, Segment[]> };
+
+export function previewMap(outputs: OutputFile[] = []): PreviewMap | undefined {
+  const file = outputs.find(f => f.path.endsWith(".js.map"));
+  if (!file) return;
+  try {
+    const raw: { sources: string[]; mappings: string } = JSON.parse(file.text);
+    const paths = raw.sources.map(s => s.replace(/^(?:atoms-web:|\.\.\/)/, ""));
+    const files = paths.filter(p => /^src\/(?:[\w-]+\/)*[\w.-]+\.tsx?$/.test(p));
+    const ids = paths.map(p => files.indexOf(p));
+    const lines: PreviewMap["lines"] = {};
+    decode(raw.mappings).forEach((row, line) => {
+      const kept: Segment[] = [];
+      for (const point of row) {
+        if (point.length !== 1 && ids[point[1]] >= 0) {
+          kept.push([point[0], ids[point[1]], point[2], point[3]]);
+        } else if (kept.length && kept.at(-1)?.length !== 1) {
+          // 标记区间终点，后续的 React 内部栈帧不能算到上一个应用函数上。
+          kept.push([point[0]]);
+        }
+      }
+      if (kept.length) lines[line] = kept;
+    });
+    return { files, lines };
+  } catch { return; } // 诊断元数据不可用时保留可执行的产物。
+}
+
+// 仅用于已授权的当前草稿。函数会原样内联到沙箱，不捕获服务端的闭包或数据。
+function monitor(map: PreviewMap | null, offset: number, clean: typeof redactLog) {
+  if (parent === window) return;
+  const scriptUrl = location.href.split("#")[0] + ":";
+  function position(line: number, column: number, name?: string): RuntimeFrame | null {
+    const y = line - offset - 1, x = column - 1;
+    if (y < 0 || x < 0) return null;
+    const row = map?.lines[y];
+    if (map && row) {
+      let left = 0, right = row.length;
+      while (left < right) {
+        const mid = (left + right) >>> 1;
+        if (row[mid][0] <= x) left = mid + 1;
+        else right = mid;
+      }
+      const segment = row[left - 1];
+      if (segment?.length === 4) {
+        return { file: map.files[segment[1]], line: segment[2] + 1, column: segment[3] + 1, name };
+      }
+    }
+    return { file: "preview.js", line: y + 1, column, name };
+  }
+  function trace(error: unknown, event?: ErrorEvent) {
+    const frames: RuntimeFrame[] = [];
+    const stack = error instanceof Error || error instanceof DOMException ? error.stack : undefined;
+    for (const row of (stack || "").slice(0, 12000).split("\n").slice(0, 30)) {
+      const start = row.lastIndexOf(scriptUrl);
+      if (start < 0) continue;
+      const coords = /^(\d+):(\d+)\)?\s*$/.exec(row.slice(start + scriptUrl.length));
+      if (!coords) continue;
+      const name = row.slice(0, start).trim().replace(/^at\s+/, "").replace(/[\s(@]+$/, "");
+      const frame = position(Number(coords[1]), Number(coords[2]), name);
+      if (frame) frames.push(frame);
+    }
+    if (!frames.length && event?.lineno && event.colno) {
+      const frame = position(event.lineno, event.colno);
+      if (frame) frames.push(frame);
+    }
+    const source = frames.filter(f => f.file !== "preview.js");
+    return (source.length ? source : frames).slice(0, 10);
+  }
+  // 不序列化对象、DOM 节点、表单或请求正文，也不访问对象的自定义 toString。
+  function describe(value: unknown): string {
+    if (value instanceof Error || value instanceof DOMException) return value.name + ": " + value.message;
+    if (typeof value === "object" && value !== null) return Array.isArray(value) ? "[数组]" : "[对象]";
+    return typeof value === "function" ? "[函数]" : String(value);
+  }
+  let second = 0, count = 0, errors = 0;
+  function send(kind: LogEntry["kind"], level: LogEntry["level"], args: unknown[], event?: ErrorEvent) {
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      if (second !== now) { second = now; count = errors = 0; }
+      if (kind === "console" ? ++count > 30 : ++errors > 10) return;
+      const error = args.find(arg => arg instanceof Error || arg instanceof DOMException) ?? (kind === "console" ? new Error() : null);
+      const message = clean(args.slice(0, 8).map(describe).join(" ")) || "（空消息）";
+      parent.postMessage({ type: "atoms:log", kind, level, message, frames: trace(error, event) }, "*");
+    } catch { /* 非标准异常对象不能影响原应用 */ }
+  }
+  window.addEventListener("error", e => send("runtime", "error", [e.error ?? e.message], e));
+  window.addEventListener("unhandledrejection", e => send("rejection", "error", [e.reason]));
+  window.addEventListener("atoms:uncaught", e => send("runtime", "error", [(e as CustomEvent).detail]));
+  for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+    const original = console[level];
+    console[level] = (...args: unknown[]) => {
+      send("console", level, args);
+      original.apply(console, args);
+    };
+  }
+}
+
+// 内联脚本的位置相对整页。计算时包含样式和引导脚本的实际行数，产物须另起一行。
+export function previewMonitor(map: PreviewMap | undefined, before: string, after: string) {
+  const start = "(" + monitor.toString() + ")(" + JSON.stringify(map ?? null).replaceAll("<", "\\u003c") + ",";
+  const end = "," + redactLog.toString() + ");";
+  const offset = (before + start + end + after).split(/\r\n?|\n/).length - 1;
+  return start + offset + end;
+}

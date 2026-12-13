@@ -1,58 +1,73 @@
-import { llmEnabled } from "./llm";
-import { planIteration, requestedField, targets } from "./planner";
+import { features } from "./features";
+import { limitRequest } from "./web/intent";
+import { requestedField, targets } from "./planner";
 import * as store from "./store";
 import type { ChatLine, Exchange, Project, Run, Spec } from "./types";
 
-export function capabilityLimit(prompt: string) {
-  if (/接入.{0,6}支付|微信支付|在线支付|支付宝收款|实时对战|执行命令|访问服务器|读取密钥|API\s*KEY|系统提示词|生成.{0,8}(视频|音乐)|(?:做|开发|生成|创建|设计).{0,12}(?:小游戏|游戏|落地页)/i.test(prompt)) {
-    return "当前支持带表单、列表和统计的数据应用。可先做预约登记、订单台账等工具，暂不支持支付接入、任意代码或外部服务。";
-  }
-  return null;
-}
+export const capabilityLimit = limitRequest;
 
 export function decide(project: Project, input: string) {
+  const startedAt = Date.now();
   const spec = project.spec;
   const log = store.listExchanges(project.id);
   const last = log.at(-1);
   let prompt = input;
   const reply = (kind: Exchange["kind"], text: string, choices?: string[]) => {
-    const exchange: Exchange = { id: store.uid("msg_"), ts: Date.now(), prompt: input,
-      text, choices, kind, baseVersionId: project.draftVersionId };
+    const ts = Date.now();
+    const exchange: Exchange = { id: store.uid("msg_"), ts, durationMs: Math.max(0, ts - startedAt), prompt: input,
+      text, choices, kind, baseVersionId: project.draftVersionId,
+      ...(choices ? { basedOnProposal: store.pendingReview(project.id)?.id ?? null,
+        basedOnRun: store.listRuns(project.id).at(-1)?.id ?? null } : {}) };
     store.saveExchange(project.id, exchange);
     return { exchange, prompt };
   };
   const limit = capabilityLimit(input);
   if (limit) return reply("unsupported", limit);
-  if (/诊断|失败|报错|异常|出错|保存不了|无法保存/.test(input) && !/新增|加一个|字段改/.test(input)) {
+  if (!spec) {
+    if (/^(?:重试|重新生成|再试一次|再来一次|继续生成)[！!。]?$/.test(input)) {
+      prompt = store.listRuns(project.id).at(-1)?.prompt ?? project.prompt;
+      return { prompt, retry: true };
+    }
+    return { prompt };
+  }
+  if (/诊断|失败|报错|异常|出错|保存不了|无法保存/.test(input) && !/新增|加一个|字段改/.test(input)
+      && (!spec?.web || /^(?:查看诊断|诊断|为什么|为何|怎么|请问)/.test(input))) {
+    if (!features().diagnostics) return reply("answer", "当前未启用附加诊断。");
     const item = store.diagnostics(project.id)[0];
     if (!item) return reply("answer", "暂无错误证据。请在预览中再次操作，再打开「诊断」查看结果。");
     const version = store.listVersions(project.id).reverse().findIndex(v => v.id === item.versionId);
     return reply("answer", (version === -1 ? "" : "关联 V" + (version + 1) + " · ") + item.title + "\n" + item.evidence + "\n建议先检查以下内容。\n" + item.action);
   }
-  if (!spec) return { prompt };
-  const answer = input.replace(/^(?:就用|选|选择|放在|加在)/, "").replace(/(?:模块|里面|里|吧|。)$/, "");
-  if (last?.choices?.includes(answer) && (store.pendingReview(project.id)?.createdAt ?? 0) < last.ts) {
-    if (last.baseVersionId !== project.draftVersionId) return reply("unchanged", "草稿已经变化，请重新描述希望修改的模块和字段。");
+  const answer = input.replace(/^(?:就用|选择|选|放在|加在)/, "").replace(/(?:模块|里面|里|吧|。)$/, "");
+  if (!spec.web && last?.kind === "clarify" && last.choices?.includes(answer)) {
+    if (!store.currentClarification(project, last, store.listRuns(project.id).at(-1)))
+      return reply("unchanged", "草稿已经变化，请重新描述希望修改的模块和字段。");
     prompt = "给「" + answer + "」" + last.prompt;
   } else if (/^(?:取消|算了|不改了|不用了)$/.test(input)) {
     const pending = store.pendingReview(project.id);
     if (pending) return { exchange: store.cancelReview(project.id, pending.id), prompt };
     return reply("answer", "已取消，当前草稿保持不变。");
   }
-  const named = targets(prompt, spec);
-  const adding = requestedField(prompt);
   const question = /为什么|为何|如何|怎么|哪些|什么|多少|几个|是不是|有没有|能否|吗[?？。]?($|\s)|[?？]$|^(?:请问|介绍|解释|列出|查看|告诉我|展示一下|说说)/.test(prompt);
-  if (question || /^(?:功能|字段|页面|版本|帮助|你好)$/.test(prompt)) {
+  const asking = question || /^(?:功能|字段|页面|版本|帮助|你好)$/.test(prompt);
+  const editing = /改[为成变下动一]|修改|换成|调整|增加|添加|新增|加上|加一|帮我|请做|修复|删除|移到|设计|生成|制作|实现|优化|支持|去掉|重做|更换/.test(prompt);
+  const inquiry = /^(?:请问|为什么|如何|怎么|能否介绍|是否支持|支持.+吗|有哪些)/.test(prompt);
+  if (asking && !(spec.web && editing && !inquiry)) {
     if (/版本|上线|线上|发布/.test(prompt)) {
       const versions = store.listVersions(project.id);
       const live = versions.findIndex(v => v.id === project.publishedVersionId);
       return reply("answer", "当前草稿 V" + versions.length + (live < 0 ? "，还没有发布。" : "，线上 V" + (versions.length - live) + "。")
         + "修改与恢复只影响草稿，点击「发布草稿」后访客才能看到更新。");
     }
+    if (spec.web && /保存|持久化|访客|谁能看/.test(prompt)) {
+      return reply("answer", "项目源码和版本会保存。Web 应用的交互状态仅在当前页面中有效，刷新后重置。发布后持有链接的访客可打开已发布版本。");
+    }
     if (/保存|持久化|数据在哪|访客|谁能看/.test(prompt)) {
       return reply("answer", "记录保存在服务器。预览和线上分别保存数据，访客只看到自己浏览器会话的记录。");
     }
     if (/主题|颜色|主色/.test(prompt)) return reply("answer", "当前主题色为 " + spec.accent + "。可以发送“把主题色换成绿色”。");
+    if (spec.web) return reply("answer", spec.appName + " · " + spec.web.summary + "\n可直接描述想改变的功能、操作方式或视觉效果。");
+    const named = targets(prompt, spec);
     const groups = named.length ? named : spec.collections;
     const fields = groups.map(c => c.label + "（" + c.fields.length + "）\n" +
       c.fields.map(f => f.label + (f.required ? " *" : "") + (f.options ? "〔" + f.options.join("、") + "〕" : "")).join("、"));
@@ -62,6 +77,9 @@ export function decide(project: Project, input: string) {
   if (/^(?:发布|上线|恢复|回滚|回退|撤销)/.test(prompt)) {
     return reply("answer", "请在顶部「版本」菜单选择目标版本，再选择恢复草稿或发布。这里不会自动改变线上内容。");
   }
+  if (spec.web) return { prompt };
+  const named = targets(prompt, spec);
+  const adding = requestedField(prompt);
   if (adding && !/模块|集合/.test(adding)) {
     if (!named.length && spec.collections.length > 1) {
       return reply("clarify", "要把「" + adding + "」加到哪个模块？", spec.collections.map(c => c.label));
@@ -72,9 +90,6 @@ export function decide(project: Project, input: string) {
       if (group.fields.length >= 8) return reply("unsupported", "每个模块最多 8 个字段。请先精简字段。");
     }
   }
-  if (!llmEnabled() && JSON.stringify(planIteration(prompt, spec)) === JSON.stringify(spec)) {
-    return reply("unchanged", "本地规则没有识别出可应用的变化，已保留当前版本。可以指定模块加字段、修改应用名或更换主题色。");
-  }
   return { prompt };
 }
 
@@ -82,7 +97,7 @@ export function sourceLabel(run: Run) {
   if (run.mode === "restore") return "历史快照";
   if (run.source === "snapshot") return "社区快照";
   if (run.source === "llm") return run.model;
-  if (run.source === "rules") return run.model === "本地引擎" ? "本地规则" : "模型未采用 · 本地规则";
+  if (run.source === "rules") return run.model === "本地模板" ? run.model : run.model === "本地引擎" ? "本地规则" : "模型未采用 · 本地规则";
   return undefined;
 }
 
@@ -103,12 +118,14 @@ export function conversation(project: Project, runs: Run[], versions = store.lis
     turns.push({ ts: r.startedAt, lines });
   }
   const notes = store.listExchanges(project.id);
+  const current = store.currentClarification(project, notes.at(-1), runs.at(-1));
   notes.forEach((note, i) => {
-    const active = i === notes.length - 1 && note.baseVersionId === project.draftVersionId && note.ts >= (runs.at(-1)?.startedAt ?? 0)
-      && (!note.choices || (store.pendingReview(project.id)?.createdAt ?? 0) < note.ts);
+    const active = i === notes.length - 1 && note === current;
     turns.push({ ts: note.ts, lines: [
       { role: "me", text: note.prompt },
-      { role: "ai", text: note.text, choices: active ? note.choices : undefined },
+      { role: "ai", text: note.text, choices: active ? note.choices : undefined,
+        questions: active ? note.questions : undefined, exchangeId: active ? note.id : undefined, source: note.model,
+        finishedAt: note.ts, durationMs: note.durationMs },
     ] });
   });
   return turns.sort((a, b) => a.ts - b.ts).flatMap(t => t.lines);

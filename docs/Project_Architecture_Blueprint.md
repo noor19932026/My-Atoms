@@ -1,10 +1,12 @@
 # My-Atoms A0.5 核心扩展机制与模块化架构
 
+当前 Web 生成工作依照[三小时交付计划](web-sprint.md)，长期方向见[通用引擎设计](universal-app-engine.md)。下文记录数据应用扩展机制，继续保留宿主授权和事务复核。
+
 2026-12-13 · 设计稿 · 基线 `c75af86` · [产品需求](requirements.md) · [开发与验收](development-plan.md) · [P1 实测记录](p1.md)
 
 **决策**　采用模块化单体，保留当前单实例部署和已有 API。核心负责身份、流程、确认与最终写入，受信任的内置模块通过三种接口参与工作。流程检查能阻止特定操作，工具只在被调用时运行，事件处理器只观察已经发生的事实。第一批迁移现有的提案分析、版本对比与诊断。
 
-**状态**　下文第 1 节描述现有实现。其余章节定义待落地的接口和迁移办法。A0.5 建立最小机制，A1 用 P1 的三个能力验证接入。A2 保护规则、A3 自动验收、A4 模拟数据分别交付。B、C 仅预留接入位置。
+**状态**　A0.5 框架已经完成，E01–E04 契约测试通过。A1 修改影响分析、A2 数据应用保护已接入。第 1 节给出当前调用关系，其余章节保留目标接口和迁移设计。业务范围见[功能现状](feature-status.md)。
 
 ## 1. 现有调用关系
 
@@ -14,11 +16,13 @@
 flowchart LR
   W[Workspace] --> R[项目路由]
   R --> O[orchestrator]
-  O --> D[review.compareSpecs]
+  O --> D[analyzeChange] --> A[change-analysis 检查器]
+  O --> I[inspectRules] --> B[protection 检查器]
+  R --> I
   O --> S[store]
-  O --> G[codegen 与 builder]
+  O --> G[数据应用生成与构建]
+  O --> H[Web 源码生成与构建]
   O --> X[diagnosis]
-  X --> S
   R --> T[review.compareVersions]
   R --> S
   S --> P[(平台元数据)]
@@ -28,12 +32,17 @@ flowchart LR
 
 | 已有行为 | 代码入口 | 改造时需要保留的事实 |
 |---|---|---|
-| 需求规划与选择 | [dialogue.ts](../src/lib/dialogue.ts)、[orchestrator.ts](../src/lib/orchestrator.ts)、[revise.ts](../src/lib/revise.ts) | 问答、澄清和无变化返回对话记录。迭代先保存服务端候选，确认不再请求模型。当前提案使用 `compareSpecs`，提交摘要另用 `diffSummary` |
+| 需求规划与选择 | [dialogue.ts](../src/lib/dialogue.ts)、[orchestrator.ts](../src/lib/orchestrator.ts)、[revise.ts](../src/lib/revise.ts) | 问答、澄清和无变化返回对话记录。迭代先保存服务端候选，确认不再请求模型。提案与确认通过 `analyzeChange` 复核。`diffSummary` 与版本对比复用 `describeChanges` |
 | 确认、构建、发布 | [提案接口](../src/app/api/projects/%5Bid%5D/proposals/%5BproposalId%5D/route.ts)、[store.ts](../src/lib/store.ts) | `saveReview` 保存影响统计与指纹。`beginRun` 和 `commitVersion` 两次复查。`publish` 独立核对预期部署和产物，恢复不走常规代码生成 |
-| 对比和诊断 | [review.ts](../src/lib/review.ts)、[diagnosis.ts](../src/lib/diagnosis.ts)、[诊断接口](../src/app/api/projects/%5Bid%5D/diagnostics/route.ts) | 版本对比只读。诊断分类依赖构建和存储错误，部分诊断写入与任务终态耦合。手动解释另计模型调用 |
+| 对比和诊断 | [review.ts](../src/lib/review.ts)、[diagnosis.ts](../src/lib/diagnosis.ts)、[诊断接口](../src/app/api/projects/%5Bid%5D/diagnostics/route.ts) | 版本对比只读。诊断与比较仍直接调用。故障分类及附加诊断的写入已有隔离，避免干扰任务终态 |
 | 界面与事件 | [Workspace.tsx](../src/components/Workspace.tsx)、[ReviewPanels.tsx](../src/components/ReviewPanels.tsx)、[PreviewPane.tsx](../src/components/PreviewPane.tsx) | 工作台直接选择面板、提交命令、同步项目和订阅事件。预览错误只作为作者侧线索 |
 
-P1 已用 `sampleBatchId` 区分统计来源，但还没有工作台批次管理。已有编译检查及仓库脚本也不等同于每次生成的业务验收报告。
+**代码与验收边界**
+
+- [注册表](../src/lib/extensions/registry.ts)和[执行器](../src/lib/extensions/runner.ts)按授权复制、冻结输入并校验输出。两个[业务检查器](../src/lib/modules/checks.ts)分别装配，静态清单由服务端决定。项目规则独立保存，暂未提供租户级插件管理。
+- [编排器](../src/lib/orchestrator.ts)在事务外检查，存储层在写入时复核版本和规则修订号。实际执行器的事务探针仍固定返回 `false`。已接入的阶段为 `afterPlan`、`beforeBuild`、`beforeCommit`、`beforeRestore` 和 `beforePublish`，尚无独立的 `afterBuild` 调用。
+- [契约测试](../scripts/test-extensions.mjs)验证工具停用、事务内拒绝和观察者故障隔离。业务尚未调用 `executeTool` 和 `notify`。去重只覆盖单实例在途事件和最近 1024 条事件，跨重启仍须由宿主保证幂等。
+- [对比接口](../src/app/api/projects/%5Bid%5D/compare/route.ts)已校验作者与版本归属，但尚未检查停用开关。[诊断接口](../src/app/api/projects/%5Bid%5D/diagnostics/route.ts)已校验开关。对比与诊断工具化、统一装配和四种开关组合回归见[开发计划](development-plan.md)。
 
 ## 2. 职责与依赖方向
 
@@ -72,17 +81,20 @@ flowchart TB
 
 ### 建议目录与静态装配
 
-以下路径用于后续实施。本轮不创建源码目录，也不整体搬迁 `src/lib`。
+已落地的文件和待迁移的能力如下。
 
 ```text
 src/lib/extensions/
   contracts.ts       只读输入、公开结果和有限操作类型
-  registry.ts        唯一装配入口，导入已审查的内置实现
-  runner.ts          按阶段执行、检查输出、计时、取消和错误归类
-src/modules/
-  change-analysis/   P1 影响分析
-  comparison/        P1 版本对比
-  diagnostics/       P1 诊断事件与解释工具
+  registry.ts        注册校验、排序、必检清单与查询
+  runner.ts          按阶段执行、校验输出、计时、取消和错误归类
+src/lib/modules/
+  index.ts           检查器对外入口
+  checks.ts          影响分析和保护检查器装配
+  rules.ts           规则解析、冲突识别和保留受保护内容
+src/lib/
+  review.ts          结构和文件比较，待抽取只读工具
+  diagnosis.ts       诊断分类，待迁移到事件处理器
 src/components/
   Workspace.tsx      工作台、会话同步与任务状态
   ReviewPanels.tsx   保留已有界面，逐步提取面板注册信息
@@ -101,11 +113,12 @@ src/components/
 3. 按固定阶段和显式顺序串行执行，同序按 ID 排序。每次请求得到独立上下文，同一请求不在中途切换实现。替换实现时保留 ID 与接口版本，运行相同契约用例。
 4. A0.5 用测试替身验收机制，A1 再逐项切换 P1 实现。A2、A3 上线时将相应检查写入宿主策略。已生效的保护规则和必检要求必须保留，不能通过关闭模块解除。
 
-**首批装配示例**　以下标识用于后续实现。诊断事件与手动解释各自注册，便于分别测试和停用。
+**装配目标**　目前已装配 `change-analysis` 和 `protection`，表中其余模块为拟迁移项。
 
 | 模块 ID | kind | 触发条件 | 最小权限 |
 |---|---|---|---|
 | `change-analysis` | `check` | `afterPlan`，修改已存在的草稿，必检 | 读取规范化差异 |
+| `protection` | `check` | 已生效的项目规则约束修改、恢复和发布 | 读取候选结构及规则 |
 | `version-compare` | `tool` | 作者调用 `compare` | 读取指定的两个快照 |
 | `diagnostic-events` | `observer` | `onRunFailure / onRuntimeError / onPlanningFallback` | 读取一条脱敏事件 |
 | `diagnostic-explain` | `tool` | 作者调用 `explain` | 读取一条已授权诊断，按预算请求一次脱敏分析 |

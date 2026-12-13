@@ -13,12 +13,17 @@ const identity = z.object({
   requestId: id, projectId: id, baseVersionId: id.optional(), proposalId: id.optional(),
   runId: id.optional(), targetVersionId: id.optional(), deploymentId: id.optional(),
 });
+const fieldType = z.enum(["text", "textarea", "number", "date", "select", "boolean"]);
+const rules = z.array(z.object({
+  id, collection: id, field: id.optional(), fieldType: fieldType.optional(),
+  kind: z.enum(["exists", "required", "type"]), label: message,
+}).refine(r => r.kind === "exists" || (r.field && (r.kind !== "type" || r.fieldType))));
 const spec = z.object({
   appName: message, tagline: z.string(), accent: id,
   collections: z.array(z.object({
     name: id, label: message,
     fields: z.array(z.object({
-      name: id, label: message, type: z.enum(["text", "textarea", "number", "date", "select", "boolean"]),
+      name: id, label: message, type: fieldType,
       required: z.boolean().optional(), options: z.array(z.string()).optional(),
     })),
   })),
@@ -80,8 +85,11 @@ function freeze<T>(value: T, depth = 0): T {
 function selectInput(keys: readonly Capability[], input: CheckInput & ToolCommand, projectId: string) {
   const selected: CheckInput & ToolCommand = {
     ...(keys.includes("candidate") && { candidate: spec.parse(input.candidate) }),
+    ...(keys.includes("rules") && { rules: rules.parse(input.rules) }),
     ...(keys.includes("changes") && { changes: changes.parse(input.changes) }),
-    ...(keys.includes("diagnostic") && { diagnostic: observation.extend({ id }).strip().parse(input.diagnostic) }),
+    ...(keys.includes("diagnostic") && { diagnostic: observation.extend({
+      id, stage: z.enum(["构建", "预览", "规划"]).optional(),
+    }).strip().parse(input.diagnostic) }),
     ...(keys.includes("snapshots") && { snapshots: z.object({ from: snapshot, to: snapshot }).parse(input.snapshots) }),
   };
   const pair = selected.snapshots;

@@ -1,38 +1,87 @@
-# Repository Guidelines
+# 项目协作指南
 
-## Project Structure
+## 当前笔试优先级
 
-Atoms Mini turns a prompt into a working React application. Start in `src/lib/orchestrator.ts` to trace a generation run. The planner produces a structured spec, `codegen.ts` generates source files, and `builder.ts` checks the result with esbuild.
+**本轮优先跑通真实用户流程。** 用户能在平台讨论需求、确认方案、由真实模型开发和修改应用、操作预览，再主动发布并分享给独立访客。保留直接开发入口。先修复阻断这条流程的问题。租户隔离增强、用户项目 GitHub 托管和独立工程导出等八项已列入[笔试后待办](docs/development-plan.md#笔试后待办)，本轮不启动，不影响现有权限和隔离检查。
 
-- `src/app/` contains Next.js pages, API routes, and global styles in `globals.css`. The workspace lives under `w/[slug]/` and published apps under `p/[slug]/`.
-- `src/components/` contains the workspace, code editor, and preview UI.
-- `src/lib/store.ts` persists SQLite databases under `.data/` by default. Set `ATOMS_DATA_DIR` to isolate test data.
-- `scripts/` contains integration checks and demo seed scripts.
+先读 [三小时交付计划](docs/web-sprint.md)。新项目优先实现自然语言创建和继续修改可交互的 H5 游戏、网站和 Web 工具。保留旧数据应用与版本流程。四个会话共享工作区，按计划中的文件所有权协作，保留未提交改动。需求讨论、方案重整、创建和代码修改均须调用已配置的真实模型。取消、重放、恢复已保存的版本不重复调用模型。
 
-## Development Commands
+### 部署与并发验收
 
-- `npm ci` installs dependencies from `package-lock.json`.
-- `npm run dev` starts the development server at `http://localhost:3000`.
-- `npm run typecheck` checks strict TypeScript without emitting files.
-- `npm run build` creates a production build. Stop the development server before running `npm start` to serve the build on the same port.
+- [产品需求文档 §1.1](docs/requirements.md#11-单机部署的并发容量与验收) 说明服务器容量和双用户验收标准。P0 目标是两位作者各自并行开发一个项目，验证源码、对话和业务数据相互隔离。全站共享两个开发名额，实际容量待部署后验证。
+- [开发计划与验收清单](docs/development-plan.md) 列出 P0 部署与公网验收步骤，包括在 3098 端口启用新版和真实模型、核对 `ATOMS_CONCURRENCY=2`、验证访客分享链接。自动排队、用户级模型限额和更高并发压测列入 P1。
 
-## Coding Style
+## 功能现状与延展能力
 
-Use two-space indentation, double quotes, and semicolons. Name React components in PascalCase (`PreviewPane.tsx`) and library modules in lowercase (`planner.ts`). Use camelCase for functions and variables. Prefer `import type` for types and `@/` for imports rooted at `src/`.
+[Atoms Mini 功能现状与延展能力](docs/feature-status.md) 汇总已实现的用户体验改进、适用范围和待验收项，按 A、B、C 三个方向列出尚未实现或暂缓的能力，并提供需求保护、异常修复和方案切换的复核步骤。
 
-`npm run lint` invokes `next lint`, but the repository has no ESLint configuration or formatter. Follow the surrounding code.
+[A0.5 架构与接入进度](docs/Project_Architecture_Blueprint.md#1-现有调用关系)区分框架契约测试和真实业务接入。修改影响分析与数据应用需求保护已使用检查器。对比、诊断和事件派发的迁移进度见[开发计划](docs/development-plan.md#3-a1--迁移-p1-并复验影响分析)。
 
-## Testing
+## 本阶段产品范围与交付标准
 
-Run `node scripts/smoke.mjs` in a second terminal with the server running. It creates a project, writes records, and exercises preview, publishing, revision, and rollback. Use Node 24. After `npm run build`, run `npm run test:m1` for offline checks against a temporary server and isolated data.
+**暂缓开发自定义全栈业务系统和大型多人在线应用。** 本阶段不为生成的应用新增任意服务端程序、自定义后端部署或大规模实时联机能力。继续维护平台自身的多用户、多项目隔离，以及已有数据应用的存储、授权、版本和发布能力。
 
-Set `ATOMS_LLM_DISABLED=1` before starting the server for repeatable offline checks. For model changes, enable the configured model and run `node scripts/test-ai.mjs` and `node scripts/test-tolerance.mjs`. Name new checks `scripts/test-<behavior>.mjs`. No test framework or coverage threshold is configured.
+保留以下五类应用。按用户要完成的操作选择生成方式，逐类验收实际可用的成品。
 
-## Commits and Pull Requests
+| 应用类型 | 代表性验收场景 |
+|---|---|
+| H5 单机游戏 | 玩家能开始游戏、控制角色、获得反馈、结束并重开。修改计分板位置后，原有速度和操作仍有效。 |
+| 网站、作品集和落地页 | 访客能导航、筛选作品、查看和关闭详情。修改标题和主题后，桌面与手机均可正常浏览。 |
+| Web 交互工具 | 用户输入或操作后得到可核对的结果。例如将番茄钟从 25 分钟改为 15 分钟后，暂停、继续和重置仍有效。 |
+| 数据管理类应用 | 用户能新增、查询、编辑、删除记录，刷新后数据保留。按对话调整字段时保留原有记录，验证项目与访客隔离。 |
+| 未预置的通用前端应用 | 用真实模型按需求生成源码，再基于当前版本修改功能。例如给字数统计工具增加非空行统计，验证计数和清空仍可用。 |
 
-The sole commit uses `feat:` followed by a Chinese summary. Follow that concise pattern with a suitable prefix such as `fix:` or `docs:`.
+### 交付验收
 
-Describe the behavior change, link related issues, and list checks run. Include screenshots for visible workspace or preview changes. Keep credentials and generated project data out of commits.
+1. 从自然语言需求创建可运行的首版。关键需求不明确时先澄清，不能把游戏、网站或工具替换成登记表或静态占位页。
+2. 在同一项目继续对话，展示修改方案。用户确认后再生成新版本，复测新增功能和要求保留的行为。取消或失败时保留原草稿和已发布版本。
+3. 在浏览器中实际操作核心流程。经用户明确发布后，用独立访客会话打开发布链接，核对版本和主要功能。区分本地验收与公网交付。
+4. 记录需求、修改指令、生成来源、实测结果和未通过项。仅编译成功、展示截图或使用模拟响应均不足以认定交付。未配置模型、服务不可用或结果校验未通过时明确说明，不回退到本地模板、预制项目或假数据。
+
+### 真实模型与方案切换
+
+- 产品入口保留「直接开发」和「需求讨论」。未完成或已过期的方案不能确认。更换目标时重新整理最新需求，旧对话只作历史展示，不能将旧方案的题材、界面、验收标准带入新产品。
+- 首页、项目列表与社区仅展示真实用户创建或明确分享的项目。不内置示例项目、模板试用、演示行或模拟积分展示。
+- 游戏、网站、工具与通用 Web 应用分别维护 src/lib/web/directions 下的生成和讨论指导。指导仅描述质量与交互要求，禁止嵌入固定成品。
+- 离线测试仅检查缺少模型时的拒绝行为、数据库一致性、编译与已有版本兼容性。真实验收须使用可追溯模型调用，隔离数据目录并实际操作生成结果，不得把测试夹具当成交付证据。
+
+## 项目结构
+
+从 `src/lib/orchestrator.ts` 可以追踪生成任务。需求讨论由 `src/lib/design/` 处理。Web 应用在 `src/lib/web/` 中生成和编译源码。数据应用按结构化方案由 `codegen.ts` 生成源码，再由 `builder.ts` 调用 esbuild 检查。
+
+- `src/app/` 存放 Next.js 页面、API 路由和全局样式 `globals.css`。作者工作台位于 `w/[slug]/`，已发布的应用位于 `p/[slug]/`。
+- `src/components/` 存放工作台、代码编辑器和预览组件。
+- `src/lib/store.ts` 默认将 SQLite 数据库保存在 `.data/`。测试时用 `ATOMS_DATA_DIR` 指定独立目录。
+- `scripts/` 存放集成测试和浏览器验收脚本。
+
+## 开发命令
+
+使用 Node.js 24。
+
+- `npm ci` 按 `package-lock.json` 安装依赖。
+- `npm run dev` 启动开发服务，默认地址为 `http://localhost:3000`。
+- `npm run typecheck` 执行 TypeScript 严格类型检查，不生成文件。
+- `npm run build` 构建生产版本。使用 `npm start` 启动时，先确认同一端口未被开发服务占用。
+
+## 编码规范
+
+- 使用两个空格缩进、双引号和分号。
+- React 组件使用大驼峰命名，如 `PreviewPane.tsx`。库模块使用小写文件名，如 `planner.ts`。函数和变量使用小驼峰命名。
+- 导入类型优先使用 `import type`。从 `src/` 根目录导入时优先使用 `@/`。
+- `npm run lint` 调用 `next lint`。项目未配置 ESLint 或统一格式化工具，修改时沿用周边代码风格。
+
+## 测试
+
+- 离线回归前设置 `ATOMS_LLM_DISABLED=1`。完成生产构建后运行 `npm run test:m1`，脚本使用临时服务和独立数据目录。加上 `-- --browser` 可运行浏览器检查。
+- 冒烟测试会创建项目、写入记录并验证预览、发布、修改和回滚。启动独立测试服务后，在另一终端运行 `node scripts/smoke.mjs`。
+- 真实模型验收会消耗额度。获得授权后，在启用模型的隔离环境中验证。数据应用运行 `node scripts/test-ai.mjs` 和 `node scripts/test-tolerance.mjs`。Web 应用按类型选择 `scripts/test-live-*.py`，参数见[运行验证](README.md#运行验证)。
+- 新增脚本按测试行为命名，如 `scripts/test-<behavior>.mjs`。项目未统一指定测试框架或覆盖率门槛。
+
+## 代码提交与合并请求
+
+- 提交标题使用 `feat:`、`fix:` 或 `docs:` 等前缀，后接简短的中文摘要。
+- 合并请求说明行为变化，关联相关问题并列出已执行的检查。工作台或预览界面有可见变化时附截图。
+- 禁止提交凭据和用户生成的项目数据。
 
 ## 开发进度记录
 

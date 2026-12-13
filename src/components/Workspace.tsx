@@ -4,15 +4,25 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodePane from "./CodePane";
 import PreviewPane from "./PreviewPane";
+import { usePreviewLogs } from "./usePreviewLogs";
+import type { RuntimeFrame, RuntimeLog } from "@/lib/preview-log";
 import type { ChatLine, Diagnostic, Project, Run, RunEvent } from "@/lib/types";
+import type { Conflict, Protection } from "@/lib/protection-types";
 import type { Proposal } from "@/lib/review";
+import { ConflictList, ProtectionCard, ProtectionDrawer, type ProtectionAction } from "./ProtectionPanel";
+import HistoryPreview from "./HistoryPreview";
 import { ComparePanel, DiagnosticPanel, ProposalCard, type ReviewAction } from "./ReviewPanels";
-import { STATUS, TaskSteps, VersionCard, linkResults } from "./RunHistory";
+import { STATUS, RequestFeedback, TaskSteps, VersionCard, linkResults } from "./RunHistory";
 import type { VersionLite } from "./RunHistory";
+import { MessageFooter, UserMessage } from "./MessageFooter";
 import { Icon, Mark } from "./StudioIcons";
 import StudioDialog from "./StudioDialog";
 import ShareDialog from "./community/ShareDialog";
+import CopyLink from "./community/CopyLink";
+import { webLabels, webOrigin } from "./WebShowcase";
 import { projectTitle, rememberProject } from "./studioState";
+import { shouldPlan } from "@/lib/design/intent";
+import { AnswerActions, Questions, useAnswers } from "./design/Question";
 
 const TERMINAL = new Set(["ready", "failed", "cancelled", "deployed"]);
 const tools = [
@@ -28,33 +38,53 @@ export default function Workspace(props: {
   initialRuns: Run[];
   initialHistory: ChatLine[];
   initialProposal: Proposal | null;
+  capabilities: { compare: boolean; diagnostics: boolean };
   initialDiagnostics: Diagnostic[];
   modelEnabled: boolean;
   initialEvents: RunEvent[];
-  initialBalance: number;
   initialPreviewUrl: string | null;
 }) {
   const [project, setProject] = useState(props.project);
+  const web = project.spec?.web;
+  const dataApp = !!project.spec && !web;
   const [files, setFiles] = useState(props.initialFiles);
   const [versions, setVersions] = useState(props.initialVersions);
   const [run, setRun] = useState(props.initialRun);
   const [events, setEvents] = useState(props.initialEvents);
   const eventCursor = useRef({ runId: props.initialRun?.id, seq: props.initialEvents.at(-1)?.seq ?? 0 });
   const refreshId = useRef(0);
-  const [balance, setBalance] = useState(props.initialBalance);
   const [messages, setMessages] = useState(props.initialHistory);
   const [tab, setTab] = useState<"preview" | "code" | "compare" | "diagnose">("preview");
+  const [capabilities, setCapabilities] = useState(props.capabilities);
+  const [protection, setProtection] = useState<Protection>();
+  const [protecting, setProtecting] = useState(false);
+  const [ruleError, setRuleError] = useState("");
+  const [blocked, setBlocked] = useState<{ reason: string; conflicts: Conflict[] }>();
+  const [past, setPast] = useState<{ version: VersionLite; number: number }>();
+  const protectionRequest = useRef(0);
   const [proposal, setProposal] = useState(props.initialProposal);
   const [diagnostics, setDiagnostics] = useState(props.initialDiagnostics);
+  const logScope = capabilities.diagnostics && project.draftVersionId ? project.id + ":" + project.draftVersionId : undefined;
+  const { logs, addLog, clearLogs } = usePreviewLogs(logScope);
+  const [location, setLocation] = useState<{ scope?: string; frame: RuntimeFrame }>();
   const [recheck, setRecheck] = useState(false);
   const [from, setFrom] = useState<string>();
   const [reload, setReload] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [repairing, setRepairing] = useState(false);
+  const [sending, setSending] = useState("");
+  const responding = !!sending;
+  const posting = useRef(false);
+  const [discuss, setDiscuss] = useState<boolean>();
+  const [skipped, setSkipped] = useState<string>();
+  const [messageError, setMessageError] = useState("");
   const [sharing, setSharing] = useState(false);
+  const [release, setRelease] = useState<{ version: number; url: string; copied: boolean }>();
   const [menu, setMenu] = useState(false);
   const [focus, setFocus] = useState(false);
+  const [reading, setReading] = useState(false);
   const [runs, setRuns] = useState(props.initialRuns);
   const [projectMenu, setProjectMenu] = useState(false);
   const [activity, setActivity] = useState(false);
@@ -64,13 +94,59 @@ export default function Workspace(props: {
   const chatRef = useRef<HTMLDivElement>(null);
   const running = !!run && !TERMINAL.has(run.status);
   const locked = busy || running;
+  const last = messages.at(-1);
+  const turn = props.modelEnabled && last?.role === "ai" ? last : undefined;
+  const questions = turn?.questions?.length ? turn.questions : turn?.choices?.length
+    ? [{ id: "module", question: turn.text, options: turn.choices }] : [];
+  const scope = `${project.id}:${project.draftVersionId}:${turn?.exchangeId ?? messages.length}`;
+  const answering = !!questions.length && skipped !== scope;
+  const draft = useAnswers(scope, answering ? questions : [], input);
+  const discussing = !!project.spec && !answering && (discuss ?? shouldPlan(input));
+  const manual = answering || discussing;
+  const canSend = props.modelEnabled && !locked && !!draft.message && draft.message.length <= 4000;
+  const repairBlocked = !web ? "数据应用使用平台固定代码，暂不支持自动修复。请根据诊断建议检查数据和授权。" :
+    !props.modelEnabled ? "模型未配置，暂时无法生成修复方案。" :
+    proposal ? "已有待确认方案，请先应用或取消，再从当前草稿发起修复。" :
+    questions.length ? "请先回答对话中的问题，再从当前草稿发起修复。" :
+    running ? "请等待当前任务结束后重新预览。" : undefined;
   const projectUrl = "/api/projects/" + project.id;
   const liveIndex = versions.findIndex(v => v.id === project.publishedVersionId);
+  const versionNumber = (id: string) => versions.length - versions.findIndex(v => v.id === id);
   const liveLabel = liveIndex < 0 ? "未发布" : "线上 V" + (versions.length - liveIndex);
   const preview = project.draftVersionId ? "/api/preview/" + project.id + "?v=" + project.draftVersionId : props.initialPreviewUrl;
   const showError = useCallback((error: unknown) => {
     setToast(error instanceof Error ? error.message : "操作失败，请重试");
   }, []);
+
+  const applyProtection = useCallback((next: Protection) => {
+    protectionRequest.current++;
+    setProtection(next);
+    setProposal(current => current && (current.ruleRevision ?? 0) !== next.revision ? null : current);
+    setRuleError("");
+  }, []);
+
+  const readProtection = useCallback(async () => {
+    const request = ++protectionRequest.current;
+    try {
+      const res = await fetch(projectUrl + "/protection", { cache: "no-store" });
+      if (!res.ok) throw Error();
+      const data: { protection: Protection } = await res.json();
+      if (request === protectionRequest.current) applyProtection(data.protection);
+    } catch {
+      if (request === protectionRequest.current) setRuleError("暂时无法读取保护规则。");
+    }
+  }, [projectUrl, applyProtection]);
+
+  useEffect(() => {
+    if (dataApp) void readProtection();
+  }, [readProtection, dataApp]);
+  function manageRules() {
+    setBlocked(undefined);
+    setSharing(false);
+    setToast("");
+    setProtecting(true);
+    void readProtection();
+  }
 
   const refresh = useCallback(async () => {
     const request = ++refreshId.current;
@@ -85,14 +161,19 @@ export default function Workspace(props: {
     setProject(data.project);
     setFiles(data.files);
     setVersions(data.versions);
-    setBalance(data.balance);
     setMessages(data.history);
     setProposal(data.proposal);
-    setDiagnostics(data.diagnostics);
+    if (data.protection) applyProtection(data.protection);
+    if (data.capabilities) {
+      const next = data.capabilities;
+      setCapabilities(next);
+      setTab(value => (value === "compare" && !next.compare || value === "diagnose" && !next.diagnostics) ? "preview" : value);
+    }
+    setDiagnostics(data.diagnostics ?? []);
     setEvents(data.events);
     setRuns(data.runs);
     setRun(latest);
-  }, [projectUrl]);
+  }, [projectUrl, applyProtection]);
 
   useEffect(() => {
     if (!toast) return;
@@ -101,8 +182,19 @@ export default function Workspace(props: {
   }, [toast]);
 
   useEffect(() => {
-    chatRef.current?.scrollTo({ top: chatRef.current.scrollHeight });
-  }, [messages, running, focus, proposal, recheck]);
+    const panel = chatRef.current;
+    if (!panel) return;
+    const first = panel.querySelector(".design-question");
+    if (first && !messageError) {
+      panel.scrollTop += first.getBoundingClientRect().top - panel.getBoundingClientRect().top - 12;
+    } else {
+      panel.scrollTop = panel.scrollHeight;
+      if (!responding && !protection?.pending) {
+        const target = panel.querySelector(proposal?.repair ? ".proposal-card" : ".proposal-blocked");
+        target?.scrollIntoView({ block: proposal?.repair ? "start" : "nearest" });
+      }
+    }
+  }, [messages, running, responding, messageError, focus, reading, answering, proposal, recheck, protection?.pending?.id, protection?.revision, release]);
 
   useEffect(() => {
     rememberProject(props.project.id);
@@ -145,7 +237,7 @@ export default function Workspace(props: {
       if (ev.type === "run.status" && !TERMINAL.has(String(ev.data.status))) {
         setRun(prev => prev && { ...prev, status: ev.data.status as Run["status"] });
       }
-      if (ev.type === "preview.ready") setTab("preview");
+      if (ev.type === "preview.ready") { setReading(false); setTab("preview"); }
       if (ev.type === "run.done") {
         closed = true;
         stream.close();
@@ -156,13 +248,14 @@ export default function Workspace(props: {
     return () => { closed = true; stream.close(); };
   }, [activeId, refresh, showError]);
 
-  async function post(url: string, payload: object) {
+  async function post(url: string, payload: object, blockedTitle = "请先处理以下冲突") {
     const res = await fetch(url, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
     });
     const data = await res.json();
     if (!res.ok) {
       if (res.status === 409) {
+        if (data.conflicts?.length) setBlocked({ reason: blockedTitle, conflicts: data.conflicts });
         await refresh();
         setRecheck(!!data.recheck);
       }
@@ -171,8 +264,26 @@ export default function Workspace(props: {
     return data;
   }
 
+  async function changeProtection(command: ProtectionAction) {
+    if (!protection || locked) return;
+    setBusy(true);
+    setRuleError("");
+    try {
+      const data = await post(projectUrl + "/protection", { ...command, expectedRevision: protection.revision });
+      applyProtection(data.protection);
+      await refresh();
+      setRecheck(false);
+      if (command.action !== "propose" && !protecting) {
+        setToast(command.action === "cancel" ? "已取消新增保护" : "保护规则已生效");
+      }
+    } catch (e) {
+      if (protecting) setRuleError(e instanceof Error ? e.message : "保存失败，请重新同步。");
+      else showError(e);
+    } finally { setBusy(false); }
+  }
+
   const report = useCallback(async (status: number, reason?: string) => {
-    if (!project.draftVersionId) return;
+    if (!capabilities.diagnostics || !project.draftVersionId) return;
     try {
       const response = await fetch(projectUrl + "/diagnostics", {
         method: "POST", headers: { "content-type": "application/json" },
@@ -180,20 +291,60 @@ export default function Workspace(props: {
       });
       if (response.ok) setDiagnostics((await response.json()).diagnostics);
     } catch { setToast("无法连接诊断服务，请检查网络"); }
-  }, [projectUrl, project.draftVersionId]);
+  }, [projectUrl, project.draftVersionId, capabilities.diagnostics]);
+
+  async function requestRepair(log: RuntimeLog) {
+    if (repairBlocked || locked || posting.current || !logScope || log.level !== "error") {
+      throw new Error(repairBlocked || "请等待当前请求完成后再试。");
+    }
+    posting.current = true;
+    setBusy(true);
+    setRepairing(true);
+    setMessageError("");
+    setToast("");
+    try {
+      const { kind, level, message, frames } = log;
+      const data = await post(projectUrl + "/diagnostics", {
+        action: "repair", versionId: project.draftVersionId, consent: true,
+        log: { kind, level, message, frames: frames.map(({ file, line, column }) => ({ file, line, column })) },
+      });
+      if (!data.proposal?.repair || data.proposal.baseVersionId !== project.draftVersionId) {
+        throw new Error("修复方案与当前草稿不符，请刷新工作台。");
+      }
+      setProposal(data.proposal);
+      setRecheck(false);
+      setRelease(undefined);
+      setFocus(false);
+      setReading(window.matchMedia("(max-width: 820px)").matches);
+      setToast("修复方案已生成，请在对话中核对后应用。");
+    } finally {
+      posting.current = false;
+      setRepairing(false);
+      setBusy(false);
+    }
+  }
+
+  function inspect(version: VersionLite) {
+    setReading(false);
+    setMenu(false);
+    if (version.id === project.draftVersionId) setTab("preview");
+    else setPast({ version, number: versionNumber(version.id) });
+  }
 
   function compare(version?: string) {
+    if (!capabilities.compare) return;
+    setReading(false);
     setMenu(false);
     setFrom(version);
     setTab("compare");
   }
 
-  function followRun(task: Run, replacePending = false) {
+  function followRun(task: Run) {
     refreshId.current++;
     eventCursor.current = { runId: task.id, seq: 0 };
     setDisconnected(false);
     setMessages(lines => [
-      ...(replacePending ? lines.slice(0, -1) : lines),
+      ...lines,
       { role: "me", text: task.prompt, runId: task.id },
     ]);
     setEvents([]);
@@ -201,7 +352,7 @@ export default function Workspace(props: {
   }
 
   async function review(action: ReviewAction) {
-    if (!proposal || locked) return;
+    if (!proposal || locked || (action === "confirm" && proposal.conflicts?.length)) return;
     setBusy(true);
     try {
       const data = await post(projectUrl + "/proposals/" + proposal.id, { action });
@@ -212,47 +363,65 @@ export default function Workspace(props: {
       } else {
         await refresh();
         if (action === "cancel") setToast("已取消，草稿未改变");
+        if (action === "adjust" && data.proposal) setToast("方案已调整，请确认保留的修改");
       }
     } catch (error) { showError(error); } finally { setBusy(false); }
   }
 
-  async function send(choice?: string) {
-    const prompt = (choice || input).trim();
-    if (!prompt || locked) return;
+  async function send() {
+    if (!canSend || posting.current) return;
+    posting.current = true;
+    const prompt = draft.message;
+    const mode = answering ? { replyTo: turn?.exchangeId } : { discuss: discussing };
     setBusy(true);
-    if (!choice) setInput("");
-    setMessages(m => [...m.map(line => ({ ...line, choices: undefined })), { role: "me", text: prompt }]);
+    setToast("");
+    setRelease(undefined);
+    setSending(prompt);
+    setMessageError("");
+    if (!manual) setInput("");
     try {
-      const data = await post(projectUrl + "/runs", { prompt });
-      if (data.proposal || data.exchange) {
+      const data = await post(projectUrl + "/runs", { prompt, ...mode });
+      if (manual) setInput("");
+      draft.clear();
+      setDiscuss(undefined);
+      setSkipped(undefined);
+      if (data.protection) applyProtection(data.protection);
+      if (data.proposal || data.exchange || data.protection) {
         await refresh();
         if (data.proposal) setRecheck(false);
       } else {
-        followRun(data.run, true);
+        followRun(data.run);
       }
     } catch (error) {
-      if (!choice) setInput(prompt);
-      showError(error);
+      if (!manual) setInput(previous => previous || input);
+      setMessageError(error instanceof Error ? error.message : "本轮请求失败，请稍后再试。");
       await refresh().catch(showError);
     } finally {
+      posting.current = false;
+      setSending("");
       setBusy(false);
     }
   }
 
   async function restore(id: string) {
     setMenu(false);
+    setRelease(undefined);
     setBusy(true);
     try {
-      const data = await post(projectUrl + "/restore", { versionId: id });
+      const data = await post(projectUrl + "/restore", { versionId: id }, "无法恢复到 V" + versionNumber(id));
       followRun(data.run);
     } catch (error) { showError(error); } finally { setBusy(false); }
   }
 
-  async function copyLink(path: string) {
+  async function showPublication(path: string, version: number) {
+    const url = new URL(path, window.location.origin).href;
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(window.location.origin + path);
-      setToast("访客链接已复制");
-    } catch { setToast("可从「打开线上」复制访客链接"); }
+      await navigator.clipboard.writeText(url);
+      copied = true;
+    } catch { /* The visitor URL remains selectable without clipboard access. */ }
+    if (web) setRelease({ url, version, copied });
+    else setToast(copied ? "访客链接已复制" : "发布成功，可在「分享」中复制访客链接");
   }
 
   async function publish(id: string, fromShare = false) {
@@ -262,9 +431,9 @@ export default function Workspace(props: {
     try {
       const data = await post(projectUrl + "/publish", {
         versionId: id, expectedDeploymentId: project.deploymentId || null,
-      });
+      }, "无法发布 V" + versionNumber(id));
       setProject(p => ({ ...p, deploymentId: data.deploymentId, publishedVersionId: data.versionId, deployUrl: data.url }));
-      if (!fromShare) await copyLink(data.url);
+      if (!fromShare) await showPublication(data.url, versionNumber(id));
     } catch (error) {
       if (fromShare) throw error;
       showError(error);
@@ -273,17 +442,23 @@ export default function Workspace(props: {
 
   const results = useMemo(() => linkResults(messages, runs, versions), [messages, runs, versions]);
   const title = projectTitle(project);
-  const moduleName = project.spec?.collections[0]?.label;
+  const moduleName = dataApp ? project.spec?.collections[0]?.label : undefined;
+  const draftRun = runs.find(task => task.id === versions[0]?.runId);
+  const webLabel = web && webLabels[web.kind] + " · " + webOrigin(draftRun);
+  const failure = !preview && run && (run.status === "failed" || run.status === "cancelled")
+    ? run.error || (run.status === "cancelled" ? "生成已停止。" : "生成失败，请调整需求后重试。") : undefined;
   const currentTime = (ts: number) => new Date(ts).toLocaleString("zh-CN", {
     timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
   });
   const suggest = (value: string) => {
-    setInput(value);
+    setInput(current => current.trim() ? current.trimEnd() + "\n" + value : value);
+    setMessageError("");
     inputRef.current?.focus();
   };
 
   return (
-    <div className={"ws" + (focus ? " focused" : "")}>
+    <div className={"ws" + (focus ? " focused" : "") + (web ? " web-workspace" : "") + (reading ? " reading-chat" : "") +
+      (answering && !responding ? " answering" : "")}>
       <header className="ws-bar">
         <div className="ws-name">
           <Link href="/" className="logo" title="返回首页" aria-label="返回首页"><Mark size={25}/></Link>
@@ -298,20 +473,30 @@ export default function Workspace(props: {
         </div>
         <div className="ws-tools">
           <div className="tool-list">
-            {tools.map(([key, name, icon]) => <button className="tab" key={key} aria-pressed={tab === key}
-              onClick={() => key === "compare" ? compare() : setTab(key)}>
+            {tools.filter(([key]) => key === "compare" ? capabilities.compare : key === "diagnose" ? capabilities.diagnostics : true)
+              .map(([key, name, icon]) => <button className="tab" key={key} aria-pressed={tab === key}
+              onClick={() => {
+                setReading(false);
+                setLocation(undefined);
+                if (key === "compare") compare();
+                else setTab(key);
+              }}>
               <Icon name={icon} size={16}/>{name}
-              {key === "diagnose" && diagnostics.length > 0 && <i className="diag-indicator" />}
+              {key === "diagnose" && (diagnostics.length > 0 || logs.some(log => log.level === "error")) && <i className="diag-indicator" />}
             </button>)}
           </div>
           <div className="spacer"/>
-          <span className="version-state">草稿 V{versions.length} · {liveLabel}</span>
-          {project.deployUrl && <a className="icon-btn live-link" title="打开线上" aria-label="打开线上" href={project.deployUrl} target="_blank" rel="noreferrer"><Icon name="external"/></a>}
+          <span className="version-state">{versions.length ? "草稿 V" + versions.length + " · " + liveLabel : running ? "正在生成" : "暂无草稿"}</span>
+          {project.deployUrl && <a className={"icon-btn live-link" + (liveIndex === 0 ? " live-current" : "")}
+            title={"打开线上应用 · " + liveLabel} aria-label="打开线上" href={project.deployUrl} target="_blank" rel="noreferrer">
+            <Icon name="external" size={16}/>{web && liveIndex === 0 && <span>打开线上</span>}
+          </a>}
           <a className="plain-btn export-btn" href={projectUrl + "/export"} title="导出当前源码 JSON" download><Icon name="download" size={16}/>导出</a>
           <button className="btn share-btn" aria-label="分享" title="分享应用" aria-haspopup="dialog"
             onClick={() => setSharing(true)}><Icon name="share" size={15}/><span>分享</span></button>
           <button className="btn btn-primary publish-btn" disabled={locked || !versions.length || liveIndex === 0}
-            onClick={() => void publish(versions[0].id)}>{liveIndex === 0 ? "已发布" : "发布草稿"}</button>
+            title={web && proposal ? "待确认的修改还未应用，当前草稿为 V" + versions.length : undefined}
+            onClick={() => void publish(versions[0].id)}>{liveIndex === 0 ? "已发布" : web && proposal ? "发布 V" + versions.length : "发布草稿"}</button>
         </div>
       </header>
       <main className="ws-body">
@@ -321,55 +506,105 @@ export default function Workspace(props: {
               {messages.map((line, index) => {
                 const result = results.get(index);
                 const runId = line.runId || result?.task.id;
+                const source = web && result?.task.source && result.task.status === "ready"
+                  ? webOrigin(result.task) : line.source;
+                const showQuestions = line === turn && answering && !responding;
                 return <div key={runId ? line.role + ":" + runId : index} data-run-id={runId}
                   className={"msg" + (line.role === "me" ? " msg-me" : "")}>
                   {line.role === "ai" && <div className="agent-name">
                     <span className="bot"><Icon name="spark" size={16}/></span>Atoms Mini
-                    {line.source && <small>{line.source}</small>}
-                    {result && <time>{currentTime(result.task.startedAt)}</time>}
+                    {source && <small className={web ? "web-source" : undefined}>{source}</small>}
+                    {result && <time title="任务开始时间（北京时间）">{currentTime(result.task.startedAt)} 开始</time>}
                   </div>}
-                  {result && <TaskSteps task={result.task} events={result.task.id === run?.id ? events : undefined}/>}
-                  <div className="bubble">{line.text}</div>
+                  {result && <TaskSteps web={!!web} task={result.task} events={result.task.id === run?.id ? events : undefined}/>}
+                  {line.role === "me" ? <UserMessage text={line.text}/> :
+                    !(showQuestions && questions.length === 1 && questions[0].question === line.text) &&
+                      <div className="bubble">{line.text}</div>}
                   {result?.version && <VersionCard version={result.version} number={versions.length - result.index}
                     current={result.index === 0} live={result.index === liveIndex} history={() => setMenu(true)}
-                    inspect={() => result.index === 0 ? setTab("preview") : compare(result.version!.id)} />}
-                  {line.choices && <div className="chips">{line.choices.map(c =>
-                    <button className="chip" key={c} disabled={locked} onClick={() => void send(c)}>{c}</button>)}</div>}
+                    inspect={() => inspect(result.version!)}
+                    compare={result.index > 0 && capabilities.compare ? () => compare(result.version!.id) : undefined}/>}
+                  {showQuestions && <div className="project-questions" key={scope}>
+                    <Questions draft={draft} locked={locked}/>
+                  </div>}
+                  {line.role === "ai" && <MessageFooter text={line.text} task={result?.task}
+                    finishedAt={line.finishedAt} durationMs={line.durationMs}/>}
                 </div>;
               })}
-              {proposal && <ProposalCard proposal={proposal} base={versions.length} disabled={locked} recheck={recheck}
-                onAction={action => void review(action)} onEdit={() => {
-                  setInput(proposal.prompt);
+              {responding && <div className="msg msg-me"><UserMessage text={sending}/></div>}
+              {proposal && !responding && <ProposalCard modelEnabled={props.modelEnabled} web={!!web} proposal={proposal} base={versions.length}
+                disabled={locked} waitingForAnswers={!!questions.length} recheck={recheck}
+                manage={manageRules} protection={protection} onAction={action => void review(action)} onEdit={() => {
+                  if (!web) setInput(proposal.prompt);
+                  if (web && window.matchMedia("(max-width: 820px)").matches) setReading(true);
                   inputRef.current?.focus();
-                  setToast("编辑后发送，新方案会替换当前方案");
+                  setToast(web ? "将基于待确认方案继续修改。想从当前草稿开始，请先取消方案。" : "编辑后发送，新方案会替换当前方案");
                 }} />}
-              {busy && !running && <div className="bubble bubble-note" role="status"><span className="spinner" />正在处理…</div>}
+              {dataApp && protection?.pending && !protecting && <ProtectionCard pending={protection.pending}
+                disabled={locked} hasProposal={!!proposal} change={action => void changeProtection(action)}/>}
+              {release && <section className="web-release" role="status">
+                <div><Icon name="check" size={16}/><strong>V{release.version} 已发布</strong>
+                  <a href={release.url} target="_blank" rel="noreferrer">访问应用 <Icon name="external" size={13}/></a>
+                  <button className="icon-btn" aria-label="关闭发布提示" onClick={() => setRelease(undefined)}><Icon name="close" size={14}/></button>
+                </div>
+                {release.copied ? <small>已复制访客链接</small> :
+                  <input aria-label="访客链接" title="选择链接后复制" readOnly value={release.url}
+                    onFocus={e => e.currentTarget.select()} onClick={e => e.currentTarget.select()}/>}
+              </section>}
+              {messageError && <div className="request-error" role="alert">{messageError}
+                <button className="icon-btn" aria-label="关闭错误提示" onClick={() => setMessageError("")}><Icon name="close" size={15}/></button>
+              </div>}
+              {busy && !running && !messageError && <RequestFeedback text={repairing ? "正在分析异常并验证修复方案…" : responding ? discussing ?
+                "正在整理需要确认的问题…" : answering ? "正在整理你的回答…" : "正在处理本轮需求…" : "正在提交…"}
+                detail={responding && (web || manual) ? "修改将在确认后应用，你可以继续体验当前版本。" : undefined}/>}
               {running && <div className="msg">
                 <div className="agent-name"><span className="bot"><Icon name="spark" size={16}/></span>Atoms Mini</div>
-                <TaskSteps key={run.id} events={events} task={run} running />
+                <TaskSteps key={run.id} events={events} task={run} running web={!!web}/>
+                {disconnected && <small role="status">连接中断，正在重新连接…</small>}
                 {disconnected && <button className="btn btn-sm" onClick={() => void refresh().catch(showError)}>重新同步</button>}
               </div>}
             </div>
           </div>
           <div className="composer">
-            <div className="suggestions">
-              <button className="chip" disabled={locked} onClick={() => void send("这个应用有哪些字段？")}>查看字段</button>
-              {moduleName && <button className="chip" disabled={locked} onClick={() => suggest("给" + moduleName + "加一个来源字段")}>添加字段</button>}
-              <button className="chip" disabled={locked} onClick={() => suggest("把主题色换成绿色")}>修改主题色</button>
-            </div>
+            {answering && !responding ? <div className="discussion-actions project-answers">
+              <AnswerActions draft={draft} locked={locked}/>
+              <button type="button" className="plain-btn" disabled={locked} onClick={() => setSkipped(scope)}>暂不回答</button>
+            </div> : dataApp && props.modelEnabled && !responding && <div className="suggestions">
+                <button className="chip" disabled={locked} onClick={() => suggest("这个应用有哪些字段？")}>查看字段</button>
+                {moduleName && <button className="chip" disabled={locked} onClick={() => suggest("给" + moduleName + "加一个来源字段")}>添加字段</button>}
+                <button className="chip" disabled={locked} onClick={() => suggest("把主题色换成绿色")}>修改主题色</button>
+            </div>}
             <div className="chat-box">
-              <textarea ref={inputRef} value={input} onChange={e => setInput(e.target.value)} maxLength={4000}
-                placeholder="继续描述你的想法，或询问当前功能…" aria-label="项目对话"
+              <textarea ref={inputRef} disabled={!props.modelEnabled} readOnly={responding && manual} value={input} onChange={e => setInput(e.target.value)} maxLength={4000}
+                placeholder={!props.modelEnabled ? "配置 AI 模型后可继续修改" : answering ? "逐题选择或补充想法，点击发送一起提交…" :
+                  discussing ? "先讨论要改的内容，确认方案后再应用…" : web && proposal ? "补充待确认方案的修改要求…" : web ?
+                  "继续描述想修改的界面或交互…" : "继续描述你的想法，或询问当前功能…"} aria-label="项目对话"
                 onKeyDown={e => {
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  if (!manual && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     void send();
                   }
                 }} />
+              {draft.message.length > 3500 && <small role="status" className={draft.message.length > 4000 ? "reply-limit" : undefined}>
+                {draft.message.length} / 4000</small>}
               <div className="composer-row">
-                <span><Icon name="coin" size={15}/>模拟积分 {balance}</span>
+                {!props.modelEnabled || !project.spec ? <span>{props.modelEnabled ? "AI 对话" : "未配置模型，暂时无法生成"}</span> :
+                  answering ? <span>点击发送，一起提交</span> : questions.length ?
+                    <button className="plain-btn" disabled={locked} onClick={() => setSkipped(undefined)}>继续回答</button> :
+                    <button className="plain-btn discuss-toggle" aria-pressed={discussing} disabled={locked}
+                      onClick={() => { setDiscuss(!discussing); inputRef.current?.focus(); }}>
+                      <Icon name={discussing ? "check" : "plan"} size={14}/>先讨论
+                    </button>}
+                {(web || answering || reading) && <button className="plain-btn chat-expand" aria-expanded={reading}
+                  onClick={() => setReading(value => !value)} aria-label={reading ? "收起对话" : "展开对话"}>
+                  <Icon name={reading ? "down" : "up"} size={14}/>{reading ? "收起" : "对话"}
+                </button>}
+                {dataApp && <button className={"plain-btn guard-button" + (protection?.rules.length ? " active" : "")}
+                  aria-label="需求保护" title="需求保护" aria-haspopup="dialog" onClick={manageRules}>
+                  <Icon name="shield" size={16}/><b>需求保护</b>{!!protection?.rules.length && <em>{protection.rules.length}</em>}
+                </button>}
                 {running ? <button className="btn btn-sm" onClick={() => void post("/api/runs/" + run.id + "/cancel", {}).catch(showError)}>停止</button>
-                  : <button className="btn btn-primary btn-sm" onClick={() => void send()} disabled={!input.trim() || busy}>发送 ⏎</button>}
+                  : <button className="btn btn-primary btn-sm" onClick={() => void send()} disabled={!canSend}>{manual ? "发送" : "发送 ⏎"}</button>}
               </div>
             </div>
           </div>
@@ -379,16 +614,24 @@ export default function Workspace(props: {
             <button className="plain-btn" onClick={() => setActivity(true)} title="查看最近一次运行">
               <Icon name="pulse" size={15}/>活动
             </button>
-            <button className="plain-btn" onClick={() => setFocus(!focus)}>{focus ? "退出放大" : "放大 ↗"}</button>
+            <button className="plain-btn" onClick={() => { setReading(false); setFocus(!focus); }}>{focus ? "退出放大" : "放大 ↗"}</button>
           </div>
           <div className="preview-slot" hidden={tab !== "preview"}>
-            <PreviewPane key={reload} url={preview} report={report} onDiagnose={() => setTab("diagnose")} />
+            <PreviewPane key={reload} url={preview} webLabel={webLabel}
+              progress={running ? STATUS[run.status] : undefined} failure={failure}
+              retry={() => { setFocus(false); suggest(run?.prompt || project.prompt); }}
+              report={capabilities.diagnostics ? report : undefined}
+              onLog={logScope ? addLog : undefined}
+              onDiagnose={capabilities.diagnostics ? () => setTab("diagnose") : undefined}/>
           </div>
-          {tab === "code" && <CodePane files={files} />}
-          {tab === "compare" && <ComparePanel key={(from || "") + versions.length} url={projectUrl} versions={versions}
+          {tab === "code" && <CodePane files={files} location={location?.scope === logScope ? location?.frame : undefined} />}
+          {capabilities.compare && tab === "compare" && <ComparePanel key={(from || "") + versions.length} url={projectUrl} versions={versions}
             initialFrom={from} live={project.publishedVersionId} />}
-          {tab === "diagnose" && <DiagnosticPanel items={diagnostics} versions={versions} url={projectUrl}
-            modelEnabled={props.modelEnabled} onCompare={() => compare()}
+          {capabilities.diagnostics && tab === "diagnose" && <DiagnosticPanel items={diagnostics} versions={versions} url={projectUrl}
+            logs={logs} files={files} onClearLogs={clearLogs}
+            repair={{ blocked: repairBlocked, busy: locked, submit: requestRepair }}
+            onLocate={frame => { setLocation({ scope: logScope, frame }); setTab("code"); }}
+            modelEnabled={props.modelEnabled} onCompare={capabilities.compare ? () => compare() : undefined}
             onCite={id => {
               void post(projectUrl + "/diagnostics", { action: "cite", diagnosticId: id })
                 .then(refresh).then(() => { setFocus(false); inputRef.current?.focus(); }).catch(showError);
@@ -396,24 +639,30 @@ export default function Workspace(props: {
             onReload={() => { setReload(n => n + 1); setTab("preview"); void refresh().catch(showError); }} />}
         </section>
       </main>
+      {past && <HistoryPreview web={!!web} version={past.version} projectUrl={projectUrl} number={past.number}
+        close={() => setPast(undefined)} history={() => { setPast(undefined); setMenu(true); }}/>}
+      {dataApp && protecting && <ProtectionDrawer protection={protection} close={() => setProtecting(false)} hasProposal={!!proposal}
+        disabled={locked} error={ruleError} reload={() => void readProtection()} hasDraft={!!project.draftVersionId}
+        change={action => void changeProtection(action)}/>}
       {sharing && <ShareDialog project={project} draft={versions.length} live={liveIndex < 0 ? 0 : versions.length - liveIndex}
         locked={locked} close={() => setSharing(false)} publish={() => publish(versions[0].id, true)} refresh={refresh}/>}
       {menu && <StudioDialog title="版本历史" close={() => setMenu(false)} side>
         <div className="version-menu">
-          <p className="muted">恢复只更新草稿，发布才会改变线上页面。业务数据保留。</p>
+          <p className="muted">恢复只更新草稿，发布才会改变线上页面。{web ? "重新加载会重置预览中的操作。" : "业务数据保留。"}</p>
           {!versions.length && <p>生成完成后，版本将出现在这里。</p>}
           {versions.map((v, i) => <article key={v.id} className={"version-item" + (i === 0 ? " current" : "")}>
             <div className="version-meta"><b>V{versions.length - i}</b>{i === 0 && <span>草稿</span>}{liveIndex === i && <span>线上</span>}<time>{currentTime(v.createdAt)}</time></div>
             <p>{v.label}</p>
             <div className="chips"><small>{v.fileCount} 个文件</small><div className="spacer"/>
-              {i > 0 && <button className="btn btn-sm" onClick={() => compare(v.id)}>对比</button>}
+              {i > 0 && <button className="btn btn-sm" onClick={() => inspect(v)}>只读预览</button>}
+              {i > 0 && capabilities.compare && <button className="btn btn-sm" onClick={() => compare(v.id)}>对比</button>}
               {i > 0 && <button className="btn btn-sm" disabled={locked} onClick={() => void restore(v.id)}>恢复草稿</button>}
               {liveIndex !== i && <button className="btn btn-sm" disabled={locked} onClick={() => void publish(v.id)}>发布</button>}
             </div>
           </article>)}
           {project.deployUrl && <div className="chips">
             <a className="btn" href={project.deployUrl} target="_blank" rel="noreferrer">打开线上 ↗</a>
-            <button className="btn" onClick={() => void copyLink(project.deployUrl!)}>复制访客链接</button>
+            <CopyLink path={project.deployUrl} label="复制访客链接"/>
           </div>}
           <a className="plain-btn" href={projectUrl + "/export"} download>导出当前源码 JSON <Icon name="download" size={15}/></a>
           {toast && <div role="status">{toast}</div>}
@@ -423,7 +672,6 @@ export default function Workspace(props: {
         <div className="project-menu">
           <Link href="/"><Icon name="home"/>首页</Link>
           <Link href="/resources"><Icon name="compass"/>资源库</Link>
-          <Link href="/templates"><Icon name="grid"/>模板</Link>
           <Link href="/projects"><Icon name="folder"/>我的项目</Link>
           <small>当前项目</small><strong>{title}</strong>
           {otherProjects.length > 0 && <small>切换项目</small>}
@@ -434,11 +682,22 @@ export default function Workspace(props: {
       {activity && <StudioDialog title="运行活动" close={() => setActivity(false)} side>
         <div className="task-panel">
           <small>最近一次任务</small>
-          <div className="chips"><span>{Object.keys(files).length} 个文件</span><span>{versions.length} 个版本</span><span>模拟积分 {balance}</span></div>
-          {run && <><strong>{run.prompt}</strong><TaskSteps key={"activity-"+run.id} task={run} events={events} running={running} expanded/></>}
+          <div className="chips"><span>{Object.keys(files).length} 个文件</span><span>{versions.length} 个版本</span></div>
+          {run && <><strong>{run.prompt}</strong><TaskSteps web={!!web} key={"activity-"+run.id} task={run} events={events} running={running} expanded/></>}
         </div>
       </StudioDialog>}
-      {toast && !menu && <div className="toast" role="status">{toast}</div>}
+      {blocked && <StudioDialog title="需求保护已拦截操作" close={() => { setBlocked(undefined); setToast(""); }}>
+        <div className="blocked-action" role="alert">
+          <strong>{blocked.reason}</strong>
+          <ConflictList conflicts={blocked.conflicts}/>
+          <p>草稿和线上版本保持不变。如需解除保护，请在规则列表中单独确认。</p>
+          <div className="chips">
+            <button className="btn" onClick={() => { setBlocked(undefined); setToast(""); }}>关闭提示</button>
+            <button className="btn btn-primary" onClick={manageRules}>管理保护规则</button>
+          </div>
+        </div>
+      </StudioDialog>}
+      {toast && !menu && !blocked && <div className="toast" role="status">{toast}</div>}
     </div>
   );
 }

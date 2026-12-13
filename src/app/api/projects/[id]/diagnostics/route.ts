@@ -1,15 +1,32 @@
 import { accessProject, author, missing } from "@/lib/session";
-import { diagnostics, recordDiagnostic, reserveRequest, saveExchange, uid } from "@/lib/store";
+import { diagnostics, ProtectionError, recordDiagnostic, reserveRequest, saveExchange, StaleReview, uid } from "@/lib/store";
 import { previewFinding } from "@/lib/diagnosis";
 import { chatJson, llmEnabled } from "@/lib/llm";
+import { features } from "@/lib/features";
+import { proposeRepair, RepairFailure } from "@/lib/web/repair";
 
 export const runtime = "nodejs";
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
   const project = await accessProject(id, req);
-  if (!project) return missing();
-  const body = await req.json().catch(() => null);
+  if (!project || !features().diagnostics) return missing();
+  const raw = await req.text();
+  if (Buffer.byteLength(raw) > 16_384) return Response.json({ error: "诊断请求过长" }, { status: 413 });
+  let body;
+  try { body = JSON.parse(raw); }
+  catch { return Response.json({ error: "诊断请求格式无效" }, { status: 400 }); }
+  if (body?.action === "repair") {
+    try {
+      const proposal = await proposeRepair(project, await author(), body);
+      return Response.json({ proposal }, { headers: { "cache-control": "private, no-store" } });
+    } catch (error) {
+      if (error instanceof RepairFailure) return Response.json({ error: error.message }, { status: error.status });
+      if (error instanceof StaleReview || error instanceof ProtectionError)
+        return Response.json({ error: error.message }, { status: 409 });
+      return Response.json({ error: "无法生成修复方案，请刷新工作台核对当前草稿后重试。" }, { status: 503 });
+    }
+  }
   if (body?.action === "report") {
     if (!project.draftVersionId || body.versionId !== project.draftVersionId) {
       return Response.json({ error: "预览版本已变化" }, { status: 409 });

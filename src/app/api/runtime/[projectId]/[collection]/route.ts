@@ -68,15 +68,18 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ projectId: stri
     }
     if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "记录无效" }, 400);
   }
+  const reading = req.method === "GET" || req.method === "HEAD";
+  const visible = (row: { data: Record<string, unknown> }, fields: Field[]) => {
+    const data = Object.fromEntries(fields.filter(f => Object.hasOwn(row.data, f.name)).map(f => [f.name, row.data[f.name]]));
+    return { ...row, data };
+  };
+  const list = (rows: { body?: unknown }[], fields: Field[]) =>
+    json({ data: rows.map(r => visible(JSON.parse(String(r.body)), fields)) });
   const result = withRecords(projectId, token, collection, (sql, subject, fields) => {
     const scope = [subject, collection];
-    const visible = (row: { data: Record<string, unknown> }) => {
-      const data = Object.fromEntries(fields.filter(f => Object.hasOwn(row.data, f.name)).map(f => [f.name, row.data[f.name]]));
-      return { ...row, data };
-    };
-    if (req.method === "GET" || req.method === "HEAD") {
+    if (reading) {
       const rows = sql.prepare("SELECT body FROM records WHERE subject=? AND collection=? ORDER BY rowid DESC").all(...scope);
-      return json({ data: rows.map(r => visible(JSON.parse(String(r.body)))) });
+      return list(rows, fields);
     }
     if (req.method === "DELETE") {
       const id = req.nextUrl.searchParams.get("id");
@@ -99,7 +102,7 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ projectId: stri
       row.updatedAt = Date.now();
       sql.prepare("UPDATE records SET body=? WHERE subject=? AND collection=? AND id=?")
         .run(JSON.stringify(row), ...scope, id);
-      return json({ data: visible(row) });
+      return json({ data: visible(row, fields) });
     }
     const data = validate(body, fields);
     if (data instanceof Response) return data;
@@ -108,8 +111,9 @@ async function handle(req: NextRequest, ctx: { params: Promise<{ projectId: stri
     const row = { id: uid("r_"), data, createdAt: Date.now() };
     sql.prepare("INSERT INTO records VALUES(?,?,?,?)").run(...scope, row.id, JSON.stringify(row));
     return json({ data: row });
-  });
+  }, reading ? list : undefined);
   if (result instanceof Response) return result;
+  if (result === 403) return json({ error: "历史版本只允许读取" }, 403);
   return json({ error: result === 409 ? "版本已更新，请刷新" : result === 401 ? "授权已失效，请刷新" : "未知集合" }, result);
 }
 

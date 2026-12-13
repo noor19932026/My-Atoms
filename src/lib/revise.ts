@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { chatJson, llmEnabled } from "./llm";
-import { planIteration, planSpec } from "./planner";
+import { offlineHint } from "./web/intent";
+import { compareSpecs } from "./review";
 import type { Collection, Field, FieldType, Page, Spec } from "./types";
 
 // ─────────────────────────────────────────────────────────────
@@ -179,53 +180,20 @@ function sanitize(input: z.infer<typeof PlanSchema>, fallbackName: string): Spec
 export interface PlanResult {
   spec: Spec;
   reply: string;
-  source: "llm" | "rules";
+  source: "llm";
 }
 
-/** 模型有时会漏掉 reply，这里按 Spec 前后差异自动补一句人话 */
+export class DataPlanFailure extends Error {}
+
+/** 让成功摘要与提案和版本对比使用相同的变化清单。 */
 export function diffSummary(before: Spec, after: Spec): string {
-  const parts: string[] = [];
-  const beforeMap = new Map(before.collections.map((c) => [c.name, c]));
-
-  for (const c of after.collections) {
-    const old = beforeMap.get(c.name);
-    if (!old) {
-      parts.push(`新增「${c.label}」模块`);
-      continue;
-    }
-    const oldFields = new Set(old.fields.map((f) => f.name));
-    const newFields = new Set(c.fields.map((f) => f.name));
-    const added = c.fields.filter((f) => !oldFields.has(f.name)).map((f) => f.label);
-    const removed = old.fields.filter((f) => !newFields.has(f.name)).map((f) => f.label);
-    if (added.length) parts.push(`${c.label}新增 ${added.join("、")}`);
-    if (removed.length) parts.push(`${c.label}删除 ${removed.join("、")}`);
-
-    const oldBy = new Map(old.fields.map((f) => [f.name, f]));
-    for (const f of c.fields) {
-      const prev = oldBy.get(f.name);
-      if (!prev) continue;
-      if (prev.label !== f.label) parts.push(`${c.label}的「${prev.label}」改名为「${f.label}」`);
-      if (!!prev.required !== !!f.required) parts.push(`${c.label}的「${f.label}」改为${f.required ? "必填" : "选填"}`);
-      const a = (prev.options ?? []).join("|");
-      const b = (f.options ?? []).join("|");
-      if (a !== b) {
-        parts.push(
-          `${c.label}的「${f.label}」改为 ${f.options?.length ? f.options.join("/") : "自由输入"}`,
-        );
-      } else if (prev.type !== f.type) {
-        parts.push(`${c.label}的「${f.label}」类型改为 ${f.type}`);
-      }
-    }
-  }
-
-  for (const old of before.collections) {
-    if (!after.collections.some((c) => c.name === old.name)) parts.push(`移除「${old.label}」模块`);
-  }
-  if (before.appName !== after.appName) parts.push(`改名为「${after.appName}」`);
-  if (before.tagline !== after.tagline) parts.push("更新了应用简介");
-  if (before.accent !== after.accent) parts.push("主题色改为 " + after.accent);
-
-  return parts.length ? parts.join("；") : "方案已更新";
+  const parts = compareSpecs(before, after).changes.map(({ area, label, before: old, after: value }) => {
+    if (old === undefined) return area + "新增 " + label;
+    if (value === undefined) return area + "删除 " + label;
+    if (area === "应用") return label + "改为 " + value;
+    return area + "的" + label + "由「" + old + "」改为「" + value + "」";
+  });
+  return parts.join("，") || "没有结构变化";
 }
 
 const SYSTEM_PLAN = `你是一名产品经理，把用户的一句话需求翻译成「应用结构方案 Spec」。
@@ -269,41 +237,30 @@ const SYSTEM_REVISE = `你是一名产品经理，负责在「现有 Spec」上�
 结构约束：collections 1~4 个；每个集合 3~8 个字段；select 必须有 options；
 type 只能取 text / textarea / number / date / select / boolean。`;
 
-/** 首次生成：模型规划，失败退回预设 */
+/** 数据应用只接受模型返回并通过结构检查的结果。 */
 export async function planWithLlm(prompt: string): Promise<PlanResult> {
-  const fallbackName = "我的应用";
-  if (!llmEnabled()) {
-    return {
-      spec: planSpec(prompt, null),
-      reply: "已根据需求规划好数据模型和页面。",
-      source: "rules",
-    };
+  if (!llmEnabled()) throw new DataPlanFailure(offlineHint);
+  let raw: unknown;
+  try {
+    raw = await chatJson({ system: SYSTEM_PLAN, user: `需求：${prompt}` });
+  } catch {
+    throw new DataPlanFailure("未能取得模型的应用结构，请检查服务配置或稍后重试");
   }
   try {
-    const raw = await chatJson({ system: SYSTEM_PLAN, user: `需求：${prompt}` });
     const parsed = PlanSchema.parse(raw);
-    return { spec: sanitize(parsed, fallbackName), reply: parsed.reply?.trim() || "方案已生成", source: "llm" };
+    if (!parsed.appName?.trim()) throw new Error("缺少应用名");
+    return { spec: sanitize(parsed, parsed.appName), reply: parsed.reply?.trim() || "方案已生成", source: "llm" };
   } catch {
-    console.warn("[plan] 模型规划失败，退回预设");
-    return {
-      spec: planSpec(prompt, null),
-      reply: "已根据需求规划好数据模型和页面。",
-      source: "rules",
-    };
+    throw new DataPlanFailure("模型返回的应用结构不完整，请明确模块和字段后重试");
   }
 }
 
-/** 对话迭代：模型在现有 Spec 上修改，失败退回规则匹配 */
+/** 仅使用当前结构修订，不发送业务记录。 */
 export async function reviseWithLlm(current: Spec, instruction: string): Promise<PlanResult> {
-  if (!llmEnabled()) {
-    return {
-      spec: planIteration(instruction, current),
-      reply: "已按你的要求调整方案。",
-      source: "rules",
-    };
-  }
+  if (!llmEnabled()) throw new DataPlanFailure(offlineHint);
+  let raw: unknown;
   try {
-    const raw = await chatJson({
+    raw = await chatJson({
       system: SYSTEM_REVISE,
       user: `当前 Spec：\n${JSON.stringify(
         {
@@ -316,6 +273,10 @@ export async function reviseWithLlm(current: Spec, instruction: string): Promise
         2,
       )}\n\n用户指令：${instruction}`,
     });
+  } catch {
+    throw new DataPlanFailure("未能取得模型的修改方案，已保留原有内容，请稍后重试");
+  }
+  try {
     const parsed = PlanSchema.parse(raw);
     const spec = sanitize(parsed, current.appName);
     const reply =
@@ -324,11 +285,6 @@ export async function reviseWithLlm(current: Spec, instruction: string): Promise
         : diffSummary(current, spec);
     return { spec, reply, source: "llm" };
   } catch {
-    console.warn("[revise] 模型修改失败，退回规则");
-    return {
-      spec: planIteration(instruction, current),
-      reply: "已按你的要求调整方案。",
-      source: "rules",
-    };
+    throw new DataPlanFailure("模型返回的修改方案不完整，已保留原有内容，请重新描述需求");
   }
 }
