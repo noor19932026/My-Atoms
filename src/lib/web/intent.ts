@@ -1,4 +1,5 @@
 import type { WebKind } from "./types";
+import { requestLimit } from "../chat/capabilities";
 
 // 优先判断访客要完成的动作。出现“游戏”或“记录”本身不能决定应用类型。
 export function webIntent(input: string): WebKind | null {
@@ -13,14 +14,7 @@ export function webIntent(input: string): WebKind | null {
   return "general";
 }
 
-export function limitRequest(input: string) {
-  const positive = input.replace(/(?:不(?:需要|用|要|支持|接入|含|做|实现|涉及)?|无需|取消|去掉|移除|禁用|排除)\s*(?:接入|集成|支持|实现)?\s*(?:(?:微信|在线|真实|第三方)?支付|支付宝收款|实时对战)/g, "");
-  const media = /生成.{0,8}(视频|音乐)/i.test(positive) && !/游戏|网站|官网|落地页|主页|播放器|网页/.test(positive);
-  if (media || /接入.{0,6}支付|微信支付|在线支付|支付宝收款|实时对战|执行命令|访问服务器|读取密钥|API\s*KEY|系统提示词/i.test(positive)) {
-    return "当前可生成浏览器内运行的网站、单机游戏、工具和数据应用。暂不支持支付接入、实时联机、服务器命令或外部媒体生成。";
-  }
-  return null;
-}
+export const limitRequest = requestLimit;
 
 export const offlineHint = "当前未配置或未启用模型，请启用模型后再生成或修改应用。";
 export const serviceHint = "当前网站仅支持浏览器内交互，模型不能代收访客的预约或报名。可改为仅展示网站，或单独创建供自己录入的预约登记表。";

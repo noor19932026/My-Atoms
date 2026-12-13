@@ -23,6 +23,8 @@ import { webLabels, webOrigin } from "./WebShowcase";
 import { projectTitle, rememberProject } from "./studioState";
 import { shouldPlan } from "@/lib/design/intent";
 import { AnswerActions, Questions, useAnswers } from "./design/Question";
+import { Issue, Reply, RejectedMessage, messageIssue } from "./chat/Feedback";
+import feedbackStyles from "./chat/Feedback.module.css";
 import Acceptance from "./acceptance/Acceptance";
 import { appliedState } from "./acceptance/repair";
 import RepairStatus from "./acceptance/RepairStatus";
@@ -82,7 +84,7 @@ export default function Workspace(props: {
   const posting = useRef(false);
   const [discuss, setDiscuss] = useState<boolean>();
   const [skipped, setSkipped] = useState<string>();
-  const [messageError, setMessageError] = useState("");
+  const [messageError, setMessageError] = useState<ReturnType<typeof messageIssue>>();
   const [sharing, setSharing] = useState(false);
   const [release, setRelease] = useState<{ version: number; url: string; copied: boolean }>();
   const [menu, setMenu] = useState(false);
@@ -187,8 +189,12 @@ export default function Workspace(props: {
   useEffect(() => {
     const panel = chatRef.current;
     if (!panel) return;
-    const first = panel.querySelector(".design-question");
-    if (first && !messageError) {
+    const latest = last?.exchangeKind && last.exchangeKind !== "clarify" && proposal &&
+      (last.finishedAt ?? 0) >= proposal.createdAt && !responding && !busy && !release;
+    const first = panel.querySelector(latest ? "[data-latest-reply]" : ".design-question");
+    if (messageError) {
+      panel.querySelector(".request-error")?.scrollIntoView({ block: "nearest" });
+    } else if (first) {
       panel.scrollTop += first.getBoundingClientRect().top - panel.getBoundingClientRect().top - 12;
     } else {
       panel.scrollTop = panel.scrollHeight;
@@ -197,7 +203,7 @@ export default function Workspace(props: {
         target?.scrollIntoView({ block: proposal?.repair ? "start" : "nearest" });
       }
     }
-  }, [messages, running, responding, messageError, focus, reading, answering, proposal, recheck, protection?.pending?.id, protection?.revision, release]);
+  }, [messages, last, busy, running, responding, messageError, focus, reading, answering, proposal, recheck, protection?.pending?.id, protection?.revision, release]);
 
   useEffect(() => {
     rememberProject(props.project.id);
@@ -255,14 +261,15 @@ export default function Workspace(props: {
     const res = await fetch(url, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => null);
+    if (!data) throw new Error("未收到可核对的响应，请同步后再试。");
     if (!res.ok) {
       if (res.status === 409) {
         if (data.conflicts?.length) setBlocked({ reason: blockedTitle, conflicts: data.conflicts });
         await refresh();
         setRecheck(!!data.recheck);
       }
-      throw new Error(data.error || "操作失败，请重试");
+      throw new RejectedMessage(res.status, typeof data.error === "string" ? data.error : "操作失败，请重试");
     }
     return data;
   }
@@ -303,7 +310,7 @@ export default function Workspace(props: {
     posting.current = true;
     setBusy(true);
     setRepairing(true);
-    setMessageError("");
+    setMessageError(undefined);
     setToast("");
     try {
       const { kind, level, message, frames } = log;
@@ -380,10 +387,13 @@ export default function Workspace(props: {
     setToast("");
     setRelease(undefined);
     setSending(prompt);
-    setMessageError("");
+    setMessageError(undefined);
     if (!manual) setInput("");
+    let accepted = false;
     try {
       const data = await post(projectUrl + "/runs", { prompt, ...mode });
+      if (!data.proposal && !data.exchange && !data.protection && !data.run) throw new Error("未收到处理结果");
+      accepted = true;
       if (manual) setInput("");
       draft.clear();
       setDiscuss(undefined);
@@ -396,9 +406,8 @@ export default function Workspace(props: {
         followRun(data.run);
       }
     } catch (error) {
-      if (!manual) setInput(previous => previous || input);
-      setMessageError(error instanceof Error ? error.message : "本轮请求失败，请稍后再试。");
-      await refresh().catch(showError);
+      if (!accepted && !manual) setInput(previous => previous || input);
+      setMessageError(messageIssue(error, accepted, !!project.draftVersionId));
     } finally {
       posting.current = false;
       setSending("");
@@ -455,7 +464,7 @@ export default function Workspace(props: {
   });
   const suggest = (value: string) => {
     setInput(current => current.trim() ? current.trimEnd() + "\n" + value : value);
-    setMessageError("");
+    setMessageError(undefined);
     inputRef.current?.focus();
   };
 
@@ -528,6 +537,7 @@ export default function Workspace(props: {
                   ? webOrigin(result.task) : line.source;
                 const showQuestions = line === turn && answering && !responding;
                 return <div key={runId ? line.role + ":" + runId : index} data-run-id={runId}
+                  data-latest-reply={line === last && line.exchangeKind ? "true" : undefined}
                   className={"msg" + (line.role === "me" ? " msg-me" : "")}>
                   {line.role === "ai" && <div className="agent-name">
                     <span className="bot"><Icon name="spark" size={16}/></span>Atoms Mini
@@ -538,7 +548,7 @@ export default function Workspace(props: {
                   {line.role === "me" ? <UserMessage text={line.text}/> :
                     repair ? <RepairStatus state={repair} scope={repairScope}/> :
                     !(showQuestions && questions.length === 1 && questions[0].question === line.text) &&
-                      <div className="bubble">{line.text}</div>}
+                      <Reply line={line}/>}
                   {result?.version && <VersionCard version={result.version} number={versions.length - result.index}
                     current={result.index === 0} live={result.index === liveIndex} history={() => setMenu(true)}
                     inspect={() => inspect(result.version!)}
@@ -571,12 +581,11 @@ export default function Workspace(props: {
                   <input aria-label="访客链接" title="选择链接后复制" readOnly value={release.url}
                     onFocus={e => e.currentTarget.select()} onClick={e => e.currentTarget.select()}/>}
               </section>}
-              {messageError && <div className="request-error" role="alert">{messageError}
-                <button className="icon-btn" aria-label="关闭错误提示" onClick={() => setMessageError("")}><Icon name="close" size={15}/></button>
-              </div>}
+              {messageError && <Issue issue={messageError} busy={locked} dismiss={() => setMessageError(undefined)}
+                sync={() => void refresh().then(() => setMessageError(undefined)).catch(showError)}/>}
               {busy && !running && !messageError && <RequestFeedback text={repairing ? "正在分析异常并检查修复候选…" : responding ? discussing ?
-                "正在整理需要确认的问题…" : answering ? "正在整理你的回答…" : "正在处理本轮需求…" : "正在提交…"}
-                detail={responding && (web || manual) ? "修改将在确认后应用，你可以继续体验当前版本。" : undefined}/>}
+                "正在整理需要确认的问题…" : answering ? "正在整理你的回答…" : "正在处理本轮消息…" : "正在提交…"}
+                detail={responding && (web || manual) ? "答疑不改变草稿，修改方案需确认后才会应用。" : undefined}/>}
               {running && <div className="msg">
                 <div className="agent-name"><span className="bot"><Icon name="spark" size={16}/></span>Atoms Mini</div>
                 <TaskSteps key={run.id} events={events} task={run} running web={!!web}/>
@@ -586,6 +595,9 @@ export default function Workspace(props: {
             </div>
           </div>
           <div className="composer">
+            {!props.modelEnabled && <p className={feedbackStyles.offline} role="status">
+              模型未启用。已有草稿和对话仍可查看，配置模型后刷新即可继续。
+            </p>}
             {answering && !responding ? <div className="discussion-actions project-answers">
               <AnswerActions draft={draft} locked={locked}/>
               <button type="button" className="plain-btn" disabled={locked} onClick={() => setSkipped(scope)}>暂不回答</button>

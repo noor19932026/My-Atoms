@@ -2,7 +2,7 @@ import { generateApp } from "./codegen";
 import { buildProject } from "./builder";
 import { DataPlanFailure, diffSummary, planWithLlm, reviseWithLlm } from "./revise";
 import { constrainRevision } from "./dialogue";
-import type { Candidate, Proposal } from "./review";
+import { describeChanges, type Candidate, type Proposal } from "./review";
 import { analyzeChange, keepProtected } from "./modules";
 import { inspectRules } from "./protection";
 import { features } from "./features";
@@ -30,6 +30,17 @@ export async function reviewCandidate(project: Project, spec: Spec, revision: nu
   return { ...diff, ...protection };
 }
 
+// A repeated edit may match the pending proposal even when it differs from the saved draft.
+export function noChangeFeedback(next: Spec, pending: Spec | undefined, hasDraftChanges: boolean, hasProposal: boolean) {
+  const sameProposal = pending && !describeChanges(pending, next).review.changes.length;
+  if (hasDraftChanges && !sameProposal) return null;
+  const baseline = sameProposal ? "待确认方案" : "当前草稿";
+  const scope = next.web ? "代码、样式或应用设置" : "应用结构或设置";
+  const retained = hasProposal ? "原草稿和待确认方案均已保留。" : "原草稿保持不变。";
+  const hint = next.web ? "请说明要改的控件、触发操作和预期效果。" : "请说明要调整的模块、字段和预期行为。";
+  return `与${baseline}相比，本次结果没有可应用的${scope}差异。未创建新版本，${retained}\n${hint}`;
+}
+
 export async function propose(project: Project, prompt: string, owner: string, preparationId?: string,
   discussion?: store.DiscussionGuard) {
   const startedAt = Date.now();
@@ -51,9 +62,10 @@ export async function propose(project: Project, prompt: string, owner: string, p
   const diff = await reviewCandidate(project, spec, revision);
   // 追问得到明确指令时，同一次请求已先完成一次需求分析。
   const elapsed = (discussion?.answer?.durationMs ?? 0) + Math.max(0, Date.now() - startedAt);
-  if (!diff.changes.length) {
+  const unchanged = noChangeFeedback(spec, pending?.candidate.spec, !!diff.changes.length, !!previous);
+  if (unchanged) {
     const exchange = { id: store.uid("msg_"), ts: Date.now(), durationMs: elapsed, prompt, kind: "unchanged" as const,
-      text: "没有可安全应用的变化，未创建新版本。", baseVersionId: project.draftVersionId };
+      text: unchanged, baseVersionId: project.draftVersionId };
     if (discussion) store.saveDiscussion(project.id, exchange, preparationId, discussion);
     else store.saveExchange(project.id, exchange);
     return { exchange };
