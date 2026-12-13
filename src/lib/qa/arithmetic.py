@@ -18,9 +18,17 @@ def normalize(text):
     return unicodedata.normalize("NFKC", text).replace("−", "-").strip()
 
 
+class NeedsReview(ValueError):
+    """No reliable numeric target can be derived for this particular calculation."""
+
+
 def policy(spec):
     places = mode = None
-    for text in spec["constraints"] + spec["examples"]:
+    # Constraints are newest first. All examples belong to the original approved turn.
+    turns = list(spec["constraints"]) or [""]
+    turns[-1] = " ".join([turns[-1], *spec["examples"]])
+    decided = False
+    for text in turns:
         text = normalize(text)
         if places is None:
             precision = re.findall(r"([零一二三四五六七八九两]|\d+)\s*(?:位小数|decimal places)|小数(?:点后)?\s*([零一二三四五六七八九两]|\d+)\s*位", text, re.I)
@@ -33,19 +41,17 @@ def policy(spec):
                 raise ValueError("精度存在冲突或超出支持范围")
             if digits:
                 places = digits.pop()
-        if mode is None:
+        if not decided:
             modes = {v for pattern, v in [
-                ("四舍五入|half.up", ROUND_HALF_UP), ("银行家|四舍六入五成双|half.even", ROUND_HALF_EVEN),
+                ("四舍五入|half[-_ ]?up", ROUND_HALF_UP), ("银行家|四舍六入五成双|half[-_ ]?even", ROUND_HALF_EVEN),
                 ("向上取整|向上舍入|进一法|ceil", ROUND_CEILING),
                 ("向下取整|向下舍入|floor", ROUND_FLOOR), ("截断|截尾|truncate", ROUND_DOWN)
             ] if re.search(pattern, text, re.I)}
-            # A contradictory aside on an example must not override the main requirement.
-            if len(modes) > 1:
-                if text in spec["constraints"]:
-                    raise ValueError("舍入规则冲突")
-                break
-            if len(modes) == 1:
-                mode = modes.pop()
+            # A conflict is itself a decision to review, never permission to fall back.
+            if modes:
+                decided = True
+                if len(modes) == 1:
+                    mode = modes.pop()
     if places is None and mode in (ROUND_FLOOR, ROUND_CEILING) and any("取整" in t for t in spec["constraints"]):
         places = 0
     return places, mode
@@ -64,10 +70,15 @@ def reference(kind, a, b, places=None, mode=None):
         value = left + right if kind == "add" else left / right
         if places is None:
             if value != value.quantize(Decimal("0.00000001")):
-                raise ValueError("循环小数未约定显示精度")
+                raise NeedsReview("未约定结果精度")
             return format(value.normalize(), "f")
         unit = Decimal(1).scaleb(-places)
-        return format(value.quantize(unit, rounding=mode or ROUND_HALF_UP), "f")
+        if mode is None:
+            # A scaled integer needs padding only; no rounding method is involved.
+            if value.scaleb(places) % 1:
+                raise NeedsReview("舍入规则未明确或存在冲突")
+            return format(value, f".{places}f")
+        return format(value.quantize(unit, rounding=mode), "f")
 
 
 def extract(kind, lines):
@@ -89,12 +100,24 @@ def extract(kind, lines):
     return examples
 
 
+def shortened(target, displayed, places):
+    # Without a specified scale, an exact finite quotient can still be shortened by the UI.
+    return places is None and Decimal(displayed).as_tuple().exponent > Decimal(target).as_tuple().exponent
+
+
 def examples_check(kind, examples, places, mode):
-    notes, wrong = [], False
+    notes, pending, wrong = [], [], False
     for a, b, claimed in examples:
         try:
             target = reference(kind, a, b, places, mode)
+        except NeedsReview as exc:
+            symbol = "+" if kind == "add" else "÷"
+            pending.append(f"{a}{symbol}{b} 示例写 {claimed}，{exc}")
+            continue
         except ValueError:
+            continue
+        if shortened(target, claimed, places):
+            pending.append(f"{a}{'+' if kind == 'add' else '÷'}{b} 示例写 {claimed}，未约定显示精度")
             continue
         if Decimal(target) != Decimal(claimed):
             symbol = "+" if kind == "add" else "÷"
@@ -102,10 +125,12 @@ def examples_check(kind, examples, places, mode):
             wrong = True
         else:
             notes.append(f"{a}{'+' if kind == 'add' else '÷'}{b}={target}")
+    if pending:
+        return status("skipped", "待人工复核。 " + "；".join(pending + notes))
     if not notes:
-        return status("skipped", "没有可可靠提取和复算的数值示例")
+        return status("skipped", "待人工复核。没有可可靠提取和复算的数值示例")
     # Advisory only. A bad example must not trigger a repair of correct application code.
-    return status("skipped" if wrong else "passed", ("方案示例算错，请复核。 " if wrong else "") + "；".join(notes))
+    return status("skipped" if wrong else "passed", ("方案示例算错，待人工复核。 " if wrong else "") + "；".join(notes))
 
 
 def controls(root, kind):
@@ -173,8 +198,11 @@ def run_numeric(page, root, spec, checks):
     try:
         places, mode = policy(spec)
     except ValueError as exc:
-        checks[kind] = status("skipped", str(exc))
-        return
+        # Conflicting decimal places do not exempt the app from validation or reset checks.
+        places = mode = None
+        policy_issue = str(exc)
+    else:
+        policy_issue = None
     examples = extract(kind, spec["examples"])
     if "examples" in checks:
         checks["examples"] = examples_check(kind, examples, places, mode)
@@ -196,19 +224,22 @@ def run_numeric(page, root, spec, checks):
         return values, error or any(f.evaluate("el => !!el.validationMessage") for f in fields)
 
     def check_value(a, b):
-        expected = reference(kind, a, b, places, mode)
-        values, error = submit(a, b)
         label = f"{a}{'+' if kind == 'add' else '÷'}{b}"
+        try:
+            expected = reference(kind, a, b, places, mode)
+        except NeedsReview as exc:
+            values, error = submit(a, b)
+            actual = values[0] if len(values) == 1 and not error else "未识别"
+            return status("skipped", f"待人工复核。{exc}，{label} 实测 {actual}")
+        values, error = submit(a, b)
         if error:
             return status("failed", f"{label} 应为 {expected}，合法输入却提示错误")
         if len(values) != 1:
             return status("skipped", f"{label} 未识别到唯一可见结果，需复核")
         actual = values[0]
+        if shortened(expected, actual, places):
+            return status("skipped", f"待人工复核。未约定显示精度，{label} 实测 {actual}")
         if Decimal(actual) != Decimal(expected):
-            if places is not None and mode is None:
-                alternatives = (ROUND_DOWN, ROUND_HALF_EVEN, ROUND_FLOOR, ROUND_CEILING)
-                if any(Decimal(actual) == Decimal(reference(kind, a, b, places, m)) for m in alternatives):
-                    return status("skipped", f"{label} 实际 {actual}，常规四舍五入为 {expected}，请确认舍入规则")
             return status("failed", f"应用结果算错。{label} 应为 {expected}，实际 {actual}")
         if places is not None and actual != expected:
             return status("failed", f"{label} 显示精度不符，应为 {expected}，实际 {actual}")
@@ -224,16 +255,13 @@ def run_numeric(page, root, spec, checks):
             results.append(status("skipped", f"{a}、{b} 的预期无法可靠确定"))
     checks[kind] = next((r for state in ("failed", "skipped") for r in results if r["status"] == state),
                         status("passed", "应用实算 " + "；".join(r["detail"] for r in results)))
-    if "precision" in checks:
+    if policy_issue:
+        for key in (kind, "examples", "precision"):
+            if key in checks:
+                checks[key] = status("skipped", f"待人工复核。{policy_issue}")
+    elif "precision" in checks:
         if places is None:
-            checks["precision"] = status("skipped", "未明确小数位数，需复核")
-        elif mode is None:
-            a, b = boundary(kind, places)
-            target = reference(kind, a, b, places)
-            values, error = submit(a, b)
-            actual = values[0] if len(values) == 1 and not error else "未识别"
-            symbol = "+" if kind == "add" else "÷"
-            checks["precision"] = status("skipped", f"舍入规则不明确或冲突，请复核 {a}{symbol}{b}。四舍五入应为 {target}，实测 {actual}")
+            checks["precision"] = status("skipped", "待人工复核。未明确小数位数")
         else:
             checks["precision"] = check_value(*boundary(kind, places))
 

@@ -40,14 +40,14 @@ function numericSpec(selected: Set<Rule>, prompts: string[], approved?: string):
   if (!kinds.length) return;
   const lines = (approved ?? "").split("\n");
   const examples = lines.filter(line => /\d/.test(line) && /验收|例如|示例|[=→]/.test(line));
-  // 最新明确精度优先。只传给本机规则解析器，不把讨论内容注入网页。
+  // 按新到旧保留每一轮（含空约束），确认示例仅属于最早一轮，不能与后续修订混算。
   const constraints = prompts.map(p => p.split("\n")
-    .filter(s => !/^验收时/.test(s) && /小数|取整|舍入|四舍|截断|截尾|精确到|进一|round|decimal|floor|ceil/i.test(s))
-    .join(" ")).filter(Boolean);
+    .filter(s => !/^验收时/.test(s) && /小数|取整|舍入|四舍|银行家|截断|截尾|精确到|进一|round|decimal|floor|ceil|half[-_ ]?(?:up|even)|truncate/i.test(s))
+    .join(" "));
   const compound = prompts.some(p => /加减乘除|四则运算|加权均摊|按比例分摊|带余(?:数|除法)|多步运算/.test(p));
   const kind = kinds.length === 1 && !selected.has("paper") && !compound ? kinds[0] : "ambiguous";
   if (examples.length) selected.add("examples");
-  if (constraints.length || examples.some(s => /小数|舍入|四舍/.test(s))) selected.add("precision");
+  if (constraints.some(Boolean) || examples.some(s => /小数|舍入|四舍/.test(s))) selected.add("precision");
   selected.add("invalid");
   selected.add("reset");
   return { kind, constraints, examples };
