@@ -1,0 +1,34 @@
+import { author } from "@/lib/session";
+import { conversation } from "@/lib/dialogue";
+import * as store from "@/lib/store";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const { id } = await ctx.params;
+  const owner = await author();
+  const project = store.ownedProject(owner, id);
+  if (!project) return Response.json({ error: "项目不存在" }, { status: 404 });
+
+  const [files, versions, runs] = await Promise.all([
+    store.getFiles(project),
+    store.listVersions(id),
+    store.listRuns(id),
+  ]);
+
+  return Response.json({
+    project,
+    files,
+    versions: versions.map((v) => ({
+      id: v.id,
+      label: v.label,
+      createdAt: v.createdAt,
+      fileCount: v.fileCount,
+    })),
+    runs,
+    history: conversation(project, runs),
+    events: runs.length ? store.getEvents(runs[runs.length - 1].id) : [],
+    balance: store.getBalance(owner),
+  });
+}

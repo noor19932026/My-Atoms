@@ -1,0 +1,140 @@
+// ─────────────────────────────────────────────────────────────
+// 领域模型：一次「生成」的完整状态都在这里
+// ─────────────────────────────────────────────────────────────
+
+export type FieldType = "text" | "textarea" | "number" | "date" | "select" | "boolean";
+
+export interface Field {
+  name: string;
+  label: string;
+  type: FieldType;
+  required?: boolean;
+  options?: string[];
+}
+
+export interface Collection {
+  name: string; // 数据集合标识，snake_case
+  label: string; // 中文展示名
+  fields: Field[];
+}
+
+export type PageKind = "dashboard" | "list" | "form";
+
+export interface Page {
+  id: string;
+  title: string;
+  kind: PageKind;
+  collection?: string;
+  icon: string;
+}
+
+export interface Spec {
+  appName: string;
+  tagline: string;
+  accent: string;
+  collections: Collection[];
+  pages: Page[];
+}
+
+export type ProjectStatus = "draft" | "building" | "preview_ready" | "published";
+
+export interface Project {
+  id: string;
+  slug: string;
+  name: string;
+  prompt: string;
+  status: ProjectStatus;
+  spec: Spec | null;
+  createdAt: number;
+  updatedAt: number;
+  draftVersionId?: string;
+  deploymentId?: string;
+  publishedVersionId?: string;
+  deployUrl?: string;
+}
+
+export type RunStatus =
+  | "queued"
+  | "planning"
+  | "scaffolding"
+  | "implementing"
+  | "verifying"
+  | "repairing"
+  | "ready"
+  | "deployed"
+  | "failed"
+  | "cancelled";
+
+export interface Run {
+  id: string;
+  projectId: string;
+  prompt: string;
+  mode: "create" | "iterate" | "restore";
+  status: RunStatus;
+  phase: string;
+  baseVersionId?: string;
+  parentRunId?: string;
+  model: string;
+  costUsd: number;
+  credits: number;
+  repairRound: number;
+  error?: string;
+  cancelRequested: boolean;
+  startedAt: number;
+  finishedAt?: number;
+  heartbeatAt: number;
+  unchanged?: boolean;
+  source?: "llm" | "rules" | "snapshot";
+  summary?: string;
+}
+
+export interface Exchange {
+  id: string;
+  ts: number;
+  prompt: string;
+  text: string;
+  kind: "answer" | "clarify" | "unsupported" | "unchanged";
+  choices?: string[];
+  baseVersionId?: string;
+}
+
+export interface ChatLine {
+  role: "me" | "ai";
+  text: string;
+  choices?: string[];
+  source?: string;
+}
+
+export type RunEventType =
+  | "run.status"
+  | "agent.thinking"
+  | "assistant.reply"
+  | "spec.ready"
+  | "file.updated"
+  | "build.started"
+  | "build.failed"
+  | "build.passed"
+  | "repair.started"
+  | "preview.ready"
+  | "cost.updated"
+  | "run.done";
+
+export interface RunEvent {
+  seq: number;
+  ts: number;
+  type: RunEventType;
+  data: Record<string, unknown>;
+}
+
+export interface Version {
+  id: string;
+  projectId: string;
+  runId: string;
+  label: string;
+  parentVersionId?: string;
+  restoredFrom?: string;
+  artifactHash: string;
+  spec: Spec;
+  files: Record<string, string>;
+  createdAt: number;
+}
