@@ -128,6 +128,7 @@ export interface Exchange {
 }
 
 export interface ChatLine {
+  exchangeKind?: Exchange["kind"];
   role: "me" | "ai";
   text: string;
   finishedAt?: number;

@@ -307,10 +307,24 @@ export type DiscussionGuard = {
 // 模型等待期间可能发生过取消、回滚或另一页的提问。只在最终写事务中接受仍对应原上下文的结果。
 export function checkDiscussion(pid: string, preparation: string | undefined, guard: DiscussionGuard) {
   if (!preparation || !db().prepare("SELECT 1 FROM web_preparations WHERE id=? AND pid=? AND expires>?")
-      .get(preparation, pid, Date.now()) || projectById(pid)?.draftVersionId !== guard.baseVersionId ||
+      .get(preparation, pid, Date.now())) throw new StaleReview();
+  checkConversation(pid, guard);
+}
+
+function checkConversation(pid: string, guard: DiscussionGuard) {
+  if (projectById(pid)?.draftVersionId !== guard.baseVersionId ||
       pendingReview(pid)?.id !== guard.pendingId || listExchanges(pid).at(-1)?.id !== guard.lastExchangeId ||
       db().prepare("SELECT id FROM runs WHERE pid=? ORDER BY rowid DESC LIMIT 1").get(pid)?.id !== guard.lastRunId)
     throw new StaleReview();
+}
+
+// 只读问答不申请构建名额。迟到的回答不能追加到已变化的对话或新版本。
+export function saveAppAnswer(pid: string, note: Exchange, guard: DiscussionGuard) {
+  transaction(() => {
+    checkConversation(pid, guard);
+    if (note.kind !== "answer" || note.baseVersionId !== guard.baseVersionId) throw new StaleReview();
+    saveExchange(pid, note);
+  });
 }
 
 export function saveDiscussion(pid: string, note: Exchange, preparation: string | undefined, guard: DiscussionGuard) {

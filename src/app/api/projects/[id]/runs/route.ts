@@ -1,5 +1,7 @@
 import { accessProject, author } from "@/lib/session";
 import { capabilityLimit, decide } from "@/lib/dialogue";
+import { answerQuestion } from "@/lib/chat/answer";
+import { capabilityReply } from "@/lib/chat/capabilities";
 import { llmEnabled, llmModel } from "@/lib/llm";
 import { discussChange } from "@/lib/design/iteration";
 import { shouldPlan } from "@/lib/design/intent";
@@ -89,13 +91,16 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       return Response.json({ error: "请等待当前任务完成" }, { status: 409 });
     }
     if (last && !last.finishedAt) store.expireRun(last.id);
-    if (discuss || replyTo || (project.spec && discuss !== false && shouldPlan(prompt))) {
+    if (discuss || replyTo) return await discussEdit(project, prompt, last, replyTo);
+    const capability = capabilityReply(prompt, project.spec ? project.spec.web?.kind ?? "data" : undefined);
+    if (!capability && project.spec && discuss !== false && shouldPlan(prompt)) {
       return await discussEdit(project, prompt, last, replyTo);
     }
-    const protection = proposeRules(project, prompt);
+    const protection = !capability && proposeRules(project, prompt);
     if (protection) return Response.json({ protection });
-    const decision = decide(project, prompt);
+    const decision = decide(project, prompt, capability);
     if ("exchange" in decision) return Response.json({ exchange: decision.exchange });
+    if ("question" in decision) return await answerQuestion(project, prompt, await author());
     if (!llmEnabled()) return Response.json({ error: offlineHint }, { status: 503 });
     const owner = await author();
     const approved = !project.spec && decision.retry && decision.prompt === project.prompt

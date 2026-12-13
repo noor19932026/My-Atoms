@@ -1,4 +1,5 @@
 import { features } from "./features";
+import { isAppQuestion } from "./chat/answer";
 import { limitRequest } from "./web/intent";
 import { requestedField, targets } from "./planner";
 import * as store from "./store";
@@ -6,7 +7,7 @@ import type { ChatLine, Exchange, Project, Run, Spec } from "./types";
 
 export const capabilityLimit = limitRequest;
 
-export function decide(project: Project, input: string) {
+export function decide(project: Project, input: string, capability?: { kind: "answer" | "unsupported"; text: string } | null) {
   const startedAt = Date.now();
   const spec = project.spec;
   const log = store.listExchanges(project.id);
@@ -21,6 +22,7 @@ export function decide(project: Project, input: string) {
     store.saveExchange(project.id, exchange);
     return { exchange, prompt };
   };
+  if (capability) return reply(capability.kind, capability.text);
   const limit = capabilityLimit(input);
   if (limit) return reply("unsupported", limit);
   if (!spec) {
@@ -50,23 +52,22 @@ export function decide(project: Project, input: string) {
   }
   const question = /为什么|为何|如何|怎么|哪些|什么|多少|几个|是不是|有没有|能否|吗[?？。]?($|\s)|[?？]$|^(?:请问|介绍|解释|列出|查看|告诉我|展示一下|说说)/.test(prompt);
   const asking = question || /^(?:功能|字段|页面|版本|帮助|你好)$/.test(prompt);
-  const editing = /改[为成变下动一]|修改|换成|调整|增加|添加|新增|加上|加一|帮我|请做|修复|删除|移到|设计|生成|制作|实现|优化|支持|去掉|重做|更换/.test(prompt);
-  const inquiry = /^(?:请问|为什么|如何|怎么|能否介绍|是否支持|支持.+吗|有哪些)/.test(prompt);
-  if (asking && !(spec.web && editing && !inquiry)) {
-    if (/版本|上线|线上|发布/.test(prompt)) {
+  if (spec.web ? isAppQuestion(prompt) : asking) {
+    if (/上线|线上|发布/.test(prompt) || (spec.web ? /^(?:版本|版本号|版本历史)$|(?:版本|草稿).{0,5}(?:是多少|是什么|第几|哪一|有几个)|(?:多少|几个|哪个|第几).{0,3}版本/.test(prompt) : /版本/.test(prompt))) {
       const versions = store.listVersions(project.id);
       const live = versions.findIndex(v => v.id === project.publishedVersionId);
       return reply("answer", "当前草稿 V" + versions.length + (live < 0 ? "，还没有发布。" : "，线上 V" + (versions.length - live) + "。")
         + "修改与恢复只影响草稿，点击「发布草稿」后访客才能看到更新。");
     }
-    if (spec.web && /保存|持久化|访客|谁能看/.test(prompt)) {
+    if (spec.web && /持久化|访客|谁能看|(?:刷新|关闭|重开).{0,10}(?:保存|保留|还在|丢失)|(?:数据|项目|源码|记录).{0,5}保存|保存.{0,3}(?:数据|在哪|到哪)/.test(prompt)) {
       return reply("answer", "项目源码和版本会保存。Web 应用的交互状态仅在当前页面中有效，刷新后重置。发布后持有链接的访客可打开已发布版本。");
     }
-    if (/保存|持久化|数据在哪|访客|谁能看/.test(prompt)) {
+    if (!spec.web && /保存|持久化|数据在哪|访客|谁能看/.test(prompt)) {
       return reply("answer", "记录保存在服务器。预览和线上分别保存数据，访客只看到自己浏览器会话的记录。");
     }
-    if (/主题|颜色|主色/.test(prompt)) return reply("answer", "当前主题色为 " + spec.accent + "。可以发送“把主题色换成绿色”。");
-    if (spec.web) return reply("answer", spec.appName + " · " + spec.web.summary + "\n可直接描述想改变的功能、操作方式或视觉效果。");
+    if ((!spec.web && /主题|颜色|主色/.test(prompt)) || /(?:主题色|主色)(?:是什么|是多少|是啥|[？?]|$)/.test(prompt))
+      return reply("answer", "当前主题色为 " + spec.accent + "。可以发送“把主题色换成绿色”。");
+    if (spec.web) return { prompt, question: true as const };
     const named = targets(prompt, spec);
     const groups = named.length ? named : spec.collections;
     const fields = groups.map(c => c.label + "（" + c.fields.length + "）\n" +
@@ -123,7 +124,7 @@ export function conversation(project: Project, runs: Run[], versions = store.lis
     const active = i === notes.length - 1 && note === current;
     turns.push({ ts: note.ts, lines: [
       { role: "me", text: note.prompt },
-      { role: "ai", text: note.text, choices: active ? note.choices : undefined,
+      { role: "ai", text: note.text, exchangeKind: note.kind, choices: active ? note.choices : undefined,
         questions: active ? note.questions : undefined, exchangeId: active ? note.id : undefined, source: note.model,
         finishedAt: note.ts, durationMs: note.durationMs },
     ] });
