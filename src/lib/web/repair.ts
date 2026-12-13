@@ -6,8 +6,8 @@ import { redactLog } from "../preview-log";
 import { fileChange } from "../review";
 import * as store from "../store";
 import type { Project } from "../types";
-import { buildWeb, webFiles } from "./build";
-import { boundaries } from "./model";
+import { buildWeb, describeBuildFailure, webFiles } from "./build";
+import { boundaries, WebOutputError } from "./model";
 import { applyRepair, numberedSource, PatchIssue } from "./repair-patch";
 import type { WebContent } from "./types";
 
@@ -43,28 +43,52 @@ const instructions = `你负责排查 React 应用一次实际预览异常。只
 ${boundaries}`;
 
 // 只构造当前授权范围内的请求。常规迭代会附带需求历史和样式，此处不能共用。
-async function patch(previous: WebContent, evidence: z.infer<typeof request>["log"]) {
+async function patch(previous: WebContent, evidence: z.infer<typeof request>["log"], correction?: string) {
   const user = JSON.stringify({ error: evidence, [app]: numberedSource(previous.tsx) });
+  const system = correction
+    ? instructions + "\n上一份候选校验未通过。依据原始行号重新输出最小补丁。校验提示仅供参考：" + correction
+    : instructions;
   let raw: unknown;
   try {
-    raw = await chatJson({ system: instructions, user, maxTokens: 4200, timeoutMs: 100000 });
+    raw = await chatJson({ system, user, maxTokens: 4200, timeoutMs: 100000 });
   } catch (error) {
-    if (error instanceof Error && ["模型输出超长", "模型返回的不是合法 JSON"].includes(error.message)) {
-      throw new RepairFailure(422, error.message + "，请重新生成修复方案。");
+    if (error instanceof Error) {
+      if (error.message === "模型输出超长")
+        throw new WebOutputError("truncated", "修复输出被截断，请缩小替换区间并只输出必要的代码行。");
+      if (error.message === "模型返回的不是合法 JSON" || error.message === "模型返回为空")
+        throw new WebOutputError("format", "修复输出格式无效，请使用完整 JSON，检查换行和引号转义。");
+      if (error.name === "TimeoutError" || error.name === "AbortError")
+        throw new RepairFailure(503, "修复模型响应超时，请稍后重新生成。草稿未改变。");
     }
     throw new RepairFailure(503, "修复模型暂时不可用，请检查模型配置或稍后重试。草稿未改变。");
   }
-  try {
-    const { web, cause, verification } = applyRepair(previous, evidence.message, raw);
-    await buildWeb(webFiles(web));
-    return { web, repair: { cause, verification, diff: fileChange(app, previous.tsx, web.tsx) } };
-  } catch (error) {
-    if (error instanceof PatchIssue) throw new RepairFailure(422, error.message + "，请重试。原草稿未改变。");
-    if (error instanceof BuildError) {
-      const line = error.issues[0]?.line;
-      throw new RepairFailure(422, "候选代码" + (line ? "第 " + line + " 行" : "") + "未通过构建检查，请重试。原草稿未改变。");
+  const { web, cause, verification } = applyRepair(previous, evidence.message, raw);
+  const artifact = await buildWeb(webFiles(web));
+  return { web, js: artifact.js, repair: { cause, verification, diff: fileChange(app, previous.tsx, web.tsx) } };
+}
+
+// 只对可纠正的输出做一次复核。失效授权、锁冲突、服务故障和安全限制均立即退出。
+async function verifiedPatch(previous: WebContent, evidence: z.infer<typeof request>["log"],
+  baselineJs: string, beforeCall: () => void) {
+  let correction: string | undefined;
+  for (;;) {
+    beforeCall();
+    try {
+      const result = await patch(previous, evidence, correction);
+      if (result.js === baselineJs) throw new PatchIssue("候选的可执行代码与原稿相同，请修改触发异常的逻辑");
+      return result;
+    } catch (error) {
+      const issue = error instanceof BuildError ? describeBuildFailure(error) :
+        error instanceof WebOutputError || error instanceof PatchIssue
+          ? { code: "patch", message: error.message } : null;
+      if (!issue) throw error;
+      if (correction || ["policy", "timeout", "compiler"].includes(issue.code)) {
+        const stage = error instanceof BuildError ? "候选构建" : "修复补丁";
+        throw new RepairFailure(422, stage + (correction ? "复验" : "校验") + "未通过。" +
+          issue.message.replace(/[。，]$/, "") + "。原草稿未改变，请重新生成或在对话中补充复现步骤。");
+      }
+      correction = issue.message;
     }
-    throw error;
   }
 }
 
@@ -79,6 +103,10 @@ export async function proposeRepair(project: Project, owner: string, body: unkno
   const web = version?.spec.web;
   if (!version || !web || version.files[app] !== web.tsx || web.tsx !== project.spec.web.tsx) {
     throw new store.StaleReview();
+  }
+  const baseline = store.getArtifact(id, version.artifactHash);
+  if (!baseline?.web || baseline.hash !== store.digest(JSON.stringify(version.files))) {
+    throw new RepairFailure(409, "当前版本的文件与构建产物不一致，请刷新并检查版本。");
   }
   const lines = new Map<string, string[]>();
   for (const { file, line, column } of log.frames) {
@@ -102,10 +130,11 @@ export async function proposeRepair(project: Project, owner: string, body: unkno
   try {
     const started = Date.now();
     const { revision } = store.protection(id);
-    store.checkDiscussion(id, preparation, guard);
-    const expired = store.reserveRequest(owner, true, preparation);
-    if (expired) throw new RepairFailure(409, expired);
-    const result = await patch(web, log);
+    const result = await verifiedPatch(web, log, baseline.js, () => {
+      store.checkDiscussion(id, preparation, guard);
+      const expired = store.reserveRequest(owner, true, preparation);
+      if (expired) throw new RepairFailure(409, expired);
+    });
     const spec = { ...version.spec, web: result.web, tagline: result.web.summary };
     const review = await reviewCandidate(project, spec, revision);
     if (!review.changes.length) throw new RepairFailure(422, "没有有效源码变更，草稿未改变。");

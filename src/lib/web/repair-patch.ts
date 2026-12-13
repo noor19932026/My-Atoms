@@ -40,6 +40,8 @@ export function applyRepair(previous: WebContent, message: string, raw: unknown)
   }
   const tsx = next.concat(original.slice(cursor)).join(previous.tsx.includes("\r\n") ? "\r\n" : "\n");
   if (!tsx.trim() || tsx.trim() === previous.tsx.trim()) throw new PatchIssue("补丁没有产生有效源码变更");
+  if (message.length >= 16 && tsx.includes(message) && !previous.tsx.includes(message))
+    throw new PatchIssue("修复代码包含本次错误原文，请移除日志内容并直接修复逻辑");
   const clean = (value: string) => {
     const text = redactLog(value.split(message).join("本次异常"));
     if (!text) throw new PatchIssue("模型没有返回有效的修复说明");

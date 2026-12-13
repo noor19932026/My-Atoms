@@ -44,7 +44,7 @@ export default function RepairDialog({ log, source, version, repair, close }: {
           <code> src/App.tsx </code>附行号的完整源码发送给已配置的模型。
         </div>
         <div className={styles.note}>
-          请先检查源码中是否含有敏感信息。生成方案后，需再次确认才会创建新草稿，不会自动发布。
+          请先检查源码中是否含有敏感信息。补丁或编译检查失败时，可能用相同材料再请求模型纠正。应用方案前需要你再次确认，不会自动发布。
         </div>
         <div>
           <b>错误信息</b>

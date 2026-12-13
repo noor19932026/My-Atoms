@@ -1,0 +1,112 @@
+// Node 24。只校验字符串解析、精确补丁和请求选择，不调用模型，不生成或运行应用。
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+
+const hook = registerHooks({
+  resolve(name, ctx, next) {
+    if (ctx.parentURL?.includes("/src/lib/") && name.startsWith(".") && !name.endsWith(".ts")) name += ".ts";
+    return next(name, ctx);
+  },
+});
+const { parseResponse, applyEdits, webPrompt, WebOutputError, boundaries } = await import("../src/lib/web/model.ts");
+const { applyRepair, PatchIssue } = await import("../src/lib/web/repair-patch.ts");
+hook.deregister();
+
+const metadata = { title: "格式验收", accent: "#1a2b3c", summary: "检查版本的「文件」" };
+const json = JSON.stringify(metadata);
+const tsx = "export default VALUE;";
+const css = "p { color: var(--accent); }";
+const block = (lang, text, marker = "```") => [marker + lang, text, marker].join("\n");
+const source = block("tsx", tsx) + "\n" + block("css", css);
+const full = block("json", json) + "\n" + source;
+const parse = text => parseResponse(text, "general");
+const first = Object.freeze(parse(full));
+assert.deepEqual(first, { kind: "general", ...metadata, tsx, css });
+
+for (const text of [
+  json + "\n" + source,
+  JSON.stringify(metadata, null, 2) + "\n" + source,
+  ["\uFEFF" + block(" JSON ", json), block(" JSX ", tsx), block(" CSS ", css)].join("\r\n").replace(/\r?\n/g, "\r\n"),
+  [block("", json), block("tsx filename=\"src/App.tsx\"", tsx), block("css:src/styles.css", css)].join("\n"),
+  [block("metadata.json", json), block("App.tsx", tsx, "~~~~"), block("./src/styles.css", css)].join("\n"),
+  [block("json", json), "### `src/App.tsx`", block("typescript", tsx), "**src/styles.css**", block("", css)].join("\n"),
+  [block("json", json), block("", "// src/App.tsx\n" + tsx), block("", "/* src/styles.css */\n" + css)].join("\n"),
+]) assert.deepEqual(parse(text), first);
+for (const [raw, expected] of [["#1a3", "#11aa33"], ["  Fbc ", "#FFbbcc"], ["AAbbcc", "#AAbbcc"]]) {
+  assert.equal(parse(full.replace(metadata.accent, raw)).accent, expected);
+}
+console.log("PASS 规范和裸 JSON、围栏语言、文件标签、换行及十六进制颜色");
+
+function rejects(code, action) {
+  assert.throws(action, error => error instanceof WebOutputError && error.code === code && /[\u4e00-\u9fff]/.test(error.message));
+}
+for (const text of [
+  full + "\n" + block("jsx", tsx),
+  full + "\n" + block("src/styles.css", css),
+  json + "\n" + full,
+  full.replace('"title":', '"title":"重复", "title":'),
+  full.replace('"title":', '"\\u0074itle":"重复", "title":'),
+  full.replace("```tsx", "```tsx src/styles.css"),
+  full.replace("```css", "```../src/styles.css"),
+  full.replace("```tsx", "```html"),
+  full.replace(tsx, ""), full.replace("export default", "export"), full.replace(json, "{,}"),
+  full.replace(css, ""), full.replace(css, "x".repeat(32001)),
+  ...["", "#12345", "##aaa", "red", "12345678", "#123; color:red", "var(--x)", "fff</style>"].map(color =>
+    full.replace(metadata.accent, color)),
+]) rejects("format", () => parse(text));
+rejects("truncated", () => parse(full.slice(0, -3)));
+rejects("truncated", () => parse(full + "\n```tsx\npartial"));
+console.log("PASS 重复字段、重复文件、标签冲突、截断、超限及非法颜色被拒绝");
+
+const request = { prompt: "检查标记", kind: "general" };
+const hint = "第 2 行缺少闭合符号";
+const create = webPrompt(request);
+assert.ok(!create.base && create.system.includes(boundaries));
+assert.equal(webPrompt(request, { error: hint }).system, create.system);
+const edit = webPrompt({ ...request, previous: first });
+assert.notEqual(edit.system, create.system);
+assert.ok(edit.system.includes(boundaries) && edit.system.includes("edits"));
+const failed = { ...first, tsx: "export default NEW_VALUE;" };
+for (const [input, files, expected] of [
+  [request, failed, failed],
+  [{ ...request, previous: first }, undefined, first],
+  [{ ...request, previous: first }, failed, failed],
+]) {
+  const next = webPrompt(input, { error: hint, files });
+  assert.equal(next.system, edit.system);
+  assert.equal(next.base, expected);
+  const body = JSON.parse(next.user);
+  assert.equal(body.currentApp.tsx, expected.tsx);
+  assert.ok(body.repair.includes(hint));
+}
+console.log("PASS 有源码的首次修复、普通迭代与无效补丁重试均选择局部修改，沿用安全约束及诊断");
+
+const patch = (edits, previous = first) => applyEdits({ summary: "调整标记", accent: "123", edits }, previous);
+const update = (find, replace, file = "tsx") => ({ file, find, replace });
+const multi = { ...first, tsx: "prefix\r\n  x()\r\n\r\n  y()\r\nsuffix" };
+assert.equal(patch([update("x()\ny()", "a()\nb()")], multi).tsx, "prefix\r\n  a()\r\nb()\r\nsuffix");
+assert.equal(patch([update("  x()\n\n  y()", "  z()")], multi).tsx, "prefix\r\n  z()\r\nsuffix");
+assert.equal(patch([update("  x()\\n\\n  y()", "z()")], multi).tsx, "prefix\r\nz()\r\nsuffix");
+const changed = patch([update("VALUE", "NEXT"), update("p {", "span {", "css")]);
+assert.equal(changed.tsx, "export default NEXT;");
+assert.equal(changed.css, "span { color: var(--accent); }");
+assert.equal(changed.accent, "#112233");
+assert.equal(applyEdits({ summary: "无改动", edits: [] }, first), first);
+assert.equal(applyEdits({ summary: "无改动", edits: [update("VALUE", "VALUE")] }, first), first);
+assert.equal(applyEdits({ summary: "仅修改主题色", accent: "#abc", edits: [] }, first).accent, "#aabbcc");
+rejects("patch", () => patch([update("VALUE", "a"), update("VAL", "b")]));
+rejects("patch", () => patch([update("UNKNOWN", "a")]));
+rejects("patch", () => patch([update("VALUE", "a", "../other.ts")]));
+rejects("patch", () => patch([update("x()\ny()", "a")], { ...multi, tsx: multi.tsx + "\n" + multi.tsx }));
+rejects("patch", () => patch([update("VALUE", "NEW")], { ...first, tsx: tsx + tsx }));
+rejects("patch", () => applyEdits({ ...metadata, tsx, css }, first));
+rejects("patch", () => applyEdits({ summary: "修改", accent: "red", edits: [] }, first));
+console.log("PASS 补丁兼容 CRLF 和跨行缩进，拒绝重叠、歧义及非法文件，空修改保持原稿");
+
+const message = "Private error detail not for storage";
+assert.throws(() => applyRepair(first, message, {
+  cause: "检查", summary: "说明", verification: "验证",
+  edits: [{ startLine: 1, endLine: 1, lines: [tsx, "// " + message] }],
+}), error => error instanceof PatchIssue && !error.message.includes(message));
+assert.equal(first.tsx, tsx);
+console.log("PASS 拒绝在候选代码中新增错误原文，校验失败不改动草稿");
