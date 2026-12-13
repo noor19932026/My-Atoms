@@ -383,15 +383,15 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
   return { base, system, user, byLine, styleOnly: false, mixed };
 }
 
-export async function writeWeb(request: WebRequest, repair?: Repair): Promise<WebContent> {
+export async function writeWeb(request: WebRequest, repair?: Repair, signal?: AbortSignal): Promise<WebContent> {
   const { base, system, user, byLine, styleOnly, mixed } = webPrompt(request, repair);
   try {
     if (base) {
-      const patch = await chatJson({ system, user, stage: "WEB_EDIT" });
+      const patch = await chatJson({ system, user, stage: "WEB_EDIT", signal });
       if (mixed) return applyMixedEdits(patch, base, byLine);
       return styleOnly ? applyStyles(patch, base) : applyEdits(patch, base, byLine);
     }
-    const text = await chatText({ system, user, stage: "WEB_GENERATE" });
+    const text = await chatText({ system, user, stage: "WEB_GENERATE", signal });
     return parseResponse(text, request.kind);
   } catch (error) {
     if (error instanceof WebOutputError) throw error;

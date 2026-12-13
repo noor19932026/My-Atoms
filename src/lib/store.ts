@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { BuildArtifact } from "./builder";
+import type { DebugJob } from "./debug/types";
 import type { Diagnostic, Exchange, Project, Resource, Run, RunEvent, RunEventType, ShareCommand, Spec, Version } from "./types";
 import type { Candidate, Change, Impact, Proposal } from "./review";
 import type { Conflict, Protection, Rule } from "./protection-types";
@@ -40,6 +41,15 @@ function db() {
     CREATE TABLE IF NOT EXISTS web_preparations (
       pid TEXT PRIMARY KEY REFERENCES projects(id), id TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS debug_jobs (
+      id TEXT PRIMARY KEY, pid TEXT NOT NULL REFERENCES projects(id), owner TEXT NOT NULL,
+      request_key TEXT NOT NULL, signature TEXT NOT NULL, revision INTEGER NOT NULL,
+      preparation TEXT UNIQUE, deadline INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 0,
+      body TEXT NOT NULL, proposal TEXT UNIQUE REFERENCES proposals(id), proof TEXT,
+      UNIQUE(pid,owner,request_key)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS debug_active ON debug_jobs(pid) WHERE preparation IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS debug_history ON debug_jobs(pid,owner);
     CREATE TABLE IF NOT EXISTS protections (
       pid TEXT PRIMARY KEY REFERENCES projects(id), revision INTEGER NOT NULL, rules TEXT NOT NULL, pending TEXT
     );
@@ -351,16 +361,24 @@ function atCapacity(now: number) {
 
 // 提案生成是同步 HTTP 请求。防止刷新或另一个标签页重复调用模型，崩溃后自动释放。
 export function beginWebPreparation(pid: string, base: string) {
-  return transaction(() => {
-    const now = Date.now();
-    db().prepare("DELETE FROM web_preparations WHERE expires<=?").run(now);
-    if (atCapacity(now) || projectById(pid)?.draftVersionId !== base ||
-        db().prepare("SELECT 1 FROM runs WHERE pid=? AND active=1").get(pid)) return null;
-    const id = uid("prep_");
-    const saved = db().prepare("INSERT OR IGNORE INTO web_preparations(pid,id,expires) VALUES(?,?,?)")
-      .run(pid, id, now + 400_000);
-    return saved.changes ? id : null;
-  });
+  return transaction(() => acquirePreparation(pid, base, Date.now() + 400_000));
+}
+
+function acquirePreparation(pid: string, base: string, expires: number) {
+  const now = Date.now();
+  db().prepare("DELETE FROM web_preparations WHERE expires<=?").run(now);
+  if (atCapacity(now) || projectById(pid)?.draftVersionId !== base ||
+      db().prepare("SELECT 1 FROM runs WHERE pid=? AND active=1").get(pid)) return null;
+  const id = uid("prep_");
+  const saved = db().prepare("INSERT OR IGNORE INTO web_preparations(pid,id,expires) VALUES(?,?,?)")
+    .run(pid, id, expires);
+  return saved.changes ? id : null;
+}
+
+// 调试占用一个现有准备名额，申请、取消与任务记录共用同一写事务。
+export function debugTransaction<T>(work: (sql: DatabaseSync, acquire: typeof acquirePreparation,
+  reserve: typeof reserveInsideTransaction) => T): T {
+  return transaction(() => work(db(), acquirePreparation, reserveInsideTransaction));
 }
 
 export function finishWebPreparation(id: string) {
@@ -434,6 +452,8 @@ function stop(run: Run, status: "cancelled" | "failed", error?: string) {
   }
   Object.assign(run, { status, phase: status, error, finishedAt: Date.now(), cancelRequested: status === "cancelled" });
   writeRun(run, false);
+  if (run.proposalId) closeDebug(run.projectId, run.proposalId, status,
+    status === "cancelled" ? "已停止应用修复，草稿未变。" : "确认时未能保存已验证产物，请重新排查。");
   event(run.id, "run.status", { status, phase: status });
   event(run.id, "run.done", { status, error });
 }
@@ -463,6 +483,7 @@ export function beginRun(run: Run, initial?: { owner: string; project: Project; 
       if (db().prepare("SELECT 1 FROM web_preparations WHERE pid=? AND expires>?").get(run.projectId, Date.now()))
         throw new StaleReview();
       assertNoOpenQuestions(run.projectId);
+      verifyDebug(run.projectId, entry.candidate);
       verifyImpact(run.projectId, entry.candidate);
       if (entry.candidate.conflicts?.length || (entry.candidate.ruleRevision ?? 0) !== (run.ruleRevision ?? 0))
         throw new StaleReview();
@@ -477,6 +498,8 @@ export function beginRun(run: Run, initial?: { owner: string; project: Project; 
     const project = projectById(run.projectId);
     if (!project || project.draftVersionId !== run.baseVersionId) throw new Error("草稿已变化，请刷新");
     if (atCapacity(Date.now())) throw new Error("生成任务繁忙，请稍后重试");
+    if (db().prepare("SELECT 1 FROM debug_jobs j JOIN web_preparations w ON j.preparation=w.id WHERE j.pid=? AND w.expires>?")
+      .get(run.projectId, Date.now())) throw new StaleReview();
     assertRevision(run.projectId, run.ruleRevision);
     insertRun(run, true);
     event(run.id, "run.status", { status: "queued", phase: "queued" });
@@ -599,9 +622,11 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
     if (current.proposalId) {
       const entry = proposalEntry(pid, current.proposalId);
       if (!entry || entry.run !== run.id || JSON.stringify(entry.candidate.spec) !== JSON.stringify(spec)) throw new StaleReview();
+      verifyDebug(pid, entry.candidate, { files, artifact });
       verifyImpact(pid, entry.candidate);
+      closeDebug(pid, current.proposalId, "applied", "已保存通过复测的草稿，线上版本保持不变。", summary.id);
     }
-    db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
+    replacePending(pid);
     db().prepare("UPDATE protections SET pending=NULL WHERE pid=?").run(pid);
     db().prepare("INSERT OR IGNORE INTO artifacts VALUES(?,?,?)").run(pid, artifactHash, body);
     if (!getArtifact(pid, artifactHash)) throw new Error("构建产物校验失败");
@@ -829,7 +854,7 @@ export function changeProtection(pid: string, expected: number, change: RuleChan
       state.revision++;
       db().prepare("INSERT INTO rule_changes VALUES(?,?,?,?,?)")
         .run(pid, state.revision, change.action, JSON.stringify(applied), Date.now());
-      db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
+      replacePending(pid);
     }
     db().prepare(`INSERT INTO protections(pid,revision,rules,pending) VALUES(?,?,?,?)
       ON CONFLICT(pid) DO UPDATE SET revision=excluded.revision,rules=excluded.rules,pending=excluded.pending`)
@@ -889,6 +914,72 @@ function verifyImpact(pid: string, candidate: Candidate) {
   if (!candidate.impacts || !current.impacts || candidate.fingerprint !== current.fingerprint) throw new OutdatedImpact();
 }
 
+type VerifiedBuild = { files: Version["files"]; artifact: BuildArtifact };
+type VerifiedRepair = VerifiedBuild & { job: DebugJob; owner: string };
+
+// 任务报告与候选在同一事务绑定。耗时不影响可执行内容，源码、页面、样式和运行环境必须一致。
+function debugProof(pid: string, owner: string, candidate: Candidate, body: string, buildDigest: string) {
+  return digest(JSON.stringify(["checks-v1", process.version, process.platform, process.env.NEXT_PUBLIC_ATOMS_BASE_PATH,
+    pid, owner, candidate, body, buildDigest]));
+}
+
+function debugBuildDigest({ files, artifact }: VerifiedBuild) {
+  const hash = digest(JSON.stringify(files));
+  if (hash !== artifact.hash) throw new StaleReview();
+  return digest(JSON.stringify([hash, artifact.js, artifact.css, !!artifact.web]));
+}
+
+function bindDebug(pid: string, candidate: Candidate, prep: string | undefined, verified: VerifiedRepair) {
+  const { job, owner } = verified;
+  if (!prep || job.id !== candidate.debugJobId || job.baseVersionId !== candidate.baseVersionId ||
+      !job.plan || job.status !== "checking" || !job.attempts.length || candidate.conflicts?.length) throw new StaleReview();
+  const required = job.plan.checks.filter(c => c.required);
+  const attempt = job.attempts.at(-1)!;
+  if (attempt.digest !== verified.artifact.hash ||
+      !required.some(c => c.role === "goal" && job.baseline?.find(o => o.id === c.id)?.status === "failed") ||
+      !required.every(c => attempt.checks.filter(o => o.id === c.id).length === 1 &&
+        attempt.checks.some(o => o.id === c.id && o.status === "passed"))) throw new StaleReview();
+  const next: DebugJob = { ...job, status: "pending_confirmation", proposalId: candidate.id, finishedAt: Date.now(),
+    message: "候选已通过原故障和必检项复测，等待确认。草稿和线上版本保持不变。" };
+  const body = JSON.stringify(next);
+  const binding = debugBuildDigest(verified);
+  const proof = binding + ":" + debugProof(pid, owner, candidate, body, binding);
+  const saved = db().prepare(`UPDATE debug_jobs SET preparation=NULL, proposal=?, proof=?, body=?
+    WHERE pid=? AND owner=? AND id=? AND revision=? AND preparation=? AND deadline>? AND body=?
+    AND EXISTS(SELECT 1 FROM projects WHERE id=? AND owner=?)`)
+    .run(candidate.id, proof, body, pid, owner, job.id, candidate.ruleRevision ?? 0, prep, Date.now(), JSON.stringify(job), pid, owner);
+  if (!saved.changes) throw new StaleReview();
+  finishWebPreparation(prep);
+}
+
+function verifyDebug(pid: string, candidate: Candidate, build?: VerifiedBuild) {
+  const row = db().prepare(`SELECT j.* FROM debug_jobs j JOIN projects p ON p.id=j.pid AND p.owner=j.owner
+    WHERE j.pid=? AND j.proposal=?`).get(pid, candidate.id);
+  if (!candidate.debugJobId && !row) return;
+  const job = readObject<DebugJob>(row?.body);
+  if (!row || row.id !== candidate.debugJobId || job?.status !== "pending_confirmation" ||
+      job.proposalId !== candidate.id || !isText(row.proof) || row.revision !== (candidate.ruleRevision ?? 0) ||
+      process.env.ATOMS_DISABLE_DEBUG === "1" || process.env.ATOMS_DEBUG_REPRODUCE_ONLY === "1") throw new StaleReview();
+  const binding = build ? debugBuildDigest(build) : row.proof.split(":")[0];
+  if (row.proof !== binding + ":" + debugProof(pid, String(row.owner), candidate, String(row.body), binding))
+    throw new StaleReview();
+}
+
+function closeDebug(pid: string, proposal: string, status: DebugJob["status"], message: string, versionId?: string) {
+  db().prepare(`UPDATE debug_jobs SET proof=NULL,
+    body=json_patch(body,json_object('status',?,'message',?,'finishedAt',?,'versionId',?))
+    WHERE pid=? AND proposal=? AND json_valid(body) AND json_extract(body,'$.status')='pending_confirmation'`)
+    .run(status, message, Date.now(), versionId ?? null, pid, proposal);
+}
+
+function replacePending(pid: string) {
+  const previous = db().prepare("SELECT id FROM proposals WHERE pid=? AND state='pending'").get(pid);
+  if (previous) {
+    closeDebug(pid, String(previous.id), "superseded", "版本或保护规则已变化，原复测记录已失效。");
+    db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
+  }
+}
+
 function publicReview({ spec, fingerprint, ...review }: Candidate): Proposal {
   return review;
 }
@@ -923,7 +1014,7 @@ export function proposalEntry(pid: string, id: string) {
 }
 
 export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt" | "impacts" | "fingerprint">,
-  previousId?: string, preparationId?: string, discussion?: DiscussionGuard) {
+  previousId?: string, preparationId?: string, discussion?: DiscussionGuard, verified?: VerifiedRepair) {
   return transaction(() => {
     if (discussion) checkDiscussion(pid, preparationId, discussion);
     else if (preparationId && !db().prepare("SELECT 1 FROM web_preparations WHERE id=? AND pid=? AND expires>?")
@@ -938,10 +1029,13 @@ export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt
     if (!project || project.draftVersionId !== draft.baseVersionId || pending?.id !== previousId ||
       db().prepare("SELECT id FROM runs WHERE pid=? AND active=1").get(pid)) throw new StaleReview();
     assertRevision(pid, draft.ruleRevision);
+    if (previousId && proposalEntry(pid, previousId)?.candidate.debugJobId) throw new StaleReview();
+    if (!!draft.debugJobId !== !!verified) throw new StaleReview();
     const candidate: Candidate = { ...draft, ...impact(pid, draft.changes), id: uid("prop_"), createdAt: Date.now() };
-    db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
+    replacePending(pid);
     db().prepare("INSERT INTO proposals(id,pid,state,body) VALUES(?,?,'pending',?)")
       .run(candidate.id, pid, JSON.stringify(candidate));
+    if (verified) bindDebug(pid, candidate, preparationId, verified);
     if (discussion?.answer) saveExchange(pid, discussion.answer);
     return publicReview(candidate);
   });
@@ -952,6 +1046,7 @@ export function cancelReview(pid: string, id: string) {
     const entry = proposalEntry(pid, id);
     if (!entry || entry.state !== "pending") throw new StaleReview();
     db().prepare("UPDATE proposals SET state='cancelled' WHERE pid=? AND id=?").run(pid, id);
+    closeDebug(pid, id, "cancelled", "已取消修复方案，草稿未变。");
     const note: Exchange = { id: uid("msg_"), ts: Date.now(), durationMs: entry.candidate.preparationMs, prompt: entry.candidate.prompt,
       text: "已取消方案，草稿和线上版本保持不变。", kind: "unchanged" };
     saveExchange(pid, note);

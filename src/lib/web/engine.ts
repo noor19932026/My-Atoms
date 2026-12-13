@@ -126,6 +126,17 @@ export async function verifyCandidate(previous: WebContent, web: WebContent, pro
   return { ...web, summary: pending.join("和") + "待人工复测。" + (detail || "请在预览中核对本次修改。") };
 }
 
+// 调试每轮只申请一次模型补丁。始终从原草稿出发，由外层依据浏览器证据决定是否再试。
+export async function debugWeb(project: Project, instruction: string, prompt: string, signal: AbortSignal) {
+  const previous = project.spec?.web;
+  if (!previous || !llmEnabled()) throw new WebFailure(offlineHint);
+  const memory = projectContext(project, prompt);
+  signal.throwIfAborted();
+  const web = await writeWeb({ kind: previous.kind, prompt: instruction, memory, previous }, undefined, signal);
+  signal.throwIfAborted();
+  return definition(web);
+}
+
 // 每轮任务仅纠正一次可恢复的输出或构建问题。用户可以重新提交，确认候选时不再调用模型。
 export async function prepareWeb(project: Project, prompt: string, kind: WebKind, owner: string, run?: Run, preparationId?: string) {
   if (!llmEnabled()) throw new WebFailure(offlineHint);

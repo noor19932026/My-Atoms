@@ -47,6 +47,7 @@ export async function propose(project: Project, prompt: string, owner: string, p
   const startedAt = Date.now();
   const before = project.spec!;
   const previous = store.pendingReview(project.id);
+  if (previous?.debugJobId) throw new store.StaleReview();
   const { revision } = store.protection(project.id);
   // 连续补充需求时，沿用尚未确认的文件，最终仍然相对已提交的版本计算差异。
   const supplement = (before.web || discussion) && previous?.source === "llm";
@@ -81,7 +82,7 @@ export async function propose(project: Project, prompt: string, owner: string, p
 
 export async function reviseProposal(project: Project, candidate: Candidate, adjust: boolean) {
   const startedAt = Date.now();
-  if (candidate.source !== "llm") throw new store.StaleReview();
+  if (candidate.source !== "llm" || candidate.debugJobId) throw new store.StaleReview();
   const { rules, revision } = store.protection(project.id);
   if (revision !== (candidate.ruleRevision ?? 0)) throw new store.ProtectionError();
   if (adjust && !candidate.conflicts?.length) throw new store.StaleReview();
@@ -174,9 +175,11 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
           await prepareWeb(project, run.prompt, kind, owner!, run);
         const { spec, source, artifact, files } = prepared;
         run.source = source;
-        run.summary = candidate?.repair
-          ? repairSummary(candidate.repair)
-          : webSummary(spec, run.prompt, !!candidate);
+        run.summary = candidate?.debugJobId
+          ? "已将通过调试复测的候选保存为新草稿。请在预览中核对，线上版本保持不变。"
+          : candidate?.repair
+            ? repairSummary(candidate.repair)
+            : webSummary(spec, run.prompt, !!candidate);
         await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
         store.commitVersion(run, candidate ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成",
           spec, files, artifact);

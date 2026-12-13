@@ -15,6 +15,7 @@ import { WebFailure } from "@/lib/web/model";
 import { offlineHint } from "@/lib/web/intent";
 import { DataPlanFailure } from "@/lib/revise";
 import { getFrozenPrompt } from "@/lib/design/store";
+import { detectDebug } from "@/lib/debug/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -80,7 +81,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
   if (prompt.length < 1 || prompt.length > 4000) return Response.json({ error: "请输入修改需求" }, { status: 400 });
   const { discuss, replyTo } = body;
-  if ((discuss !== undefined && typeof discuss !== "boolean") ||
+  if ((body.debug !== undefined && typeof body.debug !== "boolean") ||
+      (discuss !== undefined && typeof discuss !== "boolean") ||
       (replyTo !== undefined && (typeof replyTo !== "string" || !replyTo.trim() || replyTo.length > 128 || discuss))) {
     return Response.json({ error: "请核对讨论和回复参数。" }, { status: 400 });
   }
@@ -94,6 +96,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     if (last && !last.finishedAt) store.expireRun(last.id);
     if (discuss || replyTo) return await discussEdit(project, prompt, last, replyTo);
     const capability = capabilityReply(prompt, project.spec ? project.spec.web?.kind ?? "data" : undefined);
+    if (body.debug && project.spec && !capability) {
+      const result = await detectDebug(project, body, prompt);
+      if (result) return result;
+    }
     if (!capability && project.spec && discuss !== false && shouldPlan(prompt)) {
       return await discussEdit(project, prompt, last, replyTo);
     }
@@ -102,6 +108,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     const decision = decide(project, prompt, capability);
     if ("exchange" in decision) return Response.json({ exchange: decision.exchange });
     if ("question" in decision) return await answerQuestion(project, prompt, await author());
+    if (store.pendingReview(id)?.debugJobId)
+      return Response.json({ error: "请先确认或取消已复测的修复方案。" }, { status: 409 });
     if (!llmEnabled()) return Response.json({ error: offlineHint }, { status: 503 });
     const owner = await author();
     const approved = !project.spec && decision.retry && decision.prompt === project.prompt
