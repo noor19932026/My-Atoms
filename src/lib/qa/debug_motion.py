@@ -1,6 +1,9 @@
 """宿主固定的采样器。仅返回几何量，不返回图像或像素。"""
 import math
 
+# 与定位失败、不可见、采样异常和多目标帧分开，只有完整像素均一时才产生。
+BLANK = object()
+
 # 用邻域连通性定位背景上唯一的紧凑对象，排除纯背景、全屏变化、多目标及纹理复杂的场景。
 SAMPLE = """el => {
   const box = el.getBoundingClientRect();
@@ -22,7 +25,7 @@ SAMPLE = """el => {
       hash=Math.imul(hash^rgba[i],16777619);
       if(rgba[i]!==rgba[0]) distinct=true;
     }
-    return distinct ? {frame:[el.width,el.height,hash]} : null;
+    return distinct ? {frame:[el.width,el.height,hash]} : {blank:true};
   };
   const k = Math.min(1, 192/Math.max(el.width, el.height));
   const w = Math.round(el.width*k), h = Math.round(el.height*k);
@@ -72,6 +75,8 @@ SAMPLE = """el => {
 
 def point(locator):
     p = locator.evaluate(SAMPLE)
+    if p == {"blank": True}:
+        return BLANK
     if isinstance(p, dict) and isinstance(p.get("frame"), list) and len(p["frame"]) == 3:
         return p
     if not isinstance(p, list) or len(p) not in (4, 5):
@@ -81,7 +86,17 @@ def point(locator):
     return p
 
 
-def trajectory(points):
+def trajectory(points, *, startup=False):
+    skipped = 0
+    if startup:
+        while skipped < min(2, len(points) // 4) and points[skipped] is BLANK:
+            skipped += 1
+        if skipped:
+            points = points[skipped:]
+            if len(points) < 4 or any(not isinstance(p, list) or len(p) != 5 for p in points):
+                return None
+    if any(p is BLANK for p in points):
+        return None
     if len(points) < 3 or not all(points):
         return None
     if any(isinstance(p, dict) for p in points):
@@ -104,6 +119,8 @@ def trajectory(points):
     x = points[-1][0]-points[0][0]
     y = points[-1][1]-points[0][1]
     detail = f"{len(points)} 次采样，{len(changes)} 次位移，净位移 ({x:.1f}, {y:.1f}) px"
+    if skipped:
+        detail = f"跳过 {skipped} 个启动空帧，" + detail
     if not changes:
         return "still", detail
     if len(changes) < 2:

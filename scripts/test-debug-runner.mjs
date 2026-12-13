@@ -62,6 +62,42 @@ return <main><canvas width="300" height="200" ref={ref}/><button onClick={()=>{a
 const movement=plan([wait(550),press("ArrowDown"),wait(640),click("暂停"),observe("@canvas","paused"),wait(600)],
   [check("motion","@canvas",1),check("direction","@canvas",3,"down"),check("stable","@canvas",6,undefined,"paused")]);
 const run=process.argv[2]||"all";
+if (run==="all"||run==="startup") {
+  const delayed = (period, draw="", pause="") => `export default function App(){
+    const ref=useRef(null), timer=useRef(null);
+    function start(){
+      let x=12, tick=0;
+      const ctx=ref.current.getContext("2d");
+      timer.current=setInterval(()=>{
+        tick++; x+=6;
+        ctx.clearRect(0,0,280,180);
+        ${draw}
+        ctx.beginPath();ctx.arc(x,73,8,0,Math.PI*2);ctx.fill();
+      },${period});
+    }
+    function stop(){clearInterval(timer.current);${pause}}
+    return <main><canvas ref={ref} width="280" height="180"/><button onClick={start}>运行</button>
+      <button onClick={stop}>停止</button></main>}`;
+  const start = (ms=1000) => plan([click("运行"),wait(ms)],[
+    check("motion","@canvas",2),check("direction","@canvas",2,"right")]);
+  const stop = start();
+  stop.steps.push(click("停止"),observe("@canvas","rest"),wait(600));
+  stop.checks.push({...check("stable","@canvas",5,undefined,"rest"),id:"rest",title:"停止",required:true,role:"regression"});
+  const initial=await verify("首周期后出现，后续持续移动且停止稳定",await buildCase("game",delayed(90)),stop,
+    ["passed","passed","passed"]);
+  assert.match(initial[0].actual,/跳过 1 个启动空帧/);
+  const two=await verify("八帧中前两帧空白",await buildCase("game",delayed(170)),start(840),["passed","passed"]);
+  assert.match(two[1].actual,/跳过 2 个启动空帧/);
+  for(const [name,app,ms] of [
+    ["启动空白超过两帧",delayed(300),1000],
+    ["两帧空白超过四分之一",delayed(170),720],
+    ["中途丢失目标",delayed(90,"if(tick===4)return;"),1000],
+    ["启动后目标不唯一",delayed(90,"ctx.fillRect(154,20,14,14);"),1000],
+    ["启动时目标有歧义",delayed(90,"if(tick===1)ctx.fillRect(154,20,14,14);"),1000],
+  ]) await verify(name,await buildCase("game",app),start(ms),["needs_review","needs_review"]);
+  await verify("停止后空帧不能忽略",await buildCase("game",delayed(90,"",
+    "ref.current.getContext('2d').clearRect(0,0,280,180);")),stop,["passed","passed","needs_review"]);
+}
 if (run==="all"||run==="quick") {
   await verify("键盘与结果",await buildCase("tool",add),calc,["passed","passed"]);
   await verify("轨迹方向和暂停",await buildCase("game",scene()),movement,["passed","passed","passed"]);

@@ -190,7 +190,8 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
     if points is not None and key in ("motion", "direction", "stable", "changed"):
         if target == "@page":
             return result(None, "整页位置不能代表单一运动目标")
-        observed = trajectory([previous[2], *points] if key == "stable" and previous else points)
+        observed = trajectory([previous[2], *points] if key == "stable" and previous else points,
+                              startup=key in ("motion", "direction"))
         if not observed:
             return result(None, "没有唯一可连续追踪的对象")
         movement, detail = observed
