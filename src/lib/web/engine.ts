@@ -64,7 +64,9 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
   for (;;) {
     let web: WebContent | undefined;
     try {
-      web = await writeWeb(request, correction && { error: correction.issue.message, files: correction.files });
+      web = await writeWeb(request, correction && {
+        error: correction.issue.message, files: correction.files, byLine: correction.issue.code === "patch",
+      });
       if (previous && web.tsx === previous.tsx && web.css === previous.css && web.accent === previous.accent &&
           (previous.title !== web.title || previous.summary !== web.summary)) {
         throw new WebOutputError("patch", "修改仅更新了说明或标题，请在组件或样式中落实本次需求。");
@@ -80,7 +82,9 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
       const stage = error instanceof BuildError ? "构建" : "生成结果";
       if (correction || issue.code === "timeout" || issue.code === "compiler") {
         const attempt = correction ? "自动修正后仍未通过" : "未通过";
-        throw new WebFailure(stage + attempt + "校验。" + issue.message + (previous ? "已保留原草稿。" : ""));
+        const detail = issue.code === "patch"
+          ? "未能准确定位需要修改的代码。请说明要调整的区域及希望保留的内容后重试。" : issue.message;
+        throw new WebFailure(stage + attempt + "校验。" + detail + (previous ? "已保留原草稿。" : ""));
       }
       const expired = store.reserveRequest(owner, true, run?.id ?? preparationId);
       if (expired) throw new WebFailure(expired);
