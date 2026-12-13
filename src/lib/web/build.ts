@@ -3,6 +3,8 @@ import * as esbuild from "esbuild";
 import ts from "typescript";
 import { BuildError, type BuildArtifact, type BuildIssue } from "../builder";
 import { previewMap } from "../preview-monitor";
+import { invalidGameAudio } from "./game-audio";
+import { createGameAudio } from "./game-audio-runtime";
 import type { WebContent } from "./types";
 
 const MAIN = "src/main.tsx";
@@ -11,6 +13,7 @@ const CSS = "src/styles.css";
 const namespace = "atoms-web";
 // 只补齐未绑定的 React 全局写法，显式 import 和组件局部变量仍优先。
 const reactBindings = "atoms-react-bindings";
+const audioBindings = "atoms-game-audio";
 const reactExports = [
   "default as React", "Fragment", "useState", "useEffect", "useRef", "useCallback", "useMemo",
   "useReducer", "useLayoutEffect", "useContext", "useId", "useTransition", "useDeferredValue",
@@ -44,9 +47,10 @@ const legacyEntry = [
 // React 将渲染和 effect 异常交给 onUncaughtError，不经过 window.error。
 const entry = legacyEntry.replace("onUncaughtError: fail",
   'onUncaughtError(error) { window.dispatchEvent(new CustomEvent("atoms:uncaught", { detail: error })); fail(); }');
+const gameEntry = "// Atoms Mini · game sandbox v1\n" + entry;
 
 export function webFiles(web: WebContent): Record<string, string> {
-  return { [MAIN]: entry, [APP]: web.tsx, [CSS]: web.css };
+  return { [MAIN]: web.kind === "game" ? gameEntry : entry, [APP]: web.tsx, [CSS]: web.css };
 }
 
 // 仅使用固定文案。编译器的 message、lineText 和路径都可能含模型输出或宿主信息。
@@ -55,6 +59,7 @@ const hints = {
   dependency: "只允许从 React 导入组件和钩子。样式由入口自动加载，请移除其他依赖和动态导入。",
   types: "检查组件、钩子和事件函数是否在当前作用域内定义，核对名称与导入。",
   resource: "移除外部资源和页面跳转，改用内联 SVG、CSS 图形或页内锚点。",
+  audio: "游戏声音只可直接调用 gameAudio 的播放和游戏状态方法。请移除自建音源、音轨、文件选择器和动态调用。",
   policy: "移除受限的浏览器或系统操作，改用组件状态与本地计算。",
   size: "文件或产物超出大小限制，请精简重复代码和内联数据。",
   timeout: "编译超时，请拆分复杂表达式、精简组件后重试。",
@@ -141,9 +146,10 @@ function checkReferences(tree: ts.SourceFile, references: ts.Identifier[]) {
   }
 }
 
-function validateApp(source: string) {
+function validateApp(source: string, game: boolean) {
   const tree = ts.createSourceFile(APP, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const references: ts.Identifier[] = [];
+  let audio = false;
   let exported = false;
   function problem(node: ts.Node, message: string, code: FailureCode = "policy"): never {
     const pos = node.getStart(tree);
@@ -151,6 +157,8 @@ function validateApp(source: string) {
     fail(APP, message, line + 1, character, code);
   }
   function inspect(node: ts.Node) {
+    if (invalidGameAudio(node, game)) problem(node, hints.audio, "audio");
+    if (ts.isIdentifier(node) && node.text === "gameAudio") audio = true;
     if (ts.isImportDeclaration(node)) {
       if (!ts.isStringLiteral(node.moduleSpecifier) || node.moduleSpecifier.text !== "react") {
         problem(node, hints.dependency, "dependency");
@@ -235,14 +243,15 @@ function validateApp(source: string) {
   inspect(tree);
   if (!exported) fail(APP, "请用 export default 导出完整的 React App 组件。");
   checkReferences(tree, references);
+  return audio;
 }
 
-function virtualFiles(app: string, css: string): esbuild.Plugin {
+function virtualFiles(app: string, css: string, main: string): esbuild.Plugin {
   return {
     name: namespace,
     setup(build) {
       build.onResolve({ filter: /.*/ }, async args => {
-        if (args.kind === "entry-point" && (args.path === MAIN || args.path === reactBindings))
+        if (args.kind === "entry-point" && (args.path === MAIN || args.path === reactBindings || args.path === audioBindings))
           return { path: args.path, namespace };
         if (args.namespace !== namespace) return;
         const { path, importer, kind } = args;
@@ -259,7 +268,10 @@ function virtualFiles(app: string, css: string): esbuild.Plugin {
       build.onLoad({ filter: /.*/, namespace }, args => {
         if (args.path === reactBindings)
           return { contents: 'export { ' + reactExports.join(", ") + ' } from "react";', loader: "js" };
-        if (args.path === MAIN) return { contents: entry, loader: "tsx" };
+        // 音频能力只存在于当前游戏的闭包中。组件无法自行导入宿主模块。
+        if (args.path === audioBindings)
+          return { contents: "export const gameAudio = (" + createGameAudio.toString() + ")();", loader: "js" };
+        if (args.path === MAIN) return { contents: main, loader: "tsx" };
         if (args.path === APP) return { contents: app, loader: "tsx" };
         if (args.path === CSS) return { contents: css, loader: "css" };
         return { errors: [{ text: "缺少固定入口文件。" }] };
@@ -282,7 +294,7 @@ function issue(message: esbuild.Message): WebIssue {
 export async function buildWeb(files: Record<string, string>): Promise<BuildArtifact> {
   const start = performance.now();
   if (Object.keys(files).length !== 3 || ![MAIN, APP, CSS].every(f => Object.hasOwn(files, f) && typeof files[f] === "string")
-      || files[MAIN] !== entry) fail(MAIN, "入口固定，只能修改 src/App.tsx 和 src/styles.css。");
+      || (files[MAIN] !== entry && files[MAIN] !== gameEntry)) fail(MAIN, "入口固定，只能修改 src/App.tsx 和 src/styles.css。");
   if (Buffer.byteLength(files[APP]) > 128 * 1024) fail(APP, "App.tsx 超过 128 KiB，请简化组件。");
   if (Buffer.byteLength(files[CSS]) > 96 * 1024) fail(CSS, "样式超过 96 KiB，请精简。");
   const hash = createHash("sha256").update(JSON.stringify(files)).digest("hex");
@@ -291,12 +303,13 @@ export async function buildWeb(files: Record<string, string>): Promise<BuildArti
   let expired = false;
   try {
     const app = files[APP];
-    validateApp(app);
+    const audio = validateApp(app, files[MAIN] === gameEntry);
     ctx = await esbuild.context({
-      entryPoints: [MAIN], inject: [reactBindings], outdir: "out", bundle: true, write: false, platform: "browser",
+      entryPoints: [MAIN], inject: audio ? [reactBindings, audioBindings] : [reactBindings],
+      outdir: "out", bundle: true, write: false, platform: "browser",
       format: "iife", target: "es2020", jsx: "automatic", tsconfigRaw: {},
       define: { "process.env.NODE_ENV": '"production"' }, sourcemap: "external", sourcesContent: false,
-      minify: true, legalComments: "none", logLevel: "silent", plugins: [virtualFiles(app, files[CSS])],
+      minify: true, legalComments: "none", logLevel: "silent", plugins: [virtualFiles(app, files[CSS], files[MAIN])],
     });
     timer = setTimeout(() => { expired = true; void ctx?.cancel(); }, 12_000);
     const result = await ctx.rebuild();

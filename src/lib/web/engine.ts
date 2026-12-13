@@ -8,6 +8,8 @@ import { needsService, offlineHint, serviceHint } from "./intent";
 import { WebFailure, WebOutputError, needsMobileCheck, writeWeb } from "./model";
 import { candidateCalculation, checkEditCandidate } from "../qa/service";
 import { behaviorIntent, changeClauses } from "./change-intent";
+import { gameAudioIntent, gameEffects } from "./directions/game";
+import { gameAudioCalls } from "./game-audio";
 import type { WebContent, WebKind } from "./types";
 
 function definition(web: WebContent): Spec {
@@ -75,9 +77,41 @@ function logicTokens(source: string) {
   return JSON.stringify(tokens);
 }
 
+// 构建器负责接口安全，这里只检查需求与实际调用是否相符。触发时机需在浏览器中另验。
+export function verifyGameAudio(web: WebContent, prompt: string, previous?: WebContent) {
+  if (web.kind !== "game") return;
+  const intent = gameAudioIntent(prompt);
+  const calls = gameAudioCalls(web.tsx);
+  const prior = gameAudioCalls(previous?.tsx ?? "");
+  if (intent.silent) {
+    if (calls.size) throw new WebOutputError("behavior", "要求静音，请移除所有游戏声音调用。");
+    return;
+  }
+  if (gameEffects.some(event => intent.excluded.has(event) && calls.has(event)))
+    throw new WebOutputError("behavior", "请移除明确排除的音效调用，保留其他交互。");
+  if (!intent.effects && gameEffects.some(event => calls.has(event) && !prior.has(event)))
+    throw new WebOutputError("behavior", "没有新增事件音效的要求，请勿添加额外的音效调用。");
+  if (!intent.effects && !intent.track) {
+    if (!prior.size && calls.size) throw new WebOutputError("behavior", "未要求声音，请保持静音，移除声音调用。");
+    if (!intent.change && [...prior].some(key => !calls.has(key)))
+      throw new WebOutputError("behavior", "本次未要求更改声音，请保留已有的游戏声音调用。");
+    return;
+  }
+  const missing = ["start", "pause", "resume", "restart", "stop"].filter(name => !calls.has(name))
+    .map(name => "gameAudio." + name + "()");
+  for (const event of intent.events) {
+    if (!calls.has(event)) missing.push("gameAudio.play('" + event + "')");
+  }
+  if (intent.effects && !intent.events.size && !gameEffects.some(event => calls.has(event)))
+    missing.push("至少一种符合玩法的 gameAudio.play 调用");
+  if (missing.length) throw new WebOutputError("behavior",
+    "游戏缺少声音接线。请在对应的实际状态转换和事件中补充 " + missing.join("、") + "，不能仅修改说明或样式。");
+}
+
 // 每次都与本轮开始时的草稿比较，不能把首次失败的候选当作交付基准。
 export async function verifyCandidate(previous: WebContent, web: WebContent, prompt: string, artifact: BuildArtifact,
   originalRequest = ""): Promise<WebContent> {
+  verifyGameAudio(web, prompt, previous);
   const mobile = needsMobileCheck(prompt);
   const { required, enter, field, places } = behaviorIntent(prompt);
   if (!required && !mobile) return web;
@@ -129,6 +163,9 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
       const files = webFiles(web);
       const artifact = await buildWeb(files);
       if (previous) web = await verifyCandidate(previous, web, prompt, artifact, project.prompt);
+      else verifyGameAudio(web, prompt);
+      // 确认前的提案也读取 web.summary，不把模型对素材或播放状态的猜测写入版本。
+      if (web.kind === "game") web = { ...web, summary: gameSummary(web, prompt, true) };
       return { spec: definition(web), files, source: "llm" as const, artifact };
     } catch (error) {
       const issue = generationIssue(error);
@@ -155,10 +192,28 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
   }
 }
 
+export function gameSummary(app: WebContent, prompt: string, compact = false) {
+  const calls = gameAudioCalls(app.tsx);
+  // 模型看不到本地音轨，也不能据代码判断已播放。声音状态由宿主单独说明。
+  const description = app.summary.split(/(?<=[。！？；\n])/).filter(line =>
+    !/音乐|音轨|配乐|bgm|音效|声音|静音|音频|sound/i.test(line)).join("").trim();
+  const labels = { collision: "碰撞", score: "得分", click: "点击" };
+  const effects = gameEffects.filter(event => calls.has(event)).map(event => labels[event]);
+  const controls = compact
+    ? "「声音」支持本地音轨，需自行确认使用权并选择文件，不随发布传播。"
+    : "打开「声音」可独立调节音量和静音。背景音轨需自行提供，请确认有权使用，选择本地音轨后点「播放」。没有音轨也能玩。音轨仅在当前页面有效，刷新或关闭即清空，不随发布或分享传播。";
+  return [description,
+    effects.length ? "已接入" + effects.join("、") + "音效，请操作游戏复测。" : "",
+    calls.size ? controls : "",
+    !calls.size && gameAudioIntent(prompt).silent ? "游戏保持静音。" : "",
+  ].filter(Boolean).join("\n") || app.title;
+}
+
 export function webSummary(spec: Spec, prompt: string, editing: boolean) {
   const app = spec.web!;
   const category = { game: "H5 游戏", site: "网站", tool: "交互工具", general: "Web 应用" }[app.kind];
   const heading = (editing ? "已修改" : "已生成") + "「" + app.title + "」 · " + category;
+  if (app.kind === "game") return heading + "\n" + gameSummary(app, prompt);
   return [heading, app.summary,
     /背景音乐|配乐|BGM/i.test(prompt) ? "未添加背景音乐，需另行提供可用音轨。" : "",
   ].filter(Boolean).join("\n");
