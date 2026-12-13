@@ -9,6 +9,7 @@ import { browserEnvironment, pythonExecutable } from "./python";
 import type { BuildArtifact } from "../builder";
 
 const names = {
+  behavior: "核对修改后的计算行为",
   load: "应用加载", cue: "切换提词并返回", paper: "核对用纸量", add: "核对加法", split: "核对均摊金额", divide: "核对除法",
   examples: "方案示例独立复算", precision: "精度与舍入边界", invalid: "无效输入与纠正", reset: "重置状态",
   json: "格式化、错误提示与恢复", chars: "字符计数与清空",
@@ -147,7 +148,13 @@ function save(owner: string, pid: string, next: Report) {
 }
 
 // 只把 Web 产物和受控的规则编号传入临时浏览器，不传用户会话或模型密钥。
-function runBrowser(html: string, policy: string, checks: Check[], numeric?: Numeric): Promise<Check[]> {
+type CandidateChecks = {
+  mobile: boolean;
+  stackInputs?: boolean;
+  candidate?: { kind: "add" | "divide" | "split"; enter: boolean; field?: 1 | 2; places?: number };
+};
+
+function runBrowser(html: string, policy: string, checks: Check[], numeric?: Numeric, edit?: CandidateChecks): Promise<Check[]> {
   const env = browserEnvironment();
   return new Promise((resolve, reject) => {
     const child = spawn(pythonExecutable(),
@@ -172,20 +179,37 @@ function runBrowser(html: string, policy: string, checks: Check[], numeric?: Num
         }));
       } catch { reject(new Error("浏览器不可用")); }
     });
-    child.stdin.end(JSON.stringify({ html, policy, numeric, checks: checks.map(c => c.id) }));
+    child.stdin.end(JSON.stringify({ html, policy, numeric, checks: checks.map(c => c.id),
+      candidate: edit?.candidate, stackInputs: edit?.stackInputs }));
   });
 }
 
 // 仅检查未确认的内存产物。不创建报告，不写入当前草稿，也不读取项目数据。
-export async function checkMobileCandidate(artifact: BuildArtifact, web: { title: string; accent: string }) {
+export async function checkEditCandidate(artifact: BuildArtifact, web: { title: string; accent: string }, edit: CandidateChecks) {
   const page = webResponse({ artifact, title: web.title, accent: web.accent }, true);
   const policy = page.headers.get("content-security-policy");
   if (!page.ok || !policy) return null;
-  const requested: Check[] = (["load", "mobile"] as const).map(id => ({ id, title: names[id], status: "pending" }));
-  const html = await page.text();
-  const checks = await runBrowser(html, policy, requested).catch(() => null);
+  // 先切换视口，再操作控件，让混合修改在目标宽度下接受同一轮真实浏览器检查。
+  const ids: Rule[] = ["load"];
+  if (edit.mobile) ids.push("mobile");
+  if (edit.candidate) ids.push("behavior");
+  ids.push("runtime");
+  const requested: Check[] = ids.map(id => ({ id, title: names[id], status: "pending" }));
+  return runBrowser(await page.text(), policy, requested, undefined, edit).catch(() => null);
+}
+
+export async function checkMobileCandidate(artifact: BuildArtifact, web: { title: string; accent: string }) {
+  const checks = await checkEditCandidate(artifact, web, { mobile: true });
   if (!checks) return null;
   return checks[0].status === "passed" ? checks[1] : checks[0];
+}
+
+// 只从原稿确定运算类型，不根据候选摘要猜答案，也不将任何需求或用户输入发送给浏览器。
+export function candidateCalculation(original: string): "add" | "divide" | "split" | undefined {
+  const kinds = rules(original);
+  if (kinds.length !== 1 || /加减乘除|四则运算|加权均摊|按比例分摊|带余(?:数|除法)|多步运算/.test(original)) return;
+  const [kind] = kinds;
+  return kind === "add" || kind === "divide" || kind === "split" ? kind : undefined;
 }
 
 async function execute(owner: string, pid: string, job: Report, numeric?: Numeric) {

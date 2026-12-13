@@ -1,5 +1,6 @@
 import { chatJson, chatText } from "../llm";
 import type { WebContent, WebKind } from "./types";
+import { behaviorIntent, changeClauses, mobileIntent } from "./change-intent";
 import { direction as game } from "./directions/game";
 import { direction as site } from "./directions/site";
 import { direction as tool } from "./directions/tool";
@@ -29,7 +30,7 @@ edits 使用 tsx 或 css，最多 20 处。首选单行且唯一的精确原文�
 必须修改真正控制界面与逻辑的源码，不能仅在元数据或修改摘要里声称完成。`;
 
 export class WebOutputError extends Error {
-  readonly code: "format" | "truncated" | "patch" | "layout";
+  readonly code: "format" | "truncated" | "patch" | "layout" | "behavior";
 
   constructor(code: WebOutputError["code"], message: string) {
     super(message);
@@ -267,7 +268,7 @@ export type WebRequest = {
 
 export class WebFailure extends Error {}
 
-type Repair = { error: string; files?: WebContent; byLine?: boolean };
+type Repair = { error: string; files?: WebContent; byLine?: boolean; syntax?: boolean };
 
 const styleProtocol = `只负责现有应用的样式增量。只输出 JSON 对象 {"summary":"调整的范围和效果","css":"直接追加到现有样式表末尾的新增规则"}。不要输出其他字段、Markdown、完整旧样式表、组件或查找替换指令。
 先查看现有组件结构和内联样式，再用真实存在的类名、属性或限定在目标容器内的结构选择器。检查祖先、子项、最小宽度和盒模型。适配窄屏时务必逐层核对 JSX 内联 style。只改 max-width 不能解除固定 minWidth。对冲突的内联 width、min-width、flex 或间距分别用限定范围的 !important 覆盖，使容器和孩子都能收缩。优先用稳定的结构选择器和媒体查询，不依赖 style 属性序列化后的空格和原文。不能用隐藏内容、裁切溢出或禁用控件掩盖问题。保留未要求修改的外观、配色、功能和文字。不引入外部资源。`;
@@ -278,7 +279,8 @@ function stylesOnly(prompt: string) {
   if (!/(?:只|仅)(?:需要|需|要|允许|限于)?(?:修改|改动|优化|调整|更改|改|动|更新|处理)(?:(?:必要|相关|页面|手机端?|移动端|界面|整体|视觉)的?){0,2}(?:布局|样式|排版|外观|配色|CSS)/i.test(text)) return false;
   if (/不只|不仅|不要[只仅]|并非|撤销|回滚|恢复版本|取消方案|先别|讨论|解释|为什么|[？?]/.test(text) ||
       /^(?:请)?(?:确认|发布|重试|应用方案|取消(?:上次|之前|[只仅]))/.test(text)) return false;
-  const changes = text.replace(/(?:不要|无需|不必|不)(?:新增|增加|添加|修改|改动|改变|调整|改|动|变更)/g, "");
+  if (behaviorIntent(prompt).required) return false;
+  const changes = changeClauses(prompt).join("，");
   // “只改样式”可能仅限定其中一部分要求。涉及行为、格式或第二项功能时仍须允许修改组件。
   const rest = changes.replace(/支持(?:手机端?|移动端|平板|桌面端?|窄屏|小屏|响应式)/g, "");
   if (/功能方面|功能上|回车|按键|快捷键|小数|取整|精度|数值格式|输出格式|显示格式|自动计算|(?:同时|另外|还要|还需|并且)(?:让|使|能|把|将|改为)/.test(rest)) return false;
@@ -286,8 +288,7 @@ function stylesOnly(prompt: string) {
 }
 
 export function needsMobileCheck(prompt: string) {
-  return stylesOnly(prompt) && /手机|移动端|窄屏|响应式|小屏|横向溢出/.test(prompt) &&
-    !/(?:无需|不用|不必|不要|不做|不考虑|不需要)(?:适配|兼容|支持|处理)?(?:手机|移动端|小屏|窄屏|响应式)|允许横向滚动/.test(prompt);
+  return mobileIntent(prompt);
 }
 
 export function applyStyles(raw: unknown, previous: WebContent): WebContent {
@@ -304,21 +305,51 @@ export function applyStyles(raw: unknown, previous: WebContent): WebContent {
   return { ...previous, summary: reply.summary.trim().slice(0, 300), css: previous.css + "\n" + css };
 }
 
+// 混合修改在同一次模型响应中分别交付样式增量和组件补丁。两者合并后仍须统一编译、复验。
+function mixedProtocol(byLine: boolean) {
+  const edit = byLine
+    ? '{"file":"tsx","startLine":3,"endLine":3,"lines":["替换后的完整行"]}'
+    : '{"file":"tsx","find":"唯一且尽量短的连续原文","replace":"替代原文"}';
+  return `基于 currentApp 完成最新修改。仅返回一个 JSON 对象，无 Markdown。
+{"summary":"本次实际改动","appendCss":"追加到现有样式表末尾的完整新增规则","edits":[${edit}]}
+布局只用 appendCss。根据现有 DOM 层次、类名和元素组合限定选择器。用媒体查询覆盖内联尺寸、弹性布局和排列方向，必要时使用 !important。不得通过隐藏或裁剪控件消除溢出。不要重复旧样式，若现有样式已符合需求则传空字符串。
+edits 只改 tsx 的功能逻辑。优先只替换结果赋值或显示表达式、局部事件属性。保留有效值与空值的区分。不要为布局改写 JSX 或内联样式，不要重写组件、整段标签或外层容器。每项独立定位于当前源码，区间不得重叠，最多 20 处。若功能已满足可传空数组。
+${byLine
+    ? "使用标出的原始行号，起止行均含在内，lines 每项一行，保留缩进，不含行号和竖线。只替换必要行。"
+    : "find 必须和源码完全一致，包括空格和引号。重复时可用 before 和 after 补充紧邻的定位原文，不在 replace 中重复上下文。"}`;
+}
+
+export function applyMixedEdits(raw: unknown, previous: WebContent, byLine = false): WebContent {
+  const reply = raw as { appendCss?: unknown; summary?: unknown; edits?: { file?: unknown }[] };
+  if (typeof reply?.appendCss !== "string" || !Array.isArray(reply.edits) ||
+      reply.edits.some(edit => edit?.file !== "tsx")) {
+    throw new WebOutputError("patch", "请分别返回新增样式 appendCss 和只修改组件逻辑的 edits。");
+  }
+  const component = applyEdits(reply, previous, byLine);
+  return reply.appendCss.trim()
+    ? applyStyles({ css: reply.appendCss, summary: reply.summary }, component) : component;
+}
+
 export function webPrompt(request: WebRequest, repair?: Repair) {
   const { kind, prompt, context, previous } = request;
+  const mobile = previous && needsMobileCheck(prompt)
+    ? "\n按真实的 390px 视口验收。固定像素宽的容器请同时覆盖 width 和 min-width，前者改用流式宽度，后者允许收缩到 0。若这两项写在行内，覆盖它们的每一条声明都必须带 !important。用 max-width 单独保留桌面上限。按用户要求在窄屏改变排列方向，控制子项宽度。"
+    : "";
   if (previous && stylesOnly(prompt)) {
     // 即使首次增量编译失败，也从原稿重新追加，禁止切回 JSX 或沿用失败样式。
-    const mobile = needsMobileCheck(prompt)
-      ? "\n按真实的 390px 视口验收。固定像素宽的容器请同时覆盖 width 和 min-width，前者改用流式宽度，后者允许收缩到 0。若这两项写在行内，覆盖它们的每一条声明都必须带 !important。用 max-width 单独保留桌面上限。按用户要求在窄屏改变排列方向，控制子项宽度。若有 rejectedCss，它在浏览器中未通过，请根据实测原因提供完整的新增量，不要沿用错误。"
-      : "";
-    return { base: previous, byLine: false, styleOnly: true, system: styleProtocol + mobile + "\n" + boundaries,
+    return { base: previous, byLine: false, styleOnly: true,
+      system: styleProtocol + mobile + "若有 rejectedCss，请根据实测原因重新给出完整增量，不要沿用错误。\n" + boundaries,
       user: JSON.stringify({ request: prompt, tsx: previous.tsx, css: previous.css, accent: previous.accent,
         rejectedCss: repair?.files?.css.startsWith(previous.css)
           ? repair.files.css.slice(previous.css.length).trim().slice(0, 5000) || undefined : undefined,
         repair: repair?.error }) };
   }
   // 首次编译失败也保留源码。补丁错误重试始终以原版本为基线，不放宽到全文覆盖。
-  const base = repair?.files ?? previous;
+  const behavior = previous && behaviorIntent(prompt);
+  const mixed = !!(mobile && behavior?.required);
+  // 混合修改引入的语法错误可能来自整段 JSX 被误替换。仅此时放弃损坏的组件，从原稿重新打小补丁。
+  const restart = mixed && repair?.syntax;
+  const base = restart ? previous : repair?.files ?? previous;
   const byLine = !!base && !!repair?.byLine;
   const source = (text: string) => byLine
     ? text.split(/\r?\n/).map((row, index) => (index + 1) + "|" + row).join("\n") : text;
@@ -327,20 +358,31 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
       title: base.title, accent: base.accent, summary: base.summary, tsx: source(base.tsx), css: source(base.css),
     },
     request: prompt,
-    repair: byLine ? "上次补丁无法可靠应用，请按原始行号重新输出整组修改。" : repair && (base
+    repair: restart ? "上次候选存在语法错误，已全部撤销。当前是有效原稿。请重新给出样式增量与最小逻辑补丁，不要改写标签结构。"
+      : byLine ? "上次补丁无法可靠应用，请按原始行号重新输出整组修改。" : repair && (base
       ? "针对 currentApp 修正上次失败，只给出必要的 JSON 补丁，优先短且唯一的定位行。校验提示："
       : "按原需求修复上次生成，严格输出规定的完整代码块。校验提示：") + repair.error,
   });
   const guidance = directions[kind] + "\n" + boundaries;
-  const system = (base ? (byLine ? lineProtocol : editProtocol) + "\n" + layout : protocol) + "\n" + guidance;
-  return { base, system, user, byLine, styleOnly: false };
+  let instructions = layout;
+  if (behavior?.required) {
+    instructions = "同一请求中的布局与功能必须同时落实。组件源码必须包含对应的实际交互或计算输出逻辑，不能仅修改样式或摘要。修正时保留已完成的其他改动。";
+    if (behavior.enter) instructions += behavior.field
+      ? "在指定的第 " + behavior.field + " 个输入框支持回车计算。"
+      : "确保在任一数字输入框按回车均能执行计算，原计算按钮仍然有效。";
+    if (behavior.places !== undefined) instructions += "计算结果需要固定显示 " + behavior.places + " 位小数，整数结果也要按要求补零。";
+  }
+  const edits = mixed ? mixedProtocol(byLine) : byLine ? lineProtocol : editProtocol;
+  const system = (base ? edits + "\n" + instructions + mobile : protocol) + "\n" + guidance;
+  return { base, system, user, byLine, styleOnly: false, mixed };
 }
 
 export async function writeWeb(request: WebRequest, repair?: Repair): Promise<WebContent> {
-  const { base, system, user, byLine, styleOnly } = webPrompt(request, repair);
+  const { base, system, user, byLine, styleOnly, mixed } = webPrompt(request, repair);
   try {
     if (base) {
       const patch = await chatJson({ system, user, stage: "WEB_EDIT" });
+      if (mixed) return applyMixedEdits(patch, base, byLine);
       return styleOnly ? applyStyles(patch, base) : applyEdits(patch, base, byLine);
     }
     const text = await chatText({ system, user, stage: "WEB_GENERATE" });

@@ -1,11 +1,13 @@
 import type { Project, Run, RunEvent, Spec } from "../types";
 import { llmEnabled } from "../llm";
-import { BuildError } from "../builder";
+import { BuildError, type BuildArtifact } from "../builder";
+import ts from "typescript";
 import * as store from "../store";
 import { buildWeb, describeBuildFailure, webFiles } from "./build";
 import { needsService, offlineHint, serviceHint } from "./intent";
 import { WebFailure, WebOutputError, needsMobileCheck, writeWeb } from "./model";
-import { checkMobileCandidate } from "../qa/service";
+import { candidateCalculation, checkEditCandidate } from "../qa/service";
+import { behaviorIntent, changeClauses } from "./change-intent";
 import type { WebContent, WebKind } from "./types";
 
 function definition(web: WebContent): Spec {
@@ -54,6 +56,56 @@ function announceBuild(run: Run, web: WebContent, built: boolean, corrected?: Is
   ]);
 }
 
+// 排除格式、注释、静态文案、容器和视觉属性。差异只能证明候选修改过逻辑，不能替代操作验证。
+function logicTokens(source: string) {
+  const tree = ts.createSourceFile("src/App.tsx", source, ts.ScriptTarget.Latest, false, ts.ScriptKind.TSX);
+  const tokens: string[] = [];
+  function visit(node: ts.Node) {
+    if (ts.isJsxAttribute(node) && /^(?:style|className|id|width|height|color|title|placeholder|aria-label)$/.test(node.name.getText(tree))) return;
+    if (ts.isJsxText(node) || ts.isJsxClosingElement(node)) return;
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      node.attributes.properties.forEach(visit);
+      return;
+    }
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isNumericLiteral(node)) tokens.push(node.text);
+    else if (!ts.isJsxElement(node) && !ts.isJsxFragment(node)) tokens.push(String(node.kind));
+    ts.forEachChild(node, visit);
+  }
+  visit(tree);
+  return JSON.stringify(tokens);
+}
+
+// 每次都与本轮开始时的草稿比较，不能把首次失败的候选当作交付基准。
+export async function verifyCandidate(previous: WebContent, web: WebContent, prompt: string, artifact: BuildArtifact,
+  originalRequest = ""): Promise<WebContent> {
+  const mobile = needsMobileCheck(prompt);
+  const { required, enter, field, places } = behaviorIntent(prompt);
+  if (!required && !mobile) return web;
+  const changed = !required || (previous.tsx !== web.tsx && logicTokens(previous.tsx) !== logicTokens(web.tsx));
+  const kind = enter || places !== undefined
+    ? candidateCalculation([previous.title, previous.summary, originalRequest].join("\n")) : undefined;
+  const candidate = kind && changed ? { kind, enter, field, places } : undefined;
+  const stackInputs = mobile && changeClauses(prompt).some(part =>
+    /单列|一列|上下排|垂直排|纵向排/.test(part) && (kind || /输入框|控件/.test(part)));
+  const checks = mobile || candidate ? await checkEditCandidate(artifact, web, { mobile, candidate, stackInputs }) : null;
+  const failed = checks?.filter(check => check.status === "failed") ?? [];
+  const issues = failed.map(check => check.detail);
+  if (!changed) issues.unshift("没有检测到对应的功能代码变更。请在组件中实际修改交互或计算结果的输出逻辑，不能只改样式和说明");
+  if (issues.length) {
+    const layout = changed && mobile && failed.some(check => check.id === "mobile");
+    throw new WebOutputError(layout ? "layout" : "behavior",
+      (layout ? "手机预览未通过。" : "功能检查未通过。") + issues.join("。") + "。");
+  }
+  const passed = (id: string) => checks?.some(check => check.id === id && check.status === "passed");
+  const pending = [];
+  if (mobile && !passed("mobile")) pending.push("手机布局");
+  if (required && !passed("behavior")) pending.push("功能修改");
+  if (!pending.length) return web;
+  // 检查条件不足时不转述可能声称已完成的模型摘要。
+  const detail = checks?.find(check => check.status === "skipped")?.detail;
+  return { ...web, summary: pending.join("和") + "待人工复测。" + (detail || "请在预览中核对本次修改。") };
+}
+
 // 每轮任务仅纠正一次可恢复的输出或构建问题。用户可以重新提交，确认候选时不再调用模型。
 export async function prepareWeb(project: Project, prompt: string, kind: WebKind, owner: string, run?: Run, preparationId?: string) {
   if (!llmEnabled()) throw new WebFailure(offlineHint);
@@ -67,6 +119,7 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
     try {
       web = await writeWeb(request, correction && {
         error: correction.issue.message, files: correction.files, byLine: correction.issue.code === "patch",
+        syntax: correction.issue.code === "syntax",
       });
       if (previous && web.tsx === previous.tsx && web.css === previous.css && web.accent === previous.accent &&
           (previous.title !== web.title || previous.summary !== web.summary)) {
@@ -75,15 +128,7 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
       if (run) announceBuild(run, web, !!correction?.files, correction?.issue);
       const files = webFiles(web);
       const artifact = await buildWeb(files);
-      if (previous && needsMobileCheck(prompt)) {
-        const result = await checkMobileCandidate(artifact, web);
-        if (result?.status === "failed") {
-          throw new WebOutputError("layout", "手机预览未通过。" + result.detail + "。请核对容器与控件的宽度。");
-        }
-        if (result?.status !== "passed") {
-          web = { ...web, summary: "手机布局待人工复测。" + web.summary };
-        }
-      }
+      if (previous) web = await verifyCandidate(previous, web, prompt, artifact, project.prompt);
       return { spec: definition(web), files, source: "llm" as const, artifact };
     } catch (error) {
       const issue = generationIssue(error);
@@ -105,7 +150,7 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
         ]);
       }
       // 有完整文件时仅纠正候选的局部错误；无效补丁始终从可信的原稿重新定位。
-      correction = { issue, files: error instanceof BuildError || issue.code === "layout" ? web : undefined };
+      correction = { issue, files: error instanceof BuildError || issue.code === "layout" || issue.code === "behavior" ? web : undefined };
     }
   }
 }

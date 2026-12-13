@@ -210,6 +210,9 @@ def run(browser, data):
                 checks[key] = switch(page, root, key == "flip")
             elif key == "paper":
                 checks[key] = compute_paper(page, root)
+            elif key == "behavior":
+                from candidate import run_candidate
+                checks[key] = run_candidate(page, root, data.get("candidate"))
             elif key in ("add", "divide", "split") and data.get("numeric", {}).get("kind") == key:
                 from arithmetic import run_numeric
                 run_numeric(page, root, data["numeric"], checks)
@@ -224,7 +227,18 @@ def run(browser, data):
                   [...r.querySelectorAll('button,input,textarea,canvas')].filter(n => n.checkVisibility())
                     .every(n => {const b=n.getBoundingClientRect();return b.left>=-1 && b.right<=innerWidth+1}) &&
                   !!r.querySelector('*') && r.getBoundingClientRect().width > 0""")
-                if fits:
+                if fits and data.get("stackInputs") is True:
+                    inputs = root.locator("input:visible:not([readonly])")
+                    boxes = [field.bounding_box() for field in inputs.all()] if inputs.count() == 2 else []
+                    if len(boxes) != 2 or not all(boxes):
+                        checks[key] = result("skipped", "390px 下未能唯一定位两个输入框，请人工核对单列布局")
+                    else:
+                        first, second = sorted(boxes, key=lambda box: box["y"])
+                        if first["y"] + first["height"] > second["y"]:
+                            checks[key] = result("failed", "390px 下两个输入框的纵向范围重叠，请在窄屏改用单列上下排列")
+                        else:
+                            checks[key] = result("passed", "390px 宽度无横向溢出，两个输入框已上下排列")
+                elif fits:
                     checks[key] = result("passed", "390px 宽度无横向溢出")
                 else:
                     # Only a known element name and numeric geometry leave the sandbox.
