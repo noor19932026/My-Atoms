@@ -138,6 +138,7 @@ try {
     await browserCheck("test-preview-log.py");
     await browserCheck("test-acceptance-ui-replay-browser.py");
     await browserCheck("test-acceptance-service-rules.py");
+    await browserCheck("test-acceptance-service-arithmetic.py");
   }
   await stop(server);
   env.ATOMS_DISABLE_COMPARE = "1";

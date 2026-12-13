@@ -57,11 +57,11 @@ Web 项目保存会话、源码、草稿、发布版本。游戏分数和计算�
 
 ## 运行草稿验收
 
-完成 `npm run setup` 后，工作台验收、配置检查与 M1 浏览器测试共用项目虚拟环境。单独执行 Python 脚本时，Windows 使用 `.\.venv\Scripts\python.exe`，macOS 和 Linux 使用 `.venv/bin/python`。部署时保留 [runner.py](src/lib/qa/runner.py) 和 [replay.py](src/lib/web/replay.py)，从项目根目录启动平台。
+完成 `npm run setup` 后，工作台验收、配置检查与 M1 浏览器测试共用项目虚拟环境。单独执行 Python 脚本时，Windows 使用 `.\.venv\Scripts\python.exe`，macOS 和 Linux 使用 `.venv/bin/python`。部署时保留 [runner.py](src/lib/qa/runner.py)、[arithmetic.py](src/lib/qa/arithmetic.py) 和 [replay.py](src/lib/web/replay.py)，从项目根目录启动平台。
 
 若 Linux 缺少 `venv` 或浏览器依赖，请按系统提示安装对应软件包。需要系统库时，由有权限的管理员运行 `.venv/bin/python -m playwright install-deps chromium`，再重试安装。自定义浏览器目录时，安装与运行必须使用同一个 `PLAYWRIGHT_BROWSERS_PATH`。
 
-检查在独立的离线浏览器中执行，不调用模型。当前支持提词卡切换、用纸量计算、两数加法、翻牌还原、JSON 格式化和字符计数。其他 Web 草稿仍检查加载、窄屏与运行异常。无法可靠判断的交互和数据应用保留给人工复核。查看[验收与复验说明](docs/p1.md#运行草稿验收)。
+检查在独立的离线浏览器中执行，不调用模型。当前支持提词卡切换、用纸量计算、加法、均摊、除法、翻牌还原、JSON 格式化和字符计数。其他 Web 草稿仍检查加载、窄屏与运行异常。无法可靠判断的交互和数据应用保留给人工复核。查看[验收与复验说明](docs/p1.md#运行草稿验收)。
 
 ## 数据应用回归示例
 

@@ -182,8 +182,13 @@ for (const repair of [undefined, { error: "样式未闭合", files: failed }, { 
   assert.equal(JSON.parse(plan.user).css, repeated.css);
 }
 assert.ok(webPrompt({ ...visual, prompt: "只调整移动端布局，不修改业务逻辑。" }).styleOnly);
+for (const prompt of ["只改手机端布局，不要改计算逻辑。", "只调整布局，支持手机和平板，原来的计算逻辑保持不变。"]) {
+  assert.ok(webPrompt({ ...visual, prompt }).styleOnly);
+}
 assert.equal(webPrompt({ ...visual, previous: undefined }).styleOnly, false);
-for (const prompt of ["把页面改成单列", "仅改样式，另外添加计算按钮", "只改布局并修复计算逻辑",
+for (const prompt of ["页面只改样式，另外让用户按回车也能计算。",
+  "布局方面只改样式，把按钮圆角改成 20 像素。功能方面，计算结果固定显示两位小数。",
+  "把页面改成单列", "仅改样式，另外添加计算按钮", "只改布局并修复计算逻辑",
   "不只修改样式", "先讨论是否只改布局", "确认", "取消方案", "发布草稿", "回滚到仅改样式的版本",
   "确认仅改样式的方案", "撤销只改样式的方案", "只改布局，同时把标题改成新名字"]) {
   assert.equal(webPrompt({ ...visual, prompt }).styleOnly, false, prompt);
