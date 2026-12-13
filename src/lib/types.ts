@@ -117,6 +117,8 @@ export interface Exchange {
 export interface ChatLine {
   role: "me" | "ai";
   text: string;
+  runId?: string;
+  versionId?: string;
   choices?: string[];
   source?: string;
 }

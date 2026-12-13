@@ -41,20 +41,26 @@ async function stop(server) {
 let server = start();
 try {
   await ready(server);
-  for (const file of ["smoke.mjs", "test-isolation.mjs", "test-store.mjs", "test-p0.mjs", "test-p1.mjs"]) {
+  for (const file of [
+    "smoke.mjs", "test-isolation.mjs", "test-store.mjs", "test-core-integrity.mjs",
+    "test-p0.mjs", "test-p1.mjs", "test-community.mjs", "test-extensions.mjs",
+  ]) {
     const task = spawn(process.execPath, ["scripts/" + file], { env, windowsHide: true, stdio: "inherit" });
     const [code] = await once(task, "exit");
     assert.equal(code, 0, file);
   }
   if (process.argv.includes("--browser")) {
-    for (const file of ["test-browser.py", "test-p0-browser.py", "test-p1-browser.py"]) {
+    for (const file of [
+      "test-browser.py", "test-p0-browser.py", "test-p1-browser.py", "test-studio-browser.py",
+      "test-resources-browser.py", "test-community-browser.py", "test-run-history-browser.py",
+    ]) {
       const browser = spawn("python", ["-X", "utf8", "scripts/" + file], { env, windowsHide: true, stdio: "inherit" });
       assert.equal((await once(browser, "exit"))[0], 0, file);
     }
   }
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(join(env.ATOMS_DATA_DIR, "platform.sqlite"), { readOnly: true });
-  const { slug } = db.prepare("SELECT slug FROM projects WHERE json_extract(body,'$.deploymentId') IS NOT NULL LIMIT 1").get();
+  const { slug } = db.prepare("SELECT p.slug FROM projects p JOIN deployments d ON d.pid=p.id LIMIT 1").get();
   db.close();
   await stop(server);
   server = start();

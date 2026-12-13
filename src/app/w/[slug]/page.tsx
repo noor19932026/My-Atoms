@@ -24,7 +24,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   const latest = versions[0] ?? null;
   const lastRun = runs.length ? runs[runs.length - 1] : null;
 
-  const history = conversation(project, runs);
+  const history = conversation(project, runs, versions);
   const events = lastRun ? store.getEvents(lastRun.id) : [];
 
   return (

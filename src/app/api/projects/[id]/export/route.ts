@@ -11,6 +11,9 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   if (!project) return Response.json({ error: "项目不存在" }, { status: 404 });
 
   const files = await store.getFiles(project);
+  if (project.draftVersionId && !Object.keys(files).length) {
+    return Response.json({ error: "草稿文件不可用，无法导出" }, { status: 503 });
+  }
   return Response.json(
     {
       app: project.name,

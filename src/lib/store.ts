@@ -23,7 +23,8 @@ function db() {
     );
     CREATE INDEX IF NOT EXISTS by_owner ON projects(owner);
     CREATE TABLE IF NOT EXISTS runs (
-      id TEXT PRIMARY KEY, pid TEXT REFERENCES projects(id), active INTEGER, body TEXT NOT NULL
+      id TEXT PRIMARY KEY, pid TEXT REFERENCES projects(id), active INTEGER, body TEXT NOT NULL,
+      credits REAL NOT NULL DEFAULT 0, heartbeat_ms INTEGER NOT NULL DEFAULT 0
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_active ON runs(pid) WHERE active=1;
     CREATE TABLE IF NOT EXISTS exchanges (
@@ -76,8 +77,45 @@ function db() {
       pid TEXT NOT NULL UNIQUE REFERENCES projects(id), PRIMARY KEY(owner,request_id)
     );
   `);
+  try {
+    migrateRunMetrics(sql);
+    sql.exec(`CREATE INDEX IF NOT EXISTS by_run_project ON runs(pid);
+      CREATE INDEX IF NOT EXISTS active_heartbeat ON runs(heartbeat_ms) WHERE active=1;`);
+  } catch (error) {
+    sql.close();
+    throw error;
+  }
   connection = sql;
   return sql;
+}
+
+// 旧库只回填一次。锁内重新读取表结构，允许多个服务进程同时启动。
+function migrateRunMetrics(sql: DatabaseSync) {
+  const columns = () => new Set(sql.prepare("PRAGMA table_info(runs)").all().map(c => c.name));
+  const initial = columns();
+  if (initial.has("credits") && initial.has("heartbeat_ms")) return;
+  sql.exec("BEGIN IMMEDIATE");
+  try {
+    const existing = columns();
+    const valid = `CASE WHEN json_valid(body) THEN
+      json_extract(body,'$.id')=id AND json_extract(body,'$.projectId')=pid ELSE 0 END`;
+    if (!existing.has("credits")) {
+      sql.exec(`ALTER TABLE runs ADD COLUMN credits REAL NOT NULL DEFAULT 0;
+        UPDATE runs SET credits=CASE WHEN json_type(body,'$.credits') IN ('integer','real')
+          AND json_extract(body,'$.credits') BETWEEN 0 AND 9007199254740991
+          THEN json_extract(body,'$.credits') ELSE 0 END WHERE ${valid}`);
+    }
+    if (!existing.has("heartbeat_ms")) {
+      sql.exec(`ALTER TABLE runs ADD COLUMN heartbeat_ms INTEGER NOT NULL DEFAULT 0;
+        UPDATE runs SET heartbeat_ms=CASE WHEN json_type(body,'$.heartbeatAt')='integer'
+          AND json_extract(body,'$.heartbeatAt') BETWEEN 0 AND 9007199254740991
+          THEN json_extract(body,'$.heartbeatAt') ELSE 0 END WHERE ${valid}`);
+    }
+    sql.exec("COMMIT");
+  } catch (error) {
+    sql.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 // 同步短事务中不等待网络、模型或编译。
@@ -95,25 +133,54 @@ function transaction<T>(work: () => T): T {
 }
 
 type Row = Record<string, unknown>;
-function decode<T>(row: Row | undefined): T | null {
-  return row ? JSON.parse(String(row.body)) as T : null;
+const isText = (value: unknown): value is string => typeof value === "string";
+const present = <T>(item: T | null): item is T => item !== null;
+
+// 逐条解码，不能让一条损坏的数据中断其他项目的读取，也不吞掉 SQLite 本身的错误。
+function readObject<T>(raw: unknown): T | null {
+  if (!isText(raw)) return null;
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+function validSpec(spec: Spec | null): spec is Spec {
+  return !!spec && isText(spec.appName) && isText(spec.tagline) && isText(spec.accent)
+    && Array.isArray(spec.pages) && spec.pages.every(p => isText(p?.id) && isText(p.title))
+    && Array.isArray(spec.collections) && spec.collections.every(c => isText(c?.name) && isText(c.label)
+      && Array.isArray(c.fields) && c.fields.every(f => isText(f?.name) && isText(f.label) && isText(f.type)
+        && (f.options === undefined || (Array.isArray(f.options) && f.options.every(isText)))));
+}
+
+function readProject(row?: Row) {
+  const p = readObject<Project>(row?.body);
+  if (!p || p.id !== row?.id || p.slug !== row.slug || !isText(p.name) || !isText(p.prompt)
+    || !Number.isFinite(p.createdAt) || !Number.isFinite(p.updatedAt)
+    || !["draft", "building", "preview_ready", "published"].includes(p.status)
+    || ![p.draftVersionId, p.publishedVersionId, p.deploymentId, p.deployUrl].every(v => v === undefined || isText(v))
+    || (p.spec !== null && !validSpec(p.spec))) return null;
+  return p;
 }
 
 export function listProjects(owner: string) {
-  return db().prepare("SELECT body FROM projects WHERE owner=?").all(owner)
-    .map(row => decode<Project>(row)!).sort((a, b) => b.updatedAt - a.updatedAt);
+  return db().prepare("SELECT id,slug,body FROM projects WHERE owner=?").all(owner)
+    .map(readProject).filter(present).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function ownedProject(owner: string, id: string) {
-  return decode<Project>(db().prepare("SELECT body FROM projects WHERE owner=? AND id=?").get(owner, id));
+  return readProject(db().prepare("SELECT id,slug,body FROM projects WHERE owner=? AND id=?").get(owner, id));
 }
 
 export function getProjectBySlug(slug: string) {
-  return decode<Project>(db().prepare("SELECT body FROM projects WHERE slug=?").get(slug));
+  return readProject(db().prepare("SELECT id,slug,body FROM projects WHERE slug=?").get(slug));
 }
 
 function projectById(id: string) {
-  return decode<Project>(db().prepare("SELECT body FROM projects WHERE id=?").get(id));
+  return readProject(db().prepare("SELECT id,slug,body FROM projects WHERE id=?").get(id));
 }
 
 export function createProject(owner: string, project: Project) {
@@ -126,13 +193,32 @@ function updateProject(project: Project) {
 }
 
 export function getBalance(owner: string) {
-  const row = db().prepare(`SELECT SUM(json_extract(r.body,'$.credits')) AS used
-    FROM runs r JOIN projects p ON r.pid=p.id WHERE p.owner=?`).get(owner);
+  const row = db().prepare(`SELECT SUM(r.credits) AS used
+    FROM projects p JOIN runs r ON r.pid=p.id WHERE p.owner=? AND r.credits BETWEEN 0 AND 9007199254740991`).get(owner);
   return 100 - Number(row?.used ?? 0);
 }
 
+const runColumns = "id,pid,body,active,credits,heartbeat_ms";
+const running = new Set(["queued", "planning", "scaffolding", "implementing", "verifying", "repairing"]);
+const terminal = new Set(["ready", "failed", "cancelled", "deployed"]);
+
+function readRun(row?: Row) {
+  const run = readObject<Run>(row?.body);
+  if (!run || run.id !== row?.id || run.projectId !== row.pid || !isText(run.prompt)
+    || !isText(run.phase) || !Number.isFinite(run.startedAt)
+    || ![run.summary, run.error, run.baseVersionId, run.proposalId].every(v => v === undefined || isText(v))
+    || !(row.active === 1 ? running : terminal).has(run.status)
+    || (row.active === 1 ? run.finishedAt !== undefined : !Number.isFinite(run.finishedAt))
+    || !Number.isSafeInteger(row.heartbeat_ms) || !Number.isFinite(row.credits)) return null;
+  return { ...run, credits: Number(row.credits), heartbeatAt: Number(row.heartbeat_ms) };
+}
+
 export function getRun(id: string) {
-  return decode<Run>(db().prepare("SELECT body FROM runs WHERE id=?").get(id));
+  return readRun(db().prepare("SELECT " + runColumns + " FROM runs WHERE id=?").get(id));
+}
+
+function activeRun(id: string) {
+  return readRun(db().prepare("SELECT " + runColumns + " FROM runs WHERE id=? AND active=1").get(id));
 }
 
 // 只回收超过整个任务时间预算的执行，迟到的编译结果会在提交事务里被拒绝。
@@ -140,14 +226,14 @@ export function expireRun(id: string) {
   const run = getRun(id);
   if (run && !run.finishedAt && Date.now() - run.heartbeatAt >= 120_000) {
     transaction(() => {
-      const active = decode<Run>(db().prepare("SELECT body FROM runs WHERE id=? AND active=1").get(id));
+      const active = activeRun(id);
       if (active && Date.now() - active.heartbeatAt >= 120_000) stop(active, "failed", "任务已超时，请重试");
     });
   }
 }
 
 export function listRuns(pid: string) {
-  return db().prepare("SELECT body FROM runs WHERE pid=? ORDER BY rowid").all(pid).map(row => decode<Run>(row)!);
+  return db().prepare("SELECT " + runColumns + " FROM runs WHERE pid=? ORDER BY rowid").all(pid).map(readRun).filter(present);
 }
 
 export function saveExchange(pid: string, exchange: Exchange) {
@@ -156,12 +242,20 @@ export function saveExchange(pid: string, exchange: Exchange) {
 
 export function listExchanges(pid: string) {
   return db().prepare("SELECT body FROM exchanges WHERE pid=? ORDER BY rowid").all(pid)
-    .map(row => decode<Exchange>(row)!);
+    .map(row => readObject<Exchange>(row.body)).filter(present)
+    .filter(x => isText(x.prompt) && isText(x.text) && Number.isFinite(x.ts)
+      && (x.choices === undefined || (Array.isArray(x.choices) && x.choices.every(isText))));
 }
 
 function limit(name: string, fallback: number) {
   const n = Number(process.env[name]);
   return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
+}
+
+function atCapacity(now: number) {
+  const row = db().prepare("SELECT count(*) n FROM runs WHERE active=1 AND heartbeat_ms>? AND heartbeat_ms<=?")
+    .get(now - 120_000, now);
+  return Number(row?.n) >= limit("ATOMS_CONCURRENCY", 4);
 }
 
 // 在发起模型请求之前预留次数。失败、取消同样占用供应商预算。
@@ -176,16 +270,22 @@ export function reserveRequest(owner: string, model: boolean): string | null {
       const used = sql.prepare("SELECT count(*) n FROM requests WHERE model=1").get();
       if (Number(used?.n) >= limit("ATOMS_MODEL_CALLS_PER_DAY", 100)) return "过去 24 小时的模型调用次数已用完，仍可查看已有应用";
     }
-    const active = sql.prepare("SELECT count(*) n FROM runs WHERE active=1 AND json_extract(body,'$.heartbeatAt')>?").get(now - 120_000);
-    if (Number(active?.n) >= limit("ATOMS_CONCURRENCY", 4)) return "正在处理其他生成任务，请稍后重试";
+    if (atCapacity(now)) return "正在处理其他生成任务，请稍后重试";
     sql.prepare("INSERT INTO requests VALUES(?,?,?)").run(owner, now, Number(model));
     return null;
   });
 }
 
+function insertRun(run: Run, active: boolean) {
+  db().prepare("INSERT INTO runs(id,pid,active,body,credits,heartbeat_ms) VALUES(?,?,?,?,?,?)")
+    .run(run.id, run.projectId, Number(active), JSON.stringify(run), run.credits, run.heartbeatAt);
+}
+
 function writeRun(run: Run, active: boolean) {
   run.heartbeatAt = Date.now();
-  db().prepare("UPDATE runs SET active=?,body=? WHERE id=?").run(Number(active), JSON.stringify(run), run.id);
+  const saved = db().prepare("UPDATE runs SET active=?,body=?,credits=?,heartbeat_ms=? WHERE id=? AND pid=? AND active=1")
+    .run(Number(active), JSON.stringify(run), run.credits, run.heartbeatAt, run.id, run.projectId);
+  if (!saved.changes) throw new Error("任务已停止");
 }
 
 function event(run: string, type: RunEventType, data: RunEvent["data"]) {
@@ -195,8 +295,12 @@ function event(run: string, type: RunEventType, data: RunEvent["data"]) {
 }
 
 export function getEvents(run: string, after = 0) {
-  return db().prepare("SELECT body FROM events WHERE run=? AND seq>? ORDER BY seq").all(run, after)
-    .map(row => decode<RunEvent>(row)!);
+  return db().prepare("SELECT seq,body FROM events WHERE run=? AND seq>? ORDER BY seq").all(run, after)
+    .map(row => {
+      const ev = readObject<RunEvent>(row.body);
+      return ev && ev.seq === row.seq && isText(ev.type) && Number.isFinite(ev.ts)
+        && ev.data && typeof ev.data === "object" && !Array.isArray(ev.data) ? ev : null;
+    }).filter(present);
 }
 
 function stop(run: Run, status: "cancelled" | "failed", error?: string) {
@@ -216,19 +320,25 @@ export function beginRun(run: Run) {
   return transaction(() => {
     if (run.proposalId) {
       const entry = proposalEntry(run.projectId, run.proposalId);
-      if (entry?.run) return getRun(entry.run)!;
+      if (entry?.run) {
+        const previous = getRun(entry.run);
+        if (!previous || previous.projectId !== run.projectId) throw new StaleReview();
+        return previous;
+      }
       if (entry?.state !== "pending" || entry.candidate.baseVersionId !== run.baseVersionId) throw new StaleReview();
       verifyImpact(run.projectId, entry.candidate);
-      const busy = db().prepare("SELECT count(*) n FROM runs WHERE active=1 AND json_extract(body,'$.heartbeatAt')>?").get(Date.now() - 120_000);
-      if (Number(busy?.n) >= limit("ATOMS_CONCURRENCY", 4)) throw new Error("生成任务繁忙，请稍后重试");
+      if (atCapacity(Date.now())) throw new Error("生成任务繁忙，请稍后重试");
     }
-    const previous = decode<Run>(db().prepare("SELECT body FROM runs WHERE pid=? AND active=1").get(run.projectId));
+    const row = db().prepare("SELECT " + runColumns + " FROM runs WHERE pid=? AND active=1").get(run.projectId);
+    const previous = readRun(row);
+    if (row && !previous) throw new Error("当前项目的任务记录损坏");
     if (previous) {
       if (Date.now() - previous.heartbeatAt < 120_000) throw new Error("已有生成任务在进行中");
       stop(previous, "failed", "任务已中断，请重试");
     }
-    if (projectById(run.projectId)?.draftVersionId !== run.baseVersionId) throw new Error("草稿已变化，请刷新");
-    db().prepare("INSERT INTO runs VALUES(?,?,1,?)").run(run.id, run.projectId, JSON.stringify(run));
+    const project = projectById(run.projectId);
+    if (!project || project.draftVersionId !== run.baseVersionId) throw new Error("草稿已变化，请刷新");
+    insertRun(run, true);
     if (run.proposalId) db().prepare("UPDATE proposals SET state='accepted',run=? WHERE id=? AND pid=?")
       .run(run.id, run.proposalId, run.projectId);
     return run;
@@ -237,7 +347,7 @@ export function beginRun(run: Run) {
 
 export function stopRun(id: string, status: "cancelled" | "failed", error?: string, diagnostic?: Diagnostic) {
   return transaction(() => {
-    const run = decode<Run>(db().prepare("SELECT body FROM runs WHERE id=? AND active=1").get(id));
+    const run = activeRun(id);
     if (!run) return false;
     if (diagnostic) {
       run.diagnostic = diagnostic;
@@ -251,8 +361,8 @@ export function stopRun(id: string, status: "cancelled" | "failed", error?: stri
 
 export function progress(id: string, status: Run["status"], phase: string, events: [RunEventType, RunEvent["data"]][] = []) {
   transaction(() => {
-    const run = decode<Run>(db().prepare("SELECT body FROM runs WHERE id=? AND active=1").get(id));
-    if (!run) throw new Error("任务已停止");
+    const run = activeRun(id);
+    if (!run || !running.has(status)) throw new Error("任务已停止或目标状态无效");
     writeRun({ ...run, status, phase }, true);
     event(id, "run.status", { status, phase });
     for (const [type, data] of events) event(id, type, data);
@@ -261,23 +371,39 @@ export function progress(id: string, status: Run["status"], phase: string, event
 
 export type VersionSummary = Omit<Version, "files" | "spec"> & { fileCount: number };
 
+function readSummary(row: Row) {
+  const v = readObject<VersionSummary>(row.summary);
+  if (!v || v.id !== row.id || v.projectId !== row.pid || v.artifactHash !== row.hash
+    || !isText(row.run) || (v.runId !== undefined && v.runId !== row.run)
+    || !isText(v.label) || !Number.isFinite(v.createdAt) || !Number.isSafeInteger(v.fileCount)) return null;
+  return { ...v, runId: row.run };
+}
+
 export function listVersions(pid: string): VersionSummary[] {
-  return db().prepare("SELECT summary FROM versions WHERE pid=? ORDER BY rowid DESC").all(pid)
-    .map(row => JSON.parse(String(row.summary)));
+  return db().prepare(`SELECT v.id,v.pid,v.run,v.hash,v.summary FROM versions v
+    JOIN runs r ON r.id=v.run AND r.pid=v.pid WHERE v.pid=? ORDER BY v.rowid DESC`).all(pid)
+    .map(readSummary).filter(present);
 }
 
 export function getVersion(pid: string, id: string): Version | null {
-  const row = db().prepare("SELECT summary,spec,files FROM versions WHERE pid=? AND id=?").get(pid, id);
-  return row ? { ...JSON.parse(String(row.summary)), spec: JSON.parse(String(row.spec)), files: JSON.parse(String(row.files)) } : null;
+  const row = db().prepare(`SELECT v.* FROM versions v JOIN runs r ON r.id=v.run AND r.pid=v.pid
+    WHERE v.pid=? AND v.id=?`).get(pid, id);
+  if (!row) return null;
+  const summary = readSummary(row);
+  const spec = readObject<Spec>(row.spec);
+  const files = readObject<Version["files"]>(row.files);
+  if (!summary || !validSpec(spec) || !files || Object.keys(files).length !== summary.fileCount
+    || !Object.values(files).every(isText)) return null;
+  return { ...summary, spec, files };
 }
 
 export function getFiles(project: Project) {
-  return project.draftVersionId ? getVersion(project.id, project.draftVersionId)!.files : {};
+  return project.draftVersionId ? getVersion(project.id, project.draftVersionId)?.files ?? {} : {};
 }
 
 export function getArtifact(pid: string, hash: string) {
   const row = db().prepare("SELECT body FROM artifacts WHERE pid=? AND hash=?").get(pid, hash);
-  return row && digest(String(row.body)) === hash ? decode<BuildArtifact>(row) : null;
+  return row && digest(String(row.body)) === hash ? readObject<BuildArtifact>(row.body) : null;
 }
 
 export function commitVersion(run: Run, label: string, spec: Version["spec"], files: Version["files"],
@@ -291,10 +417,12 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
     artifactHash, label, createdAt: Date.now(), fileCount: Object.keys(files).length,
   };
   transaction(() => {
-    const project = projectById(pid)!;
-    const current = getRun(run.id);
-    if (current?.status !== "verifying" || current.projectId !== pid ||
-        current.baseVersionId !== project.draftVersionId) throw new Error("任务已停止或基线已更改");
+    const project = projectById(pid);
+    const current = activeRun(run.id);
+    if (!project || current?.status !== "verifying" || current.projectId !== pid ||
+        current.baseVersionId !== project.draftVersionId || current.baseVersionId !== run.baseVersionId)
+      throw new Error("任务已停止或基线已更改");
+    if (!validSpec(spec) || !Object.values(files).every(isText)) throw new Error("候选版本不完整");
     if (current.proposalId) {
       const entry = proposalEntry(pid, current.proposalId);
       if (!entry || entry.run !== run.id || JSON.stringify(entry.candidate.spec) !== JSON.stringify(spec)) throw new StaleReview();
@@ -306,7 +434,7 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
     db().prepare("INSERT INTO versions VALUES(?,?,?,?,?,?,?)")
       .run(pid, summary.id, run.id, artifactHash, JSON.stringify(summary), JSON.stringify(spec), JSON.stringify(files));
     updateProject({ ...project, draftVersionId: summary.id, spec, status: "preview_ready" });
-    const credits = restoredFrom ? 0 : run.mode === "create" ? 4 : 1.5;
+    const credits = restoredFrom ? 0 : current.mode === "create" ? 4 : 1.5;
     writeRun({ ...current, status: "ready", phase: "done", finishedAt: Date.now(), credits,
       source: run.source, summary: run.summary }, false);
     const owner = String(db().prepare("SELECT owner FROM projects WHERE id=?").get(pid)!.owner);
@@ -318,10 +446,19 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
   });
 }
 
+export function getDeployment(project: Project) {
+  if (!project.deploymentId || !project.publishedVersionId) return null;
+  const row = db().prepare(`SELECT d.id, d.version, d.created, v.run FROM deployments d
+    JOIN versions v ON v.pid=d.pid AND v.id=d.version
+    JOIN runs r ON r.pid=v.pid AND r.id=v.run
+    WHERE d.pid=? AND d.id=? AND d.version=?`).get(project.id, project.deploymentId, project.publishedVersionId);
+  return row ? { id: String(row.id), versionId: String(row.version), runId: String(row.run), createdAt: Number(row.created) } : null;
+}
+
 export function publish(pid: string, versionId: string, expected: string | null) {
   return transaction(() => {
-    const project = projectById(pid)!;
-    if ((project.deploymentId ?? null) !== expected) return null;
+    const project = projectById(pid);
+    if (!project || (project.deploymentId ?? null) !== expected) return null;
     const version = getVersion(pid, versionId);
     if (!version || !getArtifact(pid, version.artifactHash)) return null;
     const deploymentId = uid("d_");
@@ -365,13 +502,14 @@ export function withRecords(pid: string, token: string, collection: string,
       if (!project) return 409;
       const preview = grant.env === "preview";
       const version = preview ? project.draftVersionId : project.publishedVersionId;
-      if (!version || grant.binding !== (preview ? version : project.deploymentId)) return 409;
+      if (!version || grant.binding !== (preview ? version : getDeployment(project)?.id)) return 409;
       row = db().prepare("SELECT spec FROM versions WHERE pid=? AND id=?").get(pid, version);
       dir = path.join(root, "apps", project.id);
       filename = preview ? "preview.sqlite" : "live.sqlite";
     }
     if (!row) return 409;
-    const spec: Version["spec"] = JSON.parse(String(row.spec));
+    const spec = readObject<Spec>(row.spec);
+    if (!validSpec(spec)) return 409;
     const col = spec.collections.find(c => c.name === collection);
     if (!col) return 400;
 
@@ -445,21 +583,32 @@ function publicReview({ spec, fingerprint, ...review }: Candidate): Proposal {
   return review;
 }
 
+function readCandidate(row?: Row) {
+  const item = readObject<Candidate>(row?.body);
+  if (!item || item.id !== row?.id || !isText(item.baseVersionId) || !isText(item.prompt)
+    || !validSpec(item.spec) || !Array.isArray(item.changes) || !Array.isArray(item.unchanged)
+    || !isText(item.fingerprint) || (item.impacts !== null && !Array.isArray(item.impacts))) return null;
+  return item;
+}
+
 export function pendingReview(pid: string) {
-  const candidate = decode<Candidate>(db().prepare("SELECT body FROM proposals WHERE pid=? AND state='pending'").get(pid));
+  const candidate = readCandidate(db().prepare("SELECT id,body FROM proposals WHERE pid=? AND state='pending'").get(pid));
   return candidate ? publicReview(candidate) : null;
 }
 
 export function proposalEntry(pid: string, id: string) {
-  const row = db().prepare("SELECT state,run,body FROM proposals WHERE pid=? AND id=?").get(pid, id);
-  return row ? { state: String(row.state), run: row.run ? String(row.run) : null, candidate: decode<Candidate>(row)! } : null;
+  const row = db().prepare(`SELECT id,state,run,body FROM proposals p WHERE pid=? AND id=?
+    AND (run IS NULL OR EXISTS (SELECT 1 FROM runs r WHERE r.id=p.run AND r.pid=p.pid))`).get(pid, id);
+  const candidate = readCandidate(row);
+  return row && candidate ? { state: String(row.state), run: row.run ? String(row.run) : null, candidate } : null;
 }
 
 export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt" | "impacts" | "fingerprint">,
   previousId?: string) {
   return transaction(() => {
     const project = projectById(pid);
-    if (project?.draftVersionId !== draft.baseVersionId || pendingReview(pid)?.id !== previousId ||
+    const pending = db().prepare("SELECT id FROM proposals WHERE pid=? AND state='pending'").get(pid);
+    if (!project || project.draftVersionId !== draft.baseVersionId || pending?.id !== previousId ||
       db().prepare("SELECT id FROM runs WHERE pid=? AND active=1").get(pid)) throw new StaleReview();
     const candidate: Candidate = { ...draft, ...impact(pid, draft.changes), id: uid("prop_"), createdAt: Date.now() };
     db().prepare("UPDATE proposals SET state='replaced' WHERE pid=? AND state='pending'").run(pid);
@@ -488,8 +637,12 @@ export function recordDiagnostic(pid: string, item: Diagnostic) {
 }
 
 export function diagnostics(pid: string) {
-  return db().prepare("SELECT body FROM diagnostics WHERE pid=? ORDER BY rowid DESC LIMIT 20")
-    .all(pid).map(row => decode<Diagnostic>(row)!);
+  return db().prepare("SELECT id,body FROM diagnostics WHERE pid=? ORDER BY rowid DESC LIMIT 20")
+    .all(pid).map(row => {
+      const item = readObject<Diagnostic>(row.body);
+      return item && item.id === row.id && Number.isFinite(item.ts)
+        && [item.title, item.evidence, item.action, item.stage, item.code].every(isText) ? item : null;
+    }).filter(present);
 }
 
 // 社区目录、发布快照和 Remix 共用平台事务。仅在这里关联公开 ID 与私有项目。
@@ -504,8 +657,10 @@ export class CommunityError extends Error {
 
 const resourceColumns = "id,revision,updated,copies,metadata";
 
-function resourceView(row: Row): Resource {
-  const data = JSON.parse(String(row.metadata));
+function resourceView(row: Row): Resource | null {
+  const data = readObject<Resource>(row.metadata);
+  if (!data || ![data.title, data.description, data.category, data.author, data.accent].every(isText)
+    || typeof data.allowRemix !== "boolean" || !Number.isSafeInteger(data.version) || data.version < 1) return null;
   return {
     id: String(row.id), title: data.title, description: data.description, category: data.category,
     author: data.author, allowRemix: data.allowRemix === true, updatedAt: Number(row.updated),
@@ -514,19 +669,23 @@ function resourceView(row: Row): Resource {
 }
 
 export function listResources(): Resource[] {
-  return db().prepare("SELECT " + resourceColumns + " FROM community_resources WHERE json_valid(metadata) ORDER BY updated DESC, rowid DESC")
-    .all().map(resourceView);
+  return db().prepare("SELECT " + resourceColumns + " FROM community_resources ORDER BY updated DESC, rowid DESC")
+    .all().map(resourceView).filter(present);
 }
 
 export function getResource(id: string): Resource {
   const row = db().prepare("SELECT " + resourceColumns + " FROM community_resources WHERE id=?").get(id);
-  if (!row) throw new CommunityError(404, "作品不存在或已撤下");
-  return resourceView(row);
+  const resource = row && resourceView(row);
+  if (!resource) throw new CommunityError(404, "作品不存在或已撤下");
+  return resource;
 }
 
 function currentShare(pid: string): Resource | null {
   const row = db().prepare("SELECT " + resourceColumns + " FROM community_resources WHERE pid=?").get(pid);
-  return row ? resourceView(row) : null;
+  if (!row) return null;
+  const resource = resourceView(row);
+  if (!resource) throw new CommunityError(409, "分享记录不可用，已保留原快照");
+  return resource;
 }
 
 export function projectResource(pid: string, owner: string): Resource | null {
@@ -643,7 +802,7 @@ export function remixResource(id: string, owner: string, expectedRevision: strin
       createdAt: now, fileCount: Object.keys(files).length,
     };
     createProject(owner, project);
-    db().prepare("INSERT INTO runs VALUES(?,?,0,?)").run(runId, pid, JSON.stringify(run));
+    insertRun(run, false);
     db().prepare("INSERT INTO artifacts VALUES(?,?,?)").run(pid, version.artifactHash, built);
     db().prepare("INSERT INTO versions VALUES(?,?,?,?,?,?,?)")
       .run(pid, versionId, runId, version.artifactHash, JSON.stringify(version), JSON.stringify(spec), JSON.stringify(files));

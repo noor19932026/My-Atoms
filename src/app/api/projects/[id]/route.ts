@@ -19,15 +19,17 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
 
   return Response.json({
     project,
+    deployment: store.getDeployment(project),
     files,
     versions: versions.map((v) => ({
       id: v.id,
+      runId: v.runId,
       label: v.label,
       createdAt: v.createdAt,
       fileCount: v.fileCount,
     })),
     runs,
-    history: conversation(project, runs),
+    history: conversation(project, runs, versions),
     proposal: store.pendingReview(id),
     diagnostics: store.diagnostics(id),
     events: runs.length ? store.getEvents(runs[runs.length - 1].id) : [],

@@ -10,14 +10,16 @@ const store = await import("../src/lib/store.ts");
 const pid = store.uid("p_");
 const slug = store.uid("");
 const project = () => store.getProjectBySlug(slug);
-store.createProject("owner", { id: pid, slug, status: "draft", spec: null });
+const draft = { status: "draft", spec: null, name: "测试", prompt: "测试", createdAt: Date.now(), updatedAt: Date.now() };
+store.createProject("owner", { ...draft, id: pid, slug });
 function candidate() {
   return {
     id: store.uid("run_"), projectId: pid, baseVersionId: project().draftVersionId,
     status: "queued", mode: "iterate", credits: 0, heartbeatAt: Date.now(),
+    prompt: "测试", phase: "queued", startedAt: Date.now(),
   };
 }
-const spec = { appName: "测试", collections: [], pages: [] };
+const spec = { appName: "测试", tagline: "测试", accent: "#123456", collections: [], pages: [] };
 const commit = run => store.commitVersion(run, "测试", spec, { "src/main.tsx": "1" },
   { js: "1", css: "", ms: 1, hash: "fixture" });
 function begin() {
@@ -60,11 +62,11 @@ console.log("PASS 32 个版本保留线上快照，损坏制品拒绝发布");
 // 在确认任务入队与最终版本提交之间模拟一次真实预览数据写入。
 const reviewPid = store.uid("p_");
 const reviewSpec = {
-  appName: "变更保护", pages: [], collections: [
-    { name: "items", fields: [{ name: "enabled", type: "boolean" }] },
+  ...spec, appName: "变更保护", pages: [], collections: [
+    { name: "items", label: "记录", fields: [{ name: "enabled", label: "启用", type: "boolean" }] },
   ],
 };
-store.createProject("owner", { id: reviewPid, slug: store.uid(""), status: "draft", spec: null });
+store.createProject("owner", { ...draft, id: reviewPid, slug: store.uid("") });
 const first = { ...candidate(), projectId: reviewPid, mode: "create", baseVersionId: undefined };
 store.beginRun(first);
 store.progress(first.id, "verifying", "test");

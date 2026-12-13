@@ -86,16 +86,19 @@ export function sourceLabel(run: Run) {
   return undefined;
 }
 
-export function conversation(project: Project, runs: Run[]) {
+export function conversation(project: Project, runs: Run[], versions = store.listVersions(project.id)) {
+  const byRun = new Map(versions.map(v => [v.runId, v.id]));
   const turns: { ts: number; lines: ChatLine[] }[] = [];
   for (const r of runs) {
-    const lines: ChatLine[] = [{ role: "me", text: r.prompt }];
-    if (r.status === "ready") {
+    const complete = r.status === "ready" || r.status === "deployed";
+    const link = { runId: r.id, versionId: complete ? byRun.get(r.id) : undefined };
+    const lines: ChatLine[] = [{ role: "me", text: r.prompt, ...link }];
+    if (complete) {
       const prior = !r.summary && store.getEvents(r.id).find(e => e.type === "assistant.reply");
       const text = r.summary || (prior && String(prior.data.text)) || "草稿已就绪。";
-      lines.push({ role: "ai", text, source: sourceLabel(r) });
+      lines.push({ role: "ai", text, source: sourceLabel(r), ...link });
     } else if (r.status === "cancelled" || r.status === "failed") {
-      lines.push({ role: "ai", text: r.error || "已取消，草稿保持不变。" });
+      lines.push({ role: "ai", text: r.error || "已取消，草稿保持不变。", ...link });
     }
     turns.push({ ts: r.startedAt, lines });
   }

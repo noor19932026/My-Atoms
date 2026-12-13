@@ -186,6 +186,11 @@ with sync_playwright() as p:
         button(copy, "新增第一条预约记录").click()
         expect(copy.get_by_placeholder("请输入来源")).to_be_visible()
         expect(detail.get_by_text("版本 1 ▾")).to_be_visible()
+        snapshot = detail.locator(".chat .msg").filter(has_text="社区快照")
+        expect(snapshot.locator(".version-card")).to_contain_text("Remix 初始版本")
+        snapshot_run = snapshot.get_attribute("data-run-id")
+        snapshot_version = snapshot.locator(".version-card").get_attribute("data-version-id")
+        assert snapshot_run and snapshot_version
         button(detail, "修改主题色").click()
         button(detail, "发送 ⏎").click()
         button(detail, "应用到草稿").click()
@@ -205,6 +210,9 @@ with sync_playwright() as p:
         detail.reload(wait_until="networkidle")
         frame_ready(detail)
         expect(detail.get_by_text("版本 2 ▾")).to_be_visible()
+        expect(snapshot).to_have_attribute("data-run-id", snapshot_run)
+        expect(snapshot.locator(".version-card")).to_have_attribute("data-version-id", snapshot_version)
+        expect(detail.locator(".chat .version-card")).to_have_count(2)
         assert not errors, errors
         print("PASS 撤下后旧作品链接不可用，访客链接与已修改副本均可使用")
     finally:

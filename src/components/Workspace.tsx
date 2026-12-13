@@ -39,6 +39,8 @@ export default function Workspace(props: {
   const [versions, setVersions] = useState(props.initialVersions);
   const [run, setRun] = useState(props.initialRun);
   const [events, setEvents] = useState(props.initialEvents);
+  const eventCursor = useRef({ runId: props.initialRun?.id, seq: props.initialEvents.at(-1)?.seq ?? 0 });
+  const refreshId = useRef(0);
   const [balance, setBalance] = useState(props.initialBalance);
   const [messages, setMessages] = useState(props.initialHistory);
   const [tab, setTab] = useState<"preview" | "code" | "compare" | "diagnose">("preview");
@@ -71,9 +73,15 @@ export default function Workspace(props: {
   }, []);
 
   const refresh = useCallback(async () => {
+    const request = ++refreshId.current;
     const res = await fetch(projectUrl, { cache: "no-store" });
     if (!res.ok) throw new Error("工作台同步失败，请刷新页面");
     const data = await res.json();
+    const latest: Run | null = data.runs.at(-1) || null;
+    const seq = data.events.at(-1)?.seq ?? 0;
+    if (request !== refreshId.current || (latest?.id === eventCursor.current.runId && seq < eventCursor.current.seq)) return;
+    eventCursor.current = { runId: latest?.id, seq };
+    setDisconnected(false);
     setProject(data.project);
     setFiles(data.files);
     setVersions(data.versions);
@@ -83,7 +91,7 @@ export default function Workspace(props: {
     setDiagnostics(data.diagnostics);
     setEvents(data.events);
     setRuns(data.runs);
-    setRun(data.runs.at(-1) || null);
+    setRun(latest);
   }, [projectUrl]);
 
   useEffect(() => {
@@ -119,22 +127,33 @@ export default function Workspace(props: {
   useEffect(() => {
     if (!activeId) return;
     const stream = new EventSource("/api/runs/" + activeId + "/stream");
+    let closed = false;
     stream.onopen = () => setDisconnected(false);
     stream.onerror = () => setDisconnected(true);
     stream.onmessage = (message) => {
+      if (closed || activeId !== eventCursor.current.runId) return;
       const ev: RunEvent = JSON.parse(message.data);
-      setEvents(prev => prev.some(item => item.seq === ev.seq) ? prev : [...prev, ev]);
+      // Ignore replay before it can change the tab, status or trigger a second refresh.
+      if (ev.seq > eventCursor.current.seq) {
+        eventCursor.current.seq = ev.seq;
+        setEvents(prev => [...prev, ev]);
+      } else if (ev.type !== "run.done") {
+        return;
+      }
+      // A snapshot may already contain run.done while its status still says running.
+      // Even then, close this stream once and load the committed version.
       if (ev.type === "run.status" && !TERMINAL.has(String(ev.data.status))) {
         setRun(prev => prev && { ...prev, status: ev.data.status as Run["status"] });
       }
       if (ev.type === "preview.ready") setTab("preview");
       if (ev.type === "run.done") {
+        closed = true;
         stream.close();
         setDisconnected(false);
         void refresh().catch(err => { setDisconnected(true); showError(err); });
       }
     };
-    return () => stream.close();
+    return () => { closed = true; stream.close(); };
   }, [activeId, refresh, showError]);
 
   async function post(url: string, payload: object) {
@@ -169,6 +188,18 @@ export default function Workspace(props: {
     setTab("compare");
   }
 
+  function followRun(task: Run, replacePending = false) {
+    refreshId.current++;
+    eventCursor.current = { runId: task.id, seq: 0 };
+    setDisconnected(false);
+    setMessages(lines => [
+      ...(replacePending ? lines.slice(0, -1) : lines),
+      { role: "me", text: task.prompt, runId: task.id },
+    ]);
+    setEvents([]);
+    setRun(task);
+  }
+
   async function review(action: ReviewAction) {
     if (!proposal || locked) return;
     setBusy(true);
@@ -177,9 +208,7 @@ export default function Workspace(props: {
       setRecheck(false);
       if (data.run && !data.replay) {
         setProposal(null);
-        setMessages(lines => [...lines, { role: "me", text: proposal.prompt }]);
-        setEvents([]);
-        setRun(data.run);
+        followRun(data.run);
       } else {
         await refresh();
         if (action === "cancel") setToast("已取消，草稿未改变");
@@ -199,8 +228,7 @@ export default function Workspace(props: {
         await refresh();
         if (data.proposal) setRecheck(false);
       } else {
-        setEvents([]);
-        setRun(data.run);
+        followRun(data.run, true);
       }
     } catch (error) {
       if (!choice) setInput(prompt);
@@ -216,9 +244,7 @@ export default function Workspace(props: {
     setBusy(true);
     try {
       const data = await post(projectUrl + "/restore", { versionId: id });
-      setMessages(lines => [...lines, { role: "me", text: data.run.prompt }]);
-      setEvents([]);
-      setRun(data.run);
+      followRun(data.run);
     } catch (error) { showError(error); } finally { setBusy(false); }
   }
 
@@ -294,7 +320,9 @@ export default function Workspace(props: {
             <div className="chat" aria-live="polite">
               {messages.map((line, index) => {
                 const result = results.get(index);
-                return <div key={result?.task.id || index} className={"msg" + (line.role === "me" ? " msg-me" : "")}>
+                const runId = line.runId || result?.task.id;
+                return <div key={runId ? line.role + ":" + runId : index} data-run-id={runId}
+                  className={"msg" + (line.role === "me" ? " msg-me" : "")}>
                   {line.role === "ai" && <div className="agent-name">
                     <span className="bot"><Icon name="spark" size={16}/></span>Atoms Mini
                     {line.source && <small>{line.source}</small>}

@@ -1,11 +1,11 @@
 import { renderPreviewHtml } from "./builder";
-import { communityPreview, getArtifact, getVersion, issueGrant, type Environment } from "./store";
+import { communityPreview, getArtifact, getDeployment, getVersion, issueGrant, type Environment } from "./store";
 import type { Project } from "./types";
 
 export function applicationPage(project: Project, subject: string, env: Environment) {
   const preview = env === "preview";
   const id = preview ? project.draftVersionId : project.publishedVersionId;
-  const binding = preview ? id : project.deploymentId;
+  const binding = preview ? id : getDeployment(project)?.id;
   if (!id || !binding) return new Response("应用不可用", { status: 404 });
   const version = getVersion(project.id, id);
   const artifact = version && getArtifact(project.id, version.artifactHash);

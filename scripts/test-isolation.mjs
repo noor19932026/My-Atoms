@@ -33,6 +33,10 @@ const base = "/api/projects/" + pid;
 const details = () => a(BASE + base).then(json);
 const initial = await details();
 const v1 = initial.project.draftVersionId;
+assert.equal(initial.deployment, null);
+assert.equal(initial.versions[0].runId, first.run.id);
+assert.deepEqual(initial.history.map(m => [m.role, m.runId, m.versionId]),
+  [["me", first.run.id, v1], ["ai", first.run.id, v1]]);
 const beforeB = await json(await b(BASE + "/api/projects/" + other));
 assert.deepEqual((await json(await a(BASE + "/api/projects"))).projects.map(p => p.id), [pid]);
 for (const url of [base, base + "/files", base + "/export", "/api/preview/" + pid,
@@ -86,6 +90,10 @@ const reset = await details();
 assert.deepEqual(reset.files, initial.files);
 assert.deepEqual(reset.project.spec, initial.project.spec);
 assert.equal(reset.project.publishedVersionId, v2);
+assert.equal(reset.deployment.id, d2.deploymentId);
+assert.equal(reset.deployment.runId, iter.run.id);
+assert.equal(reset.deployment.versionId, v2);
+assert.equal(reset.versions[0].runId, restored.run.id);
 assert.equal(await count(await preview()), 1);
 assert.equal((await json(await publish(v1, d2.deploymentId))).versionId, v1);
 assert.equal(await count(await live()), 1);
@@ -98,3 +106,25 @@ const fields = (await details()).project.spec.collections[0].fields;
 assert.equal(fields.some(f => f.label === "来源"), false);
 assert.equal(fields.some(f => f.label === "备注二"), true);
 console.log("PASS 后续迭代使用恢复后的 Spec");
+
+// 同一恢复提示两次，中间穿插普通问答，不能靠文本或数组位置推断关联。
+const question = await json(await post(a, base + "/runs", { prompt: "会员有哪些字段？" }));
+assert.equal(question.exchange.kind, "answer");
+const repeat = await json(await post(a, base + "/restore", { versionId: v1 }));
+await wait(a, repeat.run.id);
+const final = await details();
+const answers = final.history.filter(m => !m.runId);
+assert.deepEqual(answers.map(m => m.text), [question.exchange.prompt, question.exchange.text]);
+assert.ok(answers.every(m => !("versionId" in m)));
+assert.equal(final.versions.length, 5);
+for (const version of final.versions) {
+  const lines = final.history.filter(m => m.runId === version.runId);
+  assert.deepEqual(lines.map(m => m.role), ["me", "ai"]);
+  assert.ok(lines.every(m => m.versionId === version.id));
+}
+assert.equal(final.versions[0].runId, repeat.run.id);
+assert.notEqual(final.versions[0].id, reset.versions[0].id);
+assert.equal(final.deployment.runId, first.run.id);
+assert.equal(final.deployment.versionId, v1);
+assert.deepEqual((await details()).history, final.history);
+console.log("PASS 重复恢复、穿插问答、刷新后的消息与任务、版本、线上部署逐一对应");

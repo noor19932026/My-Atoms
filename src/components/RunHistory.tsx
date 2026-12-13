@@ -18,10 +18,10 @@ export const STATUS: Record<string, string> = {
   cancelled: "已取消", deployed: "已发布",
 };
 
-// Dialogue contains non-building exchanges too. Match completed pairs in chronological
-// order, never assign a version to an unrelated answer merely by message index.
-export function linkResults(messages: ChatLine[], runs: Run[], versions: VersionLite[]) {
-  const result = new Map<number, { task: Run; version?: VersionLite; index: number }>();
+// Only an entirely untagged transcript can use the old text and order heuristic.
+// In a tagged transcript, untagged pairs are questions or clarifications.
+function legacyResults(messages: ChatLine[], runs: Run[]) {
+  const pairs = new Map<number, Run>();
   let cursor = 0;
   for (const task of runs) {
     if (!task.finishedAt) continue;
@@ -30,19 +30,39 @@ export function linkResults(messages: ChatLine[], runs: Run[], versions: Version
       messages[i - 1]?.role === "me" && messages[i - 1].text === task.prompt &&
       (answer ? line.text === answer : !!line.source));
     if (pos < 0) continue;
+    pairs.set(pos, task);
     cursor = pos + 1;
-    // The refresh endpoint returns compact snapshots. A successful commit has
-    // exactly one successor to its base in the linear draft history.
+  }
+  return pairs;
+}
+
+export function linkResults(messages: ChatLine[], runs: Run[], versions: VersionLite[]) {
+  const result = new Map<number, { task: Run; version?: VersionLite; index: number }>();
+  const byRun = new Map(runs.map(task => [task.id, task]));
+  const byVersion = new Map(versions.map((v, i) => [v.id, i]));
+  const produced = new Map<string, number>();
+  versions.forEach((v, i) => { if (v.runId) produced.set(v.runId, i); });
+  const legacy = messages.some(line => line.runId || line.versionId) ? null : legacyResults(messages, runs);
+  const seen = new Set<string>();
+
+  messages.forEach((line, position) => {
+    if (line.role !== "ai") return;
+    const task = line.runId ? byRun.get(line.runId) : legacy?.get(position);
+    if (!task || seen.has(task.id)) return;
+    seen.add(task.id);
     let index = -1;
-    if (task.status === "ready" && !task.unchanged) {
-      index = versions.findIndex(v => v.runId === task.id);
-      if (index < 0) {
-        const base = task.baseVersionId ? versions.findIndex(v => v.id === task.baseVersionId) : versions.length;
-        if (base > 0 && !versions[base - 1].runId) index = base - 1;
+    if ((task.status === "ready" || task.status === "deployed") && !task.unchanged) {
+      const candidate = line.versionId ? byVersion.get(line.versionId) : produced.get(task.id);
+      if (candidate !== undefined && (!versions[candidate].runId || versions[candidate].runId === task.id)) {
+        index = candidate;
+      } else if (legacy && !produced.size) {
+        // Legacy compact responses omitted the version's runId as well.
+        const base = task.baseVersionId ? byVersion.get(task.baseVersionId) : versions.length;
+        if (base && base > 0) index = base - 1;
       }
     }
-    result.set(pos, { task, version: versions[index], index });
-  }
+    result.set(position, { task, version: versions[index], index });
+  });
   return result;
 }
 
@@ -50,7 +70,10 @@ type Step = { title: string; note?: string; files?: string[]; error?: boolean };
 function stepsOf(events: RunEvent[], run: Run) {
   const rows: Step[] = [];
   const files = new Set<string>();
-  for (const { type, data } of events) {
+  const seen = new Set<number>();
+  for (const { seq, type, data } of events) {
+    if (seen.has(seq)) continue;
+    seen.add(seq);
     switch (type) {
       case "run.status": {
         const status = String(data.status);
@@ -127,7 +150,7 @@ export function TaskSteps({ task, events, running = false, expanded = false }: {
 export function VersionCard({ number, current, live, version, inspect, history }: {
   number: number; current: boolean; live: boolean; version: VersionLite; inspect: () => void; history: () => void;
 }) {
-  return <div className="version-card">
+  return <div className="version-card" data-version-id={version.id}>
     <button onClick={inspect}>
       <span><Icon name="layers" size={16}/>版本 V{number}{current && <small>当前草稿</small>}{live && <small>线上</small>}</span>
       <strong>{version.label}</strong>

@@ -16,7 +16,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string; pr
   }
   try {
     if (body.action === "confirm" && entry.run) {
-      return Response.json({ run: store.getRun(entry.run), replay: true });
+      const run = store.getRun(entry.run);
+      if (!run || run.projectId !== id) throw new store.StaleReview();
+      return Response.json({ run, replay: true });
     }
     if (entry.state !== "pending" || entry.candidate.baseVersionId !== project.draftVersionId) throw new store.StaleReview();
     if (body.action === "cancel") {
