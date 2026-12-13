@@ -3,6 +3,7 @@ import { diagnostics, ProtectionError, recordDiagnostic, reserveRequest, saveExc
 import { previewFinding } from "@/lib/diagnosis";
 import { chatJson, llmEnabled } from "@/lib/llm";
 import { features } from "@/lib/features";
+import { diagnosticContext } from "@/lib/context/project";
 import { proposeRepair, RepairFailure } from "@/lib/web/repair";
 
 export const runtime = "nodejs";
@@ -43,15 +44,16 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   }
   const item = diagnostics(id).find(d => d.id === body?.diagnosticId);
   if (!item) return missing();
+  const { prefix, caution } = diagnosticContext(project, item);
+  const contextualize = (text: string) => [caution, text].filter(Boolean).join("\n");
   if (body.action === "cite") {
     saveExchange(id, { id: uid("msg_"), ts: Date.now(), kind: "answer", baseVersionId: project.draftVersionId,
       prompt: "查看诊断 · " + item.title,
-      text: item.stage + " · " + item.evidence + "\n" + item.action +
-        (item.versionId && item.versionId !== project.draftVersionId ? "\n该记录来自历史草稿，请在当前版本复测。" : "") });
+      text: contextualize(prefix + item.stage + " · " + item.evidence + "\n" + item.action) });
     return Response.json({ cited: true });
   }
   if (body.action !== "explain") return missing();
-  const local = { text: item.action, source: "本地诊断" };
+  const local = { text: contextualize(item.action), source: "本地诊断" };
   if (!llmEnabled()) return Response.json(local);
   const limit = reserveRequest(await author(), true);
   if (limit) return Response.json({ error: limit }, { status: 429 });
@@ -63,7 +65,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       stage: "DIAGNOSTICS",
     }) as { text?: string };
     if (typeof output?.text === "string" && output.text.trim()) {
-      return Response.json({ text: output.text.trim().slice(0, 400), source: "模型建议" });
+      return Response.json({ text: contextualize(output.text.trim().slice(0, 400)), source: "模型建议" });
     }
   } catch { /* 使用已有的本地诊断，不向浏览器转发供应商异常 */ }
   return Response.json({ ...local, source: "模型不可用 · 本地诊断" });

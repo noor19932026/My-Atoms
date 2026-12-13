@@ -11,24 +11,10 @@ import { behaviorIntent, changeClauses } from "./change-intent";
 import { gameAudioIntent, gameEffects } from "./directions/game";
 import { gameAudioCalls } from "./game-audio";
 import type { WebContent, WebKind } from "./types";
+import { projectContext } from "../context/project";
 
 function definition(web: WebContent): Spec {
   return { web, appName: web.title, accent: web.accent, tagline: web.summary, collections: [], pages: [] };
-}
-
-// A restore or a Remix starts from the selected snapshot. Never mix in superseded instructions.
-function contextFor(project: Project) {
-  const history: string[] = [];
-  const runs = new Map(store.listRuns(project.id).map(r => [r.id, r]));
-  let id = project.draftVersionId;
-  for (let n = 0; id && n < 6; n++) {
-    const version = store.getVersion(project.id, id);
-    if (!version) break;
-    const run = runs.get(version.runId);
-    if (run && run.source !== "snapshot") history.unshift(run.prompt.slice(0, 1200));
-    id = version.restoredFrom ?? version.parentVersionId;
-  }
-  return history;
 }
 
 // 对外错误和事件仅使用受控分类。原始编译器输出可能包含用户源码或宿主机路径。
@@ -145,8 +131,8 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
   if (!llmEnabled()) throw new WebFailure(offlineHint);
   if (kind === "site" && /预约|报名|预订/.test(prompt) && needsService(prompt)) throw new WebFailure(serviceHint);
   const previous = project.spec?.web;
-  const context = previous ? contextFor(project) : undefined;
-  const request = { kind, prompt, previous, context };
+  const memory = previous && project.draftVersionId ? projectContext(project, prompt) : undefined;
+  const request = { kind, prompt, previous, memory };
   let correction: { issue: Issue; files?: WebContent } | undefined;
   for (;;) {
     let web: WebContent | undefined;

@@ -2,6 +2,8 @@ import { z } from "zod";
 import { chatJson, llmEnabled } from "./llm";
 import { offlineHint } from "./web/intent";
 import { compareSpecs } from "./review";
+import type { ProjectContext } from "./context/project";
+import { memoryPolicy } from "./context/policy";
 import type { Collection, Field, FieldType, Page, Spec } from "./types";
 
 // ─────────────────────────────────────────────────────────────
@@ -255,13 +257,13 @@ export async function planWithLlm(prompt: string): Promise<PlanResult> {
   }
 }
 
-/** 仅使用当前结构修订，不发送业务记录。 */
-export async function reviseWithLlm(current: Spec, instruction: string): Promise<PlanResult> {
+/** 结构和项目记忆用于理解指代，不发送业务记录。 */
+export async function reviseWithLlm(current: Spec, instruction: string, memory: ProjectContext): Promise<PlanResult> {
   if (!llmEnabled()) throw new DataPlanFailure(offlineHint);
   let raw: unknown;
   try {
     raw = await chatJson({
-      system: SYSTEM_REVISE,
+      system: SYSTEM_REVISE + "\n" + memoryPolicy,
       user: `当前 Spec：\n${JSON.stringify(
         {
           appName: current.appName,
@@ -271,7 +273,7 @@ export async function reviseWithLlm(current: Spec, instruction: string): Promise
         },
         null,
         2,
-      )}\n\n用户指令：${instruction}`,
+      )}\n\nmemory：${JSON.stringify(memory)}\n\n用户指令：${instruction}`,
     });
   } catch {
     throw new DataPlanFailure("未能取得模型的修改方案，已保留原有内容，请稍后重试");

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { chatJson } from "../llm";
+import type { ProjectContext } from "../context/project";
+import { memoryPolicy } from "../context/policy";
 import type { Exchange, Spec } from "../types";
 import { WebFailure } from "../web/model";
 import { limitRequest, needsService, serviceHint } from "../web/intent";
@@ -49,15 +51,16 @@ function discussionHistory(notes: Exchange[], prompt: string, parent?: Exchange)
   return history;
 }
 
-export async function discussChange(spec: Spec, prompt: string, notes: Exchange[], parent?: Exchange) {
+export async function discussChange(spec: Spec, prompt: string, notes: Exchange[], parent: Exchange | undefined,
+  memory: ProjectContext) {
   const kind = spec.web?.kind ?? "data";
   const app = { kind, name: spec.appName, summary: spec.web?.summary ?? spec.tagline,
     modules: spec.collections.map(c => ({ name: c.label, fields: c.fields.map(f => f.label) })) };
   const history = discussionHistory(notes, prompt, parent);
   const facts = decisions(history);
-  const system = [policy, priorities, data, guidance[kind], delegatedDefaults(facts) && resolveDefaults].filter(Boolean).join("\n");
+  const system = [policy, memoryPolicy, priorities, data, guidance[kind], delegatedDefaults(facts) && resolveDefaults].filter(Boolean).join("\n");
   const request = async (correction?: string) => {
-    const user = JSON.stringify({ app, decisions: facts, message: prompt, firstTurn: !parent, correction });
+    const user = JSON.stringify({ app, memory, decisions: facts, message: prompt, firstTurn: !parent, correction });
     const response = await chatJson({ system: correction ? system + "\n" + correction : system,
       user, stage: "ITERATION" });
     const parsed = resultSchema.safeParse(response);

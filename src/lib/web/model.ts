@@ -1,4 +1,6 @@
 import { chatJson, chatText } from "../llm";
+import type { ProjectContext } from "../context/project";
+import { memoryPolicy } from "../context/policy";
 import type { WebContent, WebKind } from "./types";
 import { behaviorIntent, changeClauses, mobileIntent } from "./change-intent";
 import { audioGuidance, direction as game, gameAudioIntent } from "./directions/game";
@@ -265,6 +267,7 @@ export type WebRequest = {
   prompt: string;
   previous?: WebContent;
   context?: string[];
+  memory?: ProjectContext;
 };
 
 export class WebFailure extends Error {}
@@ -332,7 +335,8 @@ export function applyMixedEdits(raw: unknown, previous: WebContent, byLine = fal
 }
 
 export function webPrompt(request: WebRequest, repair?: Repair) {
-  const { kind, prompt, context, previous } = request;
+  const { kind, prompt, context, previous, memory } = request;
+  const policy = memory ? "\n" + memoryPolicy : "";
   const audio = kind === "game" ? gameAudioIntent(prompt) : undefined;
   const mobile = previous && needsMobileCheck(prompt)
     ? "\n按真实的 390px 视口验收。固定像素宽的容器请同时覆盖 width 和 min-width，前者改用流式宽度，后者允许收缩到 0。若这两项写在行内，覆盖它们的每一条声明都必须带 !important。用 max-width 单独保留桌面上限。按用户要求在窄屏改变排列方向，控制子项宽度。"
@@ -340,8 +344,8 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
   if (previous && !audio?.change && stylesOnly(prompt)) {
     // 即使首次增量编译失败，也从原稿重新追加，禁止切回 JSX 或沿用失败样式。
     return { base: previous, byLine: false, styleOnly: true,
-      system: styleProtocol + mobile + "若有 rejectedCss，请根据实测原因重新给出完整增量，不要沿用错误。\n" + boundaries,
-      user: JSON.stringify({ request: prompt, tsx: previous.tsx, css: previous.css, accent: previous.accent,
+      system: styleProtocol + mobile + "若有 rejectedCss，请根据实测原因重新给出完整增量，不要沿用错误。\n" + boundaries + policy,
+      user: JSON.stringify({ request: prompt, memory, tsx: previous.tsx, css: previous.css, accent: previous.accent,
         rejectedCss: repair?.files?.css.startsWith(previous.css)
           ? repair.files.css.slice(previous.css.length).trim().slice(0, 5000) || undefined : undefined,
         repair: repair?.error }) };
@@ -356,7 +360,7 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
   const source = (text: string) => byLine
     ? text.split(/\r?\n/).map((row, index) => (index + 1) + "|" + row).join("\n") : text;
   const user = JSON.stringify({
-    previousRequests: context, currentApp: base && {
+    memory, previousRequests: memory ? undefined : context, currentApp: base && {
       title: base.title, accent: base.accent, summary: base.summary, tsx: source(base.tsx), css: source(base.css),
     },
     request: prompt,
@@ -375,7 +379,7 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
     if (behavior?.places !== undefined) instructions += "计算结果需要固定显示 " + behavior.places + " 位小数，整数结果也要按要求补零。";
   }
   const edits = mixed ? mixedProtocol(byLine) : byLine ? lineProtocol : editProtocol;
-  const system = (base ? edits + "\n" + instructions + mobile : protocol) + "\n" + guidance;
+  const system = (base ? edits + "\n" + instructions + mobile : protocol) + "\n" + guidance + policy;
   return { base, system, user, byLine, styleOnly: false, mixed };
 }
 

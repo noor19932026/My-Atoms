@@ -4,6 +4,7 @@ import { answerQuestion } from "@/lib/chat/answer";
 import { capabilityReply } from "@/lib/chat/capabilities";
 import { llmEnabled, llmModel } from "@/lib/llm";
 import { discussChange } from "@/lib/design/iteration";
+import { projectContext } from "@/lib/context/project";
 import { shouldPlan } from "@/lib/design/intent";
 import type { Exchange, Project, Run } from "@/lib/types";
 import { NextRequest } from "next/server";
@@ -47,7 +48,7 @@ async function discussEdit(project: Project, prompt: string, last?: Run, replyTo
       instruction = "给「" + selected + "」" + parent.prompt;
     } else {
       const current = pending?.source === "llm" ? store.proposalEntry(id, pending.id)?.candidate.spec : undefined;
-      const result = await discussChange(current ?? spec, prompt, notes, parent);
+      const result = await discussChange(current ?? spec, prompt, notes, parent, projectContext(project, prompt));
       const note: Exchange = { id: store.uid("msg_"), ts: Date.now(), durationMs: Date.now() - start,
         prompt, text: result.reply, kind: result.questions ? "clarify" : "answer",
         questions: result.questions, model: llmModel(), replyTo, baseVersionId: draftVersionId,

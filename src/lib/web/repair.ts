@@ -3,6 +3,7 @@ import { BuildError } from "../builder";
 import { chatJson, llmEnabled, llmModel } from "../llm";
 import { reviewCandidate } from "../orchestrator";
 import { redactLog } from "../preview-log";
+import { currentDraft } from "../context/project";
 import { fileChange } from "../review";
 import * as store from "../store";
 import type { Project } from "../types";
@@ -102,9 +103,9 @@ export async function proposeRepair(project: Project, owner: string, body: unkno
   const { id } = project;
   if (versionId !== project.draftVersionId) throw new store.StaleReview();
   if (!project.spec?.web) throw new RepairFailure(422, "数据应用由平台生成固定运行代码，暂不支持直接修改源码。");
-  const version = store.getVersion(id, versionId);
-  const web = version?.spec.web;
-  if (!version || !web || version.files[app] !== web.tsx || web.tsx !== project.spec.web.tsx) {
+  const { version } = currentDraft(project);
+  const web = version.spec.web;
+  if (!web || web.tsx !== project.spec.web.tsx) {
     throw new store.StaleReview();
   }
   const baseline = store.getArtifact(id, version.artifactHash);

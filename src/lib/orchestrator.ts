@@ -2,6 +2,7 @@ import { generateApp } from "./codegen";
 import { buildProject } from "./builder";
 import { DataPlanFailure, diffSummary, planWithLlm, reviseWithLlm } from "./revise";
 import { constrainRevision } from "./dialogue";
+import { projectContext } from "./context/project";
 import { describeChanges, type Candidate, type Proposal } from "./review";
 import { analyzeChange, keepProtected } from "./modules";
 import { inspectRules } from "./protection";
@@ -56,7 +57,7 @@ export async function propose(project: Project, prompt: string, owner: string, p
   const result = before.web
     ? await prepareWeb(pending ? { ...project, spec: pending.candidate.spec } : project,
       prompt, before.web.kind, owner, undefined, preparationId)
-    : await reviseWithLlm(current, prompt);
+    : await reviseWithLlm(current, prompt, projectContext(project, prompt));
   const spec = before.web ? result.spec : constrainRevision(current, result.spec, prompt);
   if (!spec) throw new DataPlanFailure("模型返回的变更超出指定范围或未包含目标字段，已保留原有内容，请重新描述需求");
   const diff = await reviewCandidate(project, spec, revision);

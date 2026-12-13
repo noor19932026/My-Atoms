@@ -1,4 +1,5 @@
 import { features } from "./features";
+import { diagnosticContext, projectContext } from "./context/project";
 import { isAppQuestion } from "./chat/answer";
 import { limitRequest } from "./web/intent";
 import { requestedField, targets } from "./planner";
@@ -13,9 +14,9 @@ export function decide(project: Project, input: string, capability?: { kind: "an
   const log = store.listExchanges(project.id);
   const last = log.at(-1);
   let prompt = input;
-  const reply = (kind: Exchange["kind"], text: string, choices?: string[]) => {
+  const reply = (kind: Exchange["kind"], text: string, choices?: string[], remember = false) => {
     const ts = Date.now();
-    const exchange: Exchange = { id: store.uid("msg_"), ts, durationMs: Math.max(0, ts - startedAt), prompt: input,
+    const exchange: Exchange = { id: store.uid(remember ? "qa_" : "msg_"), ts, durationMs: Math.max(0, ts - startedAt), prompt: input,
       text, choices, kind, baseVersionId: project.draftVersionId,
       ...(choices ? { basedOnProposal: store.pendingReview(project.id)?.id ?? null,
         basedOnRun: store.listRuns(project.id).at(-1)?.id ?? null } : {}) };
@@ -37,8 +38,8 @@ export function decide(project: Project, input: string, capability?: { kind: "an
     if (!features().diagnostics) return reply("answer", "当前未启用附加诊断。");
     const item = store.diagnostics(project.id)[0];
     if (!item) return reply("answer", "暂无错误证据。请在预览中再次操作，再打开「诊断」查看结果。");
-    const version = store.listVersions(project.id).reverse().findIndex(v => v.id === item.versionId);
-    return reply("answer", (version === -1 ? "" : "关联 V" + (version + 1) + " · ") + item.title + "\n" + item.evidence + "\n建议先检查以下内容。\n" + item.action);
+    const { prefix, caution } = diagnosticContext(project, item);
+    return reply("answer", [prefix + item.title, caution, item.evidence, "建议先检查以下内容。", item.action].filter(Boolean).join("\n"));
   }
   const answer = input.replace(/^(?:就用|选择|选|放在|加在)/, "").replace(/(?:模块|里面|里|吧|。)$/, "");
   if (!spec.web && last?.kind === "clarify" && last.choices?.includes(answer)) {
@@ -50,10 +51,9 @@ export function decide(project: Project, input: string, capability?: { kind: "an
     if (pending) return { exchange: store.cancelReview(project.id, pending.id), prompt };
     return reply("answer", "已取消，当前草稿保持不变。");
   }
-  const question = /为什么|为何|如何|怎么|哪些|什么|多少|几个|是不是|有没有|能否|吗[?？。]?($|\s)|[?？]$|^(?:请问|介绍|解释|列出|查看|告诉我|展示一下|说说)/.test(prompt);
-  const asking = question || /^(?:功能|字段|页面|版本|帮助|你好)$/.test(prompt);
-  if (spec.web ? isAppQuestion(prompt) : asking) {
-    if (/上线|线上|发布/.test(prompt) || (spec.web ? /^(?:版本|版本号|版本历史)$|(?:版本|草稿).{0,5}(?:是多少|是什么|第几|哪一|有几个)|(?:多少|几个|哪个|第几).{0,3}版本/.test(prompt) : /版本/.test(prompt))) {
+  if (isAppQuestion(prompt) || /^(?:版本号|版本历史)$/.test(prompt) || (!spec.web && /^展示一下/.test(prompt))) {
+    const versionQuestion = /^(?:版本|版本号|版本历史)$|(?:版本|草稿).{0,5}(?:是多少|是什么|第几|哪一|有几个)|(?:多少|几个|哪个|第几).{0,3}版本/.test(prompt);
+    if (/上线|线上|发布/.test(prompt) || versionQuestion) {
       const versions = store.listVersions(project.id);
       const live = versions.findIndex(v => v.id === project.publishedVersionId);
       return reply("answer", "当前草稿 V" + versions.length + (live < 0 ? "，还没有发布。" : "，线上 V" + (versions.length - live) + "。")
@@ -68,12 +68,36 @@ export function decide(project: Project, input: string, capability?: { kind: "an
     if ((!spec.web && /主题|颜色|主色/.test(prompt)) || /(?:主题色|主色)(?:是什么|是多少|是啥|[？?]|$)/.test(prompt))
       return reply("answer", "当前主题色为 " + spec.accent + "。可以发送“把主题色换成绿色”。");
     if (spec.web) return { prompt, question: true as const };
-    const named = targets(prompt, spec);
+    const memory = projectContext(project, prompt);
+    if (/(最初|最早|一开始|原始|确认的).{0,8}(需求|方案|目标|要求)/.test(prompt)) {
+      return reply("answer", ["最初需求：" + memory.originalRequest, memory.plan?.goal,
+        ...(memory.plan?.features ?? [])].filter(Boolean).join("\n"));
+    }
+    if (/(上次|之前|最近|上个版本).{0,8}(改了|修改|调整|变更)/.test(prompt)) {
+      const change = memory.changes.at(-1);
+      return reply("answer", change ? "V" + change.version + " 的修改需求：" + change.request : "当前版本路径中还没有已应用的修改。");
+    }
+    let named = targets(prompt, spec);
+    const follow = /它|这个模块|这个字段|刚才|上述|那[个些]/.test(prompt);
+    if (!named.length && follow) {
+      for (const turn of memory.recent.slice().reverse()) {
+        named = targets(turn.question, spec);
+        if (named.length) break;
+      }
+    }
     const groups = named.length ? named : spec.collections;
+    const focused = groups.flatMap(c => c.fields.filter(f => prompt.includes(f.label) ||
+      (follow && memory.lastQuestionControls.includes(f.label))).map(f => ({ c, f })));
+    if (focused.length && !/有哪些字段|所有字段|全部字段/.test(prompt)) {
+      const types = { text: "文本", textarea: "多行文本", number: "数字", date: "日期", select: "单选", boolean: "开关" };
+      return reply("answer", focused.map(({ c, f }) => "「" + c.label + "」中的「" + f.label + "」是" +
+        types[f.type] + "字段，" + (f.required ? "保存时必须填写" : "可选填") +
+        (f.options?.length ? "，可选值有 " + f.options.join("、") : "") + "。").join("\n"), undefined, true);
+    }
     const fields = groups.map(c => c.label + "（" + c.fields.length + "）\n" +
       c.fields.map(f => f.label + (f.required ? " *" : "") + (f.options ? "〔" + f.options.join("、") + "〕" : "")).join("、"));
     return reply("answer", spec.appName + "包含总览和 " + spec.collections.length + " 个模块，可新增、搜索、编辑和删除记录。\n\n"
-      + fields.join("\n\n") + "\n\n* 为必填字段。");
+      + fields.join("\n\n") + "\n\n* 为必填字段。", undefined, true);
   }
   if (/^(?:发布|上线|恢复|回滚|回退|撤销)/.test(prompt)) {
     return reply("answer", "请在顶部「版本」菜单选择目标版本，再选择恢复草稿或发布。这里不会自动改变线上内容。");
@@ -110,8 +134,8 @@ export function conversation(project: Project, runs: Run[], versions = store.lis
     const link = { runId: r.id, versionId: complete ? byRun.get(r.id) : undefined };
     const lines: ChatLine[] = [{ role: "me", text: r.prompt, ...link }];
     if (complete) {
-      const prior = !r.summary && store.getEvents(r.id).find(e => e.type === "assistant.reply");
-      const text = r.summary || (prior && String(prior.data.text)) || "草稿已就绪。";
+      const prior = r.summary ? undefined : store.getEvents(r.id).find(e => e.type === "assistant.reply");
+      const text = r.summary || (typeof prior?.data.text === "string" && prior.data.text) || "草稿已就绪。";
       lines.push({ role: "ai", text, source: sourceLabel(r), ...link });
     } else if (r.status === "cancelled" || r.status === "failed") {
       lines.push({ role: "ai", text: r.error || "已取消，草稿保持不变。", ...link });
