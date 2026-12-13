@@ -103,6 +103,58 @@ rejects("patch", () => applyEdits({ ...metadata, tsx, css }, first));
 rejects("patch", () => applyEdits({ summary: "修改", accent: "red", edits: [] }, first));
 console.log("PASS 补丁兼容 CRLF 和跨行缩进，拒绝重叠、歧义及非法文件，空修改保持原稿");
 
+const repeated = Object.freeze({
+  ...first, tsx: "privateA(VALUE) + privateB(VALUE);", css: "p { color: red; } b { color: red; }",
+});
+const editValue = update("VALUE", "NEXT");
+const after = patch([{ ...editValue, after: ") +" }], repeated);
+assert.equal(after.tsx, "privateA(NEXT) + privateB(VALUE);");
+const before = patch([{ ...editValue, before: "privateB(" }], repeated);
+assert.equal(before.tsx, "privateA(VALUE) + privateB(NEXT);");
+const both = patch([
+  { ...editValue, before: "privateA(" },
+  { ...update("red", "blue", "css"), before: "b { color: " },
+  { ...editValue, after: ");" },
+], repeated);
+assert.equal(both.tsx, "privateA(NEXT) + privateB(NEXT);");
+assert.equal(both.css, "p { color: red; } b { color: blue; }");
+
+// 单侧仍有两个候选，组合才唯一。锚点也可以包含正则特殊字符。
+const paired = { ...first, tsx: "a.*(VALUE)x a.*(VALUE)y b.*(VALUE)y" };
+const pair = { ...editValue, before: "a.*(", after: ")y" };
+assert.equal(patch([pair], paired).tsx, "a.*(VALUE)x a.*(NEXT)y b.*(VALUE)y");
+rejects("patch", () => patch([{ ...editValue, before: pair.before }], paired));
+rejects("patch", () => patch([{ ...editValue, after: pair.after }], paired));
+rejects("patch", () => patch([{ ...editValue, before: "privateA(", after: ");" }], repeated));
+rejects("patch", () => patch([{ ...editValue, before: "stale" }]));
+rejects("patch", () => patch([{ ...editValue, before: "privateB( " }], repeated));
+rejects("patch", () => patch([pair, pair], paired));
+for (const invalid of [null, 2, [], {}, " ", ""]) {
+  rejects("patch", () => patch([{ ...editValue, after: invalid }]));
+}
+const mixed = { ...first, tsx: "one\n  x()\n  y()\ntwo\r\n  x()\r\n  y()\r\nend" };
+const multiline = update("x()\n  y()", "a()\n  b()");
+rejects("patch", () => patch([multiline], mixed));
+assert.equal(patch([{ ...multiline, before: "two\n  ", after: "\nend" }], mixed).tsx,
+  "one\n  x()\n  y()\ntwo\r\n  a()\r\n  b()\r\nend");
+rejects("patch", () => patch([{ ...update("x()\ny()", "z()"), before: "two\n  " }], mixed));
+
+assert.throws(() => patch([update("red", "cyan", "css"), editValue], repeated), error =>
+  error instanceof WebOutputError && error.code === "patch" && error.message.includes("css"));
+assert.throws(() => patch([update("p {", "span {", "css"), editValue], repeated), error => {
+  assert.ok(error instanceof WebOutputError && error.code === "patch");
+  assert.match(error.message, /第 2 项 tsx.*不唯一.*before.*after/);
+  assert.doesNotMatch(error.message, /privateA|privateB|VALUE|NEXT|src\/|\.tsx/);
+  const retry = webPrompt({ ...request, previous: repeated }, { error: error.message });
+  assert.equal(retry.base, repeated);
+  assert.ok(retry.system.includes("before") && retry.system.includes("after") && retry.system.includes(boundaries));
+  assert.ok(JSON.parse(retry.user).repair.includes(error.message));
+  return true;
+});
+assert.equal(repeated.css, "p { color: red; } b { color: red; }");
+assert.equal(repeated.tsx, "privateA(VALUE) + privateB(VALUE);");
+console.log("PASS 前后文消歧只改指定原文，锚点失配或重复则拒绝，重试提示只含编辑序号、类型和定位建议");
+
 const message = "Private error detail not for storage";
 assert.throws(() => applyRepair(first, message, {
   cause: "检查", summary: "说明", verification: "验证",

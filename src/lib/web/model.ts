@@ -21,6 +21,7 @@ const protocol = `你是产品设计师和前端工程师。交付在浏览器�
 const editProtocol = `你是前端工程师。基于提供的当前 React 源码落实最后一条修改，保留其他行为与设计。仅输出 JSON 对象，无 Markdown。
 {"title":"保持或更新后的应用名","accent":"#六位颜色","summary":"简要说出改动和用法","edits":[{"file":"tsx","find":"原文件中唯一的连续原文","replace":"替代原文"}]}
 edits 使用 tsx 或 css，最多 20 处。首选单行且唯一的精确原文，连空格和引号都必须与原文相同，不要改写整个文件。每处 find 独立匹配原文件，不能相互重叠。新增内容通过替换锚点插入。不输出未变化的部分。用正确的 JSON 转义换行和引号，避免二次转义。标题和颜色变更也需落实到页面。无须修改时返回空数组。
+若 find 在原文件中重复，给该项增加 before 或 after 字符串，也可同时提供。分别复制紧邻 find 前、后的非空原文，保留空格和换行，使 before + find + after 在原文件中恰好出现一次。只替换 find，不在 replace 中重复前后文。不要用行号或出现次序指定目标。
 必须修改真正控制界面与逻辑的源码，不能仅在元数据或修改摘要里声称完成。`;
 
 export class WebOutputError extends Error {
@@ -40,14 +41,28 @@ function color(raw: unknown, code: "format" | "patch") {
   return "#" + (hex.length === 3 ? hex.replace(/./g, "$&$&") : hex);
 }
 
-// 精确匹配优先。仅在多行原文未命中时，逐行忽略首尾空白和空行。
-// 仍须匹配完整连续的非空行，保留原文件偏移，不用模型文本构造正则。
-function locate(source: string, find: string) {
-  const start = source.indexOf(find);
-  if (start >= 0) {
-    if (start !== source.lastIndexOf(find)) throw new WebOutputError("patch", "补丁位置不唯一，请提供更多相邻原文");
-    return { start, end: start + find.length };
+// 锚点只约束位置，不属于替换范围。匹配时统一换行，写回仍使用原文件偏移。
+function locate(source: string, find: string, target: string, before = "", after = "") {
+  const ambiguous = () => new WebOutputError("patch", target +
+    "位置不唯一，请从 currentApp 补充或延长紧邻 find 的 before 或 after 原文，使组合仅匹配一处，再提交整组 edits");
+  const lf = (text: string) => text.replace(/\r\n/g, "\n");
+  const original = lf(source);
+  const context = lf(before) + lf(find) + lf(after);
+  const position = original.indexOf(context);
+  if (position >= 0) {
+    if (position !== original.lastIndexOf(context)) throw ambiguous();
+    let start = position + lf(before).length;
+    let end = start + lf(find).length;
+    for (let cr = source.indexOf("\r\n"); cr >= 0 && cr < end; cr = source.indexOf("\r\n", cr + 2)) {
+      if (cr < start) start++;
+      end++;
+    }
+    return { start, end };
   }
+  // 指定锚点后必须整体精确匹配。即使 find 单独唯一，也不能静默丢弃过期锚点。
+  if (before || after) throw new WebOutputError("patch", target +
+    "锚点不匹配，请从 currentApp 重新复制紧邻 find 的 before 和 after，保留空格和换行，再提交整组 edits");
+  // 仅在无锚点的多行原文未命中时，容忍行首尾空白和空行。
   if (find.includes("\n")) {
     const wanted = find.split("\n").map(line => line.trim()).filter(Boolean);
     const lines = [];
@@ -61,12 +76,12 @@ function locate(source: string, find: string) {
     const block = "\n" + wanted.join("\n") + "\n";
     const pos = compact.indexOf(block);
     if (pos >= 0) {
-      if (pos !== compact.lastIndexOf(block)) throw new WebOutputError("patch", "补丁位置不唯一，请提供更多相邻原文");
+      if (pos !== compact.lastIndexOf(block)) throw ambiguous();
       const first = compact.slice(0, pos).split("\n").length - 1;
       return { start: lines[first].start, end: lines[first + wanted.length - 1].end };
     }
   }
-  throw new WebOutputError("patch", "找不到补丁原文，请复制当前文件中唯一且连续的原文");
+  throw new WebOutputError("patch", target + "找不到原文，请从 currentApp 复制唯一且连续的 find，再提交整组 edits");
 }
 
 export function applyEdits(raw: unknown, previous: WebContent): WebContent {
@@ -79,16 +94,19 @@ export function applyEdits(raw: unknown, previous: WebContent): WebContent {
   if (typeof reply.title === "string" && reply.title.trim()) next.title = reply.title.trim().slice(0, 60);
   if (reply.accent !== undefined) next.accent = color(reply.accent, "patch");
   const spans: { file: "tsx" | "css"; start: number; end: number; replace: string }[] = [];
-  for (const edit of reply.edits) {
-    const { file } = edit ?? {};
+  for (const [index, edit] of reply.edits.entries()) {
+    const { file, before, after } = edit ?? {};
     let { find, replace } = edit ?? {};
     if ((file !== "tsx" && file !== "css") || typeof find !== "string" || !find.trim() || typeof replace !== "string")
       throw new WebOutputError("patch", "补丁需要 tsx 或 css 目标、非空 find 和字符串 replace");
+    const target = "第 " + (index + 1) + " 项 " + file + " 补丁";
+    if ([before, after].some(value => value !== undefined && (typeof value !== "string" || !value.trim())))
+      throw new WebOutputError("patch", target + "的 before 和 after 必须为非空原文，未使用的锚点请省略");
     const source = file === "tsx" ? tsx : css;
     const eol = source.includes("\r\n") ? "\r\n" : "\n";
     // 仅在定位文本也有二次转义迹象时解码，保留正常字符串中的反斜杠。
     const lines = (value: string) => value.replace(/(?:\\r)?\\n(?=(?:\\r)?\\n|[ \t]|<\/?[a-zA-Z]|\})/g, "\n");
-    if (!source.includes(find) && lines(find) !== find) {
+    if (!before && !after && !source.includes(find) && lines(find) !== find) {
       find = lines(find);
       replace = lines(replace);
     }
@@ -96,7 +114,7 @@ export function applyEdits(raw: unknown, previous: WebContent): WebContent {
     if (!find.trim()) throw new WebOutputError("patch", "补丁原文不能全为空白");
     replace = replace.replace(/\r?\n/g, eol);
     if (find === replace) continue;
-    const { start, end } = locate(source, find);
+    const { start, end } = locate(source, find, target, before, after);
     if (spans.some(s => s.file === file && s.start < end && s.end > start))
       throw new WebOutputError("patch", "补丁范围重叠，请合并相交的修改");
     spans.push({ file, start, end, replace });
