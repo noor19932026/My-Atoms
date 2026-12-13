@@ -2,7 +2,7 @@ import { generateApp } from "./codegen";
 import { buildProject } from "./builder";
 import { DataPlanFailure, diffSummary, planWithLlm, reviseWithLlm } from "./revise";
 import { constrainRevision } from "./dialogue";
-import type { Candidate } from "./review";
+import type { Candidate, Proposal } from "./review";
 import { analyzeChange, keepProtected } from "./modules";
 import { inspectRules } from "./protection";
 import { features } from "./features";
@@ -12,6 +12,8 @@ import { prepareWeb, webSummary } from "./web/engine";
 import { buildWeb, webFiles } from "./web/build";
 import { offlineHint, webIntent } from "./web/intent";
 import { WebFailure } from "./web/model";
+import { verifyReplay } from "./web/replay";
+import { PatchIssue } from "./web/repair-patch";
 import type { WebKind } from "./web/types";
 import * as store from "./store";
 import type { Project, Run, Spec, Version } from "./types";
@@ -75,7 +77,16 @@ export async function reviseProposal(project: Project, candidate: Candidate, adj
   if (!diff.changes.length) throw new store.ProtectionError("保留受保护内容后没有其他改动，请取消方案或补充需求。");
   const preparationMs = candidate.preparationMs === undefined ? undefined
     : candidate.preparationMs + Math.max(0, Date.now() - startedAt);
-  return store.saveReview(project.id, { ...candidate, spec, ...diff, preparationMs }, candidate.id);
+  const repair = JSON.stringify(spec) === JSON.stringify(candidate.spec) ? candidate.repair : undefined;
+  return store.saveReview(project.id, { ...candidate, spec, repair, ...diff, preparationMs }, candidate.id);
+}
+
+// 状态前缀只来自服务端的复验记录，模型给出的操作建议不参与判定。
+export function repairSummary(repair: NonNullable<Proposal["repair"]>) {
+  const passed = repair.replay?.status === "passed";
+  const fallback = "该方案没有自动复验记录，请在预览中按原步骤验证。";
+  return ["修复已应用 · " + (passed ? "已验证" : "待复测"), repair.replay?.detail || fallback,
+    "建议复测 · " + repair.verification].join("\n");
 }
 
 type RunOptions = {
@@ -151,7 +162,7 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
         const { spec, source, artifact, files } = prepared;
         run.source = source;
         run.summary = candidate?.repair
-          ? "修复方案已应用到新草稿，编译通过。请在预览中复测。\n" + candidate.repair.verification
+          ? repairSummary(candidate.repair)
           : webSummary(spec, run.prompt, !!candidate);
         await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
         store.commitVersion(run, candidate ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成",
@@ -212,5 +223,15 @@ async function buildConfirmed(run: Run, candidate: Candidate) {
   store.progress(run.id, "implementing", "engineer",
     changed.map(path => ["file.updated", { path, action: "update" }]));
   store.progress(run.id, "verifying", "reviewer", [["build.started", { files: Object.keys(files).length }]]);
-  return { spec: candidate.spec, source: candidate.source, files, artifact: await buildWeb(files) };
+  const artifact = await buildWeb(files);
+  // 确认会重新编译。对实际将保存的产物再运行同一用例，不能让旧的通过标记替代本次结果。
+  if (candidate.repair?.replay?.status === "passed") {
+    try {
+      await verifyReplay({ status: "reproduced" }, artifact, web);
+    } catch (error) {
+      const reason = error instanceof PatchIssue ? error.message : "无法完成隔离浏览器检查，请稍后重试";
+      throw new WebFailure("修复产物复验未通过。" + reason);
+    }
+  }
+  return { spec: candidate.spec, source: candidate.source, files, artifact };
 }

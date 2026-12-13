@@ -12,8 +12,9 @@ export type Change = {
 
 export type Review = { changes: Change[]; unchanged: string[] };
 export type Impact = { index: number; count: number; manual: number; sample: number };
+export type RepairReplay = { status: "passed" | "needs_review"; detail: string };
 export type Proposal = Review & {
-  repair?: { cause: string; verification: string; diff: FileChange };
+  repair?: { cause: string; verification: string; diff: FileChange; replay?: RepairReplay };
   ruleRevision?: number;
   conflicts?: Conflict[];
   id: string;
