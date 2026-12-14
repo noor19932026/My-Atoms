@@ -171,6 +171,9 @@ export default function Studio({ view, projects, modelName }: {
         <p>创建应用后可以在工作台继续修改。发布只生成访客链接，主动选择「发布到资源库」才会出现在公开列表。</p>
         <p>「整理需求」只在当前浏览器内组织文字，直到你主动提交。</p>
         <p>项目跟随当前浏览器会话，清除 Cookie 后无法找回。Web 应用在隔离的预览窗口中运行，刷新会重置临时状态。数据应用的预览与线上记录分开保存。</p>
+        <a className="btn btn-primary" href="https://github.com/noor19932026/My-Atoms" target="_blank" rel="noopener noreferrer">
+          查看 GitHub 源码 <Icon name="external" size={15}/>
+        </a>
         <button className="btn" onClick={() => setHelp(false)}>知道了</button>
       </div>
     </StudioDialog>}

@@ -4,6 +4,16 @@ Atoms Mini 是一个对话式应用工作台。你可以直接描述需求，也
 
 [产品需求与实现进度](docs/requirements.md) · [A0.5 模块化架构设计](docs/Project_Architecture_Blueprint.md) · [开发计划与阶段验收](docs/development-plan.md) · [P0](docs/p0.md) · [P1](docs/p1.md)
 
+## 线上挑战体验路径
+
+[在线 Demo](https://polanking.com/atoms-mini) · [作品资源库](https://polanking.com/atoms-mini/resources) · [笔试答卷公开版](docs/challenge-submission.md)
+
+1. 从首页选「需求讨论」，让模型澄清一款应用的关键操作，确认方案后开发。需求明确时可直接开发。
+2. 在工作台操作预览，再提出一项修改，核对提案后应用到草稿。遇到可复现的故障时，可选择「复现并修复」查看原版证据和候选复测结果。
+3. 发布草稿后，在独立浏览器会话打开访客链接。也可先试玩 [《潮汐配对》](https://polanking.com/atoms-mini/p/c3d072e4c9d54410)，再从资源库 Remix 一个副本继续修改。
+
+在线首页的「个人工作区」弹框提供 [GitHub 源码入口](https://github.com/noor19932026/My-Atoms)。
+
 ## 本地启动
 
 **首次安装**　准备 Node.js 24（含 npm）和 Python 3.10 或更高版本（含 `venv`、`pip`）。在项目根目录打开终端，首次安装需要能访问 npm、Python 软件源和浏览器下载服务，或已有相应缓存。
