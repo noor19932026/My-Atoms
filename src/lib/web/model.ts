@@ -1,5 +1,6 @@
 import { chatJson, chatText } from "../llm";
 import type { ProjectContext } from "../context/project";
+import type { RepairRange } from "../debug/repair-scope";
 import { memoryPolicy } from "../context/policy";
 import type { WebContent, WebKind } from "./types";
 import { behaviorIntent, changeClauses, mobileIntent } from "./change-intent";
@@ -268,6 +269,9 @@ export type WebRequest = {
   previous?: WebContent;
   context?: string[];
   memory?: ProjectContext;
+  diagnosticRepair?: boolean;
+  diagnosticBase?: WebContent;
+  diagnosticRange?: RepairRange;
 };
 
 export class WebFailure extends Error {}
@@ -341,7 +345,7 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
   const mobile = previous && needsMobileCheck(prompt)
     ? "\n按真实的 390px 视口验收。固定像素宽的容器请同时覆盖 width 和 min-width，前者改用流式宽度，后者允许收缩到 0。若这两项写在行内，覆盖它们的每一条声明都必须带 !important。用 max-width 单独保留桌面上限。按用户要求在窄屏改变排列方向，控制子项宽度。"
     : "";
-  if (previous && !audio?.change && stylesOnly(prompt)) {
+  if (previous && !request.diagnosticRepair && !audio?.change && stylesOnly(prompt)) {
     // 即使首次增量编译失败，也从原稿重新追加，禁止切回 JSX 或沿用失败样式。
     return { base: previous, byLine: false, styleOnly: true,
       system: styleProtocol + mobile + "若有 rejectedCss，请根据实测原因重新给出完整增量，不要沿用错误。\n" + boundaries + policy,
@@ -352,11 +356,11 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
   }
   // 首次编译失败也保留源码。补丁错误重试始终以原版本为基线，不放宽到全文覆盖。
   const behavior = previous && behaviorIntent(prompt);
-  const mixed = !!(mobile && (behavior?.required || audio?.change));
+  const mixed = !request.diagnosticRepair && !!(mobile && (behavior?.required || audio?.change));
   // 混合修改引入的语法错误可能来自整段 JSX 被误替换。仅此时放弃损坏的组件，从原稿重新打小补丁。
   const restart = mixed && repair?.syntax;
-  const base = restart ? previous : repair?.files ?? previous;
-  const byLine = !!base && !!repair?.byLine;
+  const base = restart ? previous : repair?.files ?? (request.diagnosticRepair ? request.diagnosticBase : undefined) ?? previous;
+  const byLine = !!base && (!!repair?.byLine || !!request.diagnosticRepair);
   const source = (text: string) => byLine
     ? text.split(/\r?\n/).map((row, index) => (index + 1) + "|" + row).join("\n") : text;
   const user = JSON.stringify({
@@ -364,22 +368,41 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
       title: base.title, accent: base.accent, summary: base.summary, tsx: source(base.tsx), css: source(base.css),
     },
     request: prompt,
+    ...(request.diagnosticBase && request.diagnosticRepair ? { editBase: "已编译且部分复测改善的隔离候选" } : {}),
     repair: restart ? "上次候选存在语法错误，已全部撤销。当前是有效原稿。请重新给出样式增量与最小逻辑补丁，不要改写标签结构。"
-      : byLine ? "上次补丁无法可靠应用，请按原始行号重新输出整组修改。" : repair && (base
+      : byLine && repair ? "上次补丁无法可靠应用，请按原始行号重新输出整组修改。" : repair && (base
       ? "针对 currentApp 修正上次失败，只给出必要的 JSON 补丁，优先短且唯一的定位行。校验提示："
       : "按原需求修复上次生成，严格输出规定的完整代码块。校验提示：") + repair.error,
   });
   const guidance = [directions[kind], audio && audioGuidance(audio), boundaries].filter(Boolean).join("\n");
   let instructions = layout;
-  if (behavior?.required || audio?.change) {
+  if (request.diagnosticRepair) instructions = [
+    "本次修改由调试证据驱动。逐项修复影响同一用户行为的已定位断点，允许替换一组相关函数的完整实现。",
+    "先在逻辑上串联触发、调度、状态和输出。补丁要明确包含每个已定位断点的实现，不能只改其中一处或跳过必要条件。",
+    "证据表明动画回调只执行一次时，安排连续帧并在暂停、卸载或结束时清理。每帧调度不等于每帧推进。已有毫秒间隔时，用实际时间差控制业务更新；只有有效更新才推进基准时间，避免低于阈值的每一帧重置它。",
+    "证据表明只在初始 effect 绘制时，将绘制提取为初始化与更新都可调用的函数，每次有效状态更新后从实际数据重绘。ref.current 的赋值不会触发重绘。已设置的初始位置、速度和后续速度变化在重开时须重新初始化，继续时须清除暂停期间累积的时间。",
+    "证据表明闭包使用陈旧状态时，保持状态读取有效，同时保留暂停、结束和取消判断。不要直接删除这些条件。",
+    "不要改变测试目标、按钮名称和行为规则。生成前核对引用与定义顺序、每个回调修改后的调用者。",
+  ].join("\n");
+  if (!request.diagnosticRepair && (behavior?.required || audio?.change)) {
     instructions = "同一请求中的布局与功能必须同时落实。组件源码必须包含对应的实际交互或计算输出逻辑，不能仅修改样式或摘要。修正时保留已完成的其他改动。";
     if (behavior?.enter) instructions += behavior.field
       ? "在指定的第 " + behavior.field + " 个输入框支持回车计算。"
       : "确保在任一数字输入框按回车均能执行计算，原计算按钮仍然有效。";
     if (behavior?.places !== undefined) instructions += "计算结果需要固定显示 " + behavior.places + " 位小数，整数结果也要按要求补零。";
   }
-  const edits = mixed ? mixedProtocol(byLine) : byLine ? lineProtocol : editProtocol;
-  const system = (base ? edits + "\n" + instructions + mobile : protocol) + "\n" + guidance + policy;
+  const positional = request.diagnosticRepair
+    ? lineProtocol.replace("基于带行号的原始源码重新完成最后一条修改。上一组修改全部作废，保留其他行为和设计。",
+      "基于 currentApp 提供的带行号编辑基准生成补丁。所有行号均来自该基准，保留已验证的行为。")
+    : lineProtocol;
+  const edits = mixed ? mixedProtocol(byLine) : byLine ? positional : editProtocol;
+  const section = [
+    "输入中的 repairRange 锁定了本轮编辑的一个 TSX 区间。只输出 JSON {summary, replacement}。",
+    "replacement 是区间内完整的 TSX 字符串，不能包含围栏、行号或省略符。所有区间外代码都会保持不变，返回区间内从第一行到最后一行的完整替换。",
+    "区间内与故障无关的函数、样式和数据规则也要保留。保持区间外引用的函数名和状态名。新声明放在使用之前。",
+  ].join("\n");
+  const system = (base ? (request.diagnosticRange ? section : edits) + "\n" + instructions + mobile : protocol) +
+    "\n" + guidance + policy;
   return { base, system, user, byLine, styleOnly: false, mixed };
 }
 
@@ -387,7 +410,19 @@ export async function writeWeb(request: WebRequest, repair?: Repair, signal?: Ab
   const { base, system, user, byLine, styleOnly, mixed } = webPrompt(request, repair);
   try {
     if (base) {
-      const patch = await chatJson({ system, user, stage: "WEB_EDIT", signal });
+      if (request.diagnosticRepair && request.diagnosticRange) {
+        const { startLine, endLine } = request.diagnosticRange;
+        const data = JSON.parse(user);
+        const only = { ...data, repairRange: { startLine, endLine, original: base.tsx.split(/\r?\n/).slice(startLine - 1, endLine).join("\n") } };
+        const raw = await chatJson({ system, user: JSON.stringify(only), stage: "REPAIR", signal }) as
+          { summary?: unknown; replacement?: unknown };
+        if (!raw || typeof raw.replacement !== "string" || !raw.replacement.trim() || raw.replacement.length > 20_000 ||
+            typeof raw.summary !== "string" || Object.keys(raw).some(key => key !== "summary" && key !== "replacement"))
+          throw new WebOutputError("patch", "请返回完整的单个 TSX 修复区间，不输出相互重叠的修改");
+        return applyEdits({ summary: raw.summary, edits: [{ file: "tsx", startLine, endLine,
+          lines: raw.replacement.replace(/\r\n/g, "\n").split("\n") }] }, base, true);
+      }
+      const patch = await chatJson({ system, user, stage: request.diagnosticRepair ? "REPAIR" : "WEB_EDIT", signal });
       if (mixed) return applyMixedEdits(patch, base, byLine);
       return styleOnly ? applyStyles(patch, base) : applyEdits(patch, base, byLine);
     }

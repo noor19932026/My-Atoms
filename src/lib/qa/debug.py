@@ -8,7 +8,8 @@ from decimal import Decimal
 
 from playwright.sync_api import sync_playwright, Error
 from arithmetic import controls, reference
-from debug_motion import point, trajectory
+from debug_motion import point, restarted, settled_entry, trajectory
+from debug_probe import Probe, ReactErrors
 from debug_records import Sandbox, URL
 
 ALIASES = {
@@ -18,7 +19,7 @@ ALIASES = {
 }
 NAMES = {"changed": "目标内容变化", "stable": "保持稳定", "progress": "连续变化至少两次",
          "equals": "精确匹配", "contains": "包含预期内容", "visible": "目标可见", "hidden": "目标隐藏",
-         "count": "数量匹配", "motion": "目标持续位移", "direction": "位移方向匹配",
+         "count": "数量匹配", "motion": "目标持续位移", "direction": "位移方向匹配", "restarted": "返回初始位置后重新运动",
          "persisted": "页面与临时库均已读回", "absent": "已存值从页面与临时库移除", "noError": "没有运行异常"}
 NUM = re.compile(r"[-+]?\d{1,12}(?:\.\d{1,8})?")
 UNSURE = "无法唯一定位目标或证据不足"
@@ -34,6 +35,8 @@ def output(check, passed, actual, detail=""):
     value = check.get("expected", "")
     if (NUM.fullmatch(value) and len(value) < 10) or value in ("up", "down", "left", "right"):
         expected += " " + value
+    if value == "turn" and check["assert"] == "direction":
+        expected = "根据操作前轨迹实际转向"
     return dict(id=check["id"], status=status, expected=expected, actual=actual,
                 detail=detail or (UNSURE if passed is None else "来自当前隔离预览"))
 
@@ -133,20 +136,26 @@ def apply(page, step, sandbox, saved):
     page.wait_for_timeout(130 if sandbox.payload.get("pid") else 32)
 
 
-def timed(page, checks, duration, started):
+def timed(page, checks, duration, started, targets=(), scene_entry=False):
     # 同一动作的所有断言共享同一条时间轴，不能因增加检查项让时钟额外前进。
     tasks = {}
     for c in checks:
         key, target = c["assert"], c["target"]
-        if key in ("progress", "stable", "motion", "direction") or (key == "changed" and target == "@canvas"):
-            visual = key in ("motion", "direction") or target == "@canvas" or (key == "stable" and target in started)
+        if key in ("progress", "stable", "motion", "direction", "restarted") or (key == "changed" and target == "@canvas"):
+            visual = key in ("motion", "direction", "restarted") or target == "@canvas" or (key == "stable" and target in started)
             tasks[(target, visual)] = []
+    if duration:
+        for target in targets:
+            tasks.setdefault((target, True), [])
     if not tasks:
         if duration:
             page.clock.run_for(duration)
         return tasks
     window = duration or (2400 if any(c["assert"] == "progress" for c in checks) else 1000)
-    n = max(4, min(16, math.ceil(window / 120)))
+    # 不额外消耗短命应用的可操作窗口。显式等待与稳定性检查仍观察足额时长。
+    adaptive = (not duration and any(c["assert"] in ("motion", "direction") for c in checks)
+                and not any(c["assert"] in ("stable", "progress", "changed") for c in checks))
+    n = max(4, min(16, math.ceil(window / (64 if adaptive else 120))))
     previous = 0
     for i in range(n+1):
         at = round(window * i / n)
@@ -158,10 +167,18 @@ def timed(page, checks, duration, started):
                 values.append(snapshot(page, target, visual))
             except (Error, ValueError):
                 values.append(None)
+        if adaptive and i >= 4 and all((observed := trajectory(settled_entry(values) if scene_entry else values, startup=True)) and
+                                       observed[0] in ("up", "down", "left", "right")
+                                       for values in tasks.values()):
+            break
+    if scene_entry:
+        for coordinate, values in tasks.items():
+            if coordinate[1] and not trajectory(values, startup=True):
+                tasks[coordinate] = settled_entry(values)
     return tasks
 
 
-def evaluate(page, check, sandbox, saved, series, started, progressing, before_key):
+def evaluate(page, check, sandbox, saved, series, started, progressing, before_key, sent_turn, history):
     key, target = check["assert"], check["target"]
     expected = check.get("expected", "")
     previous = saved.get(check.get("from"))
@@ -187,6 +204,11 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
     if previous and previous[0] != target:
         return result(None, "前后目标不同")
     points = series.get((target, True))
+    if key == "restarted":
+        if not points or not previous:
+            return result(None, "缺少重开采样")
+        passed, actual = restarted(previous[2], history.get((target, True), []), points)
+        return result(passed, actual)
     if points is not None and key in ("motion", "direction", "stable", "changed"):
         if target == "@page":
             return result(None, "整页位置不能代表单一运动目标")
@@ -196,6 +218,8 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
             return result(None, "没有唯一可连续追踪的对象")
         movement, detail = observed
         if movement == "unchanged":
+            if key == "stable" and target in started:
+                return result(True, detail, "已确认同一画布曾运动，暂停后整个画布保持稳定")
             return result(None if key == "stable" else False, detail, "整帧静止，无法分辨独立对象")
         if key == "stable":
             if target not in started:
@@ -204,6 +228,10 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
         if movement not in ("still", "once"):
             started.add(target)
         if key == "direction":
+            if expected == "turn":
+                expected = sent_turn.get(target)
+                if not expected:
+                    return result(None, detail, "未确认输入前的运动方向，无法验证这次转向")
             if movement in ("mixed", "diagonal", "once"):
                 return result(None, detail, "未形成唯一方向")
             if target in before_key and before_key[target] is None and movement == expected:
@@ -211,6 +239,8 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
             if before_key.get(target) == expected and movement == expected:
                 return result(None, detail, "操作前已沿该方向移动，不能证明输入生效")
             return result(movement == expected, detail, "采样方向 " + movement)
+        if movement == "mixed":
+            return result(None, detail, "位移方向不连续，无法确认稳定轨迹")
         return result(movement not in ("still", "once"), detail)
     if key in ("progress", "stable"):
         samples = series.get((target, False), [])
@@ -269,10 +299,23 @@ def run(browser, payload):
     page.set_default_timeout(1600)
     sandbox = Sandbox(payload)
     context.route("**/*", sandbox.route)
+    evidence = []
+    step_number = 0
+    runtime_failed = False
+
+    def record_exception(frames):
+        nonlocal runtime_failed
+        runtime_failed = True
+        sandbox.errors.add("异常位置 " + ":".join(map(str, frames[0])) if frames else "脚本异常")
+        if payload.get("probe") and len(evidence) < 80:
+            evidence.append({"code": "runtime", "step": step_number, "frames": frames})
+
     def exception(error):
         # 仅保留本轮沙箱产物中的行列，不带源码行、异常正文、外部路径或栈参数。
-        location = re.search(re.escape(URL) + r":(\d{1,7}):(\d{1,7})", error.stack or "")
-        sandbox.errors.add("异常位置 " + ":".join(location.groups()) if location else "脚本异常")
+        stack = (error.stack or "")[:10000].splitlines()[1:]
+        frames = [pos.groups() for line in stack if line.lstrip().startswith("at ")
+                  and (pos := re.search(re.escape(URL) + r":(\d{1,7}):(\d{1,7})\)?\s*$", line))][:8]
+        record_exception([list(map(int, frame)) for frame in frames])
 
     page.on("pageerror", exception)
     page.on("crash", lambda _: sandbox.errors.add("crash"))
@@ -282,30 +325,81 @@ def run(browser, payload):
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     page.clock.install(time=start)
     page.clock.pause_at(start + timedelta(seconds=2))
-    page.goto(URL, wait_until="domcontentloaded", timeout=7000)
-    page.locator("#root > *:visible").first.wait_for()
-    page.wait_for_timeout(160)
+    probe = Probe(page) if payload.get("probe") else None
+    react = ReactErrors(page)
+
+    def collect(step):
+        try:
+            for frames in react.read():
+                record_exception(frames)
+        except Error:
+            pass
+        if probe and len(evidence) < 80:
+            try:
+                evidence.extend(probe.read(step)[:80-len(evidence)])
+            except Error:
+                pass
+    try:
+        page.goto(URL, wait_until="domcontentloaded", timeout=7000)
+        page.locator("#root > *:visible").first.wait_for()
+        page.wait_for_timeout(160)
+    except Error:
+        collect(0)
+        context.close()
+        rows = [
+            output(c, False, "首屏渲染发生运行异常", "加载阶段已捕获浏览器或 React 异常")
+            if runtime_failed and c["assert"] == "noError" else output(c, None, "应用首屏未就绪")
+            for c in payload["checks"]
+        ]
+        return {"checks": rows, "evidence": evidence}
+    collect(0)
     answers, saved, started, progressing, before_key = {}, {}, set(), set(), {}
+    history = {}
+    sent_turn = {}
     checks = payload["checks"]
     for i, step in enumerate(payload["steps"], 1):
+        step_number = i
         group = [c for c in checks if c["after"] == i]
+        directions = {c["target"] for c in checks if c["assert"] == "direction" and c["after"] >= i}
+        duration = step.get("ms", 0) if step["action"] == "wait" else 0
         try:
-            if step["action"] in ("press", "tap"):
-                for target in {c["target"] for c in checks if c["assert"] == "direction" and c["after"] >= i}:
-                    samples = timed(page, [{"assert":"motion", "target":target}], 400, {})
-                    old = trajectory(samples.get((target, True), []))
-                    before_key[target] = old[0] if old else None
+            if step["action"] == "reload":
+                before_key.clear()
+            if step["action"] in ("press", "tap", "click"):
+                for target in directions:
+                    old = trajectory(history.get((target, True), []))
+                    # 启动操作只需证明原位置和后续轨迹。按键和触摸的转向还需既有方向证据。
+                    if old or step["action"] != "click":
+                        before_key[target] = old[0] if old else None
+            if step["action"] == "press" and step.get("value") == "ArrowTurn":
+                turn_targets = [c["target"] for c in group if c["assert"] == "direction" and c.get("expected") == "turn"]
+                if len(turn_targets) != 1:
+                    raise ValueError()
+                heading = before_key.get(turn_targets[0])
+                perpendicular = {"right": "down", "down": "left", "left": "up", "up": "right"}
+                sent_turn[turn_targets[0]] = perpendicular.get(heading)
+                # 原版静止也执行输入，以便复现。候选通过仍须有按键前的真实轨迹。
+                step = {**step, "value": "Arrow" + (perpendicular.get(heading) or "down").capitalize()}
             apply(page, step, sandbox, saved)
-            series = timed(page, group, step.get("ms", 0) if step["action"] == "wait" else 0, started)
+            scene_entry = step["action"] == "click" and any(c["assert"] == "motion" for c in group)
+            series = timed(page, group, duration, started, directions, scene_entry)
         except (ValueError, Error, TypeError, KeyError):
+            collect(i)
             break
         for check in group:
             try:
                 check["after_wait"] = step["action"] == "wait"
-                answers[check["id"]] = evaluate(page, check, sandbox, saved, series, started, progressing, before_key)
+                answers[check["id"]] = evaluate(page, check, sandbox, saved, series, started, progressing,
+                                                before_key, sent_turn, history)
             except (ValueError, Error, TypeError, KeyError):
                 answers[check["id"]] = output(check, None, "未能读取目标")
+        collect(i)
+        # 没有采样的即时操作不推进虚拟时间。等待或采样推进后，未重测的轨迹已过期。
+        if duration or series or step["action"] == "reload":
+            history.clear()
+        history.update(series)
     page.wait_for_timeout(80)
+    collect(step_number)
     if sandbox.errors:
         for check in checks:
             if check["assert"] == "noError" or not any(c["assert"] == "noError" for c in checks):
@@ -319,7 +413,7 @@ def run(browser, payload):
         row = answers.get(c["id"], output(c, None, "操作未完成"))
         row["detail"] = f"第 {c['after']} 步 · " + row["detail"]
         rows.append(row)
-    return rows
+    return {"checks": rows, "evidence": evidence}
 
 
 if __name__ == "__main__":

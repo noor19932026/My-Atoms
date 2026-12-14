@@ -11,7 +11,7 @@ const hooks = registerHooks({resolve(name,ctx,next) {
   if (ctx.parentURL?.includes("/src/lib/") && name.startsWith(".") && !name.endsWith(".ts")) name += ".ts";
   return next(name,ctx);
 }});
-const [{runChecks},{buildWeb,webFiles},{buildProject},{generateApp}] = await Promise.all([
+const [{runChecks,runDebugObservation},{buildWeb,webFiles},{buildProject},{generateApp}] = await Promise.all([
   import("../src/lib/qa/debug.ts"),import("../src/lib/web/build.ts"),import("../src/lib/builder.ts"),import("../src/lib/codegen.ts"),
 ]);
 hooks.deregister();
@@ -62,6 +62,137 @@ return <main><canvas width="300" height="200" ref={ref}/><button onClick={()=>{a
 const movement=plan([wait(550),press("ArrowDown"),wait(640),click("暂停"),observe("@canvas","paused"),wait(600)],
   [check("motion","@canvas",1),check("direction","@canvas",3,"down"),check("stable","@canvas",6,undefined,"paused")]);
 const run=process.argv[2]||"all";
+if(run==="all"||run==="first-paint"){
+  const inspect = plan([click("运行")],[check("visible","运行",1),check("noError","@page",1)]);
+  const source = `export default function App(){
+    const [value]=useState(initial());
+    const period=90;
+    function initial(){return period}
+    return <button onClick={()=>{}}>运行{value ? "" : " "}</button>
+  }`;
+  const fixed=await buildCase("game",source.replace(
+    "const [value]=useState(initial());\n    const period=90;", "const period=90;\n    const [value]=useState(initial());"));
+  const broken=await buildCase("game",source);
+  const noPaint=await buildCase("game","export default function App(){return null}");
+  const native=await buildCase("game",`queueMicrotask(()=>{throw new Error("private-marker")});
+export default function App(){return null}`);
+  for(const [app,expected] of [[fixed,["passed","passed"]],[broken,["needs_review","failed"]],
+    [native,["needs_review","failed"]],[noPaint,["needs_review","needs_review"]]]){
+    const original = JSON.stringify(app.artifact);
+    const plain=await runChecks({...app,plan:inspect});
+    assert.deepEqual(plain.map(item=>item.status),expected,JSON.stringify(plain));
+    const observed=await runDebugObservation({...app,plan:inspect});
+    assert.deepEqual(observed.checks,plain);
+    if(expected[1]==="failed"){
+      assert.ok(observed.evidence.some(item=>item.code==="runtime"&&item.step===0&&
+        item.location?.file==="src/App.tsx"),JSON.stringify(observed));
+    }
+    assert.equal(JSON.stringify(app.artifact),original);
+    assert.ok(!JSON.stringify(observed).includes("private-marker"));
+  }
+  console.log("PASS React 首屏 TDZ、浏览器原生异常、无异常空白和正常基线，保留源码位置与原始产物");
+}
+if(run==="all"||run==="observation"){
+  const game = await buildCase("game", `export default function App(){
+    const canvas=useRef(null), active=useRef(false), turn=useRef(false);
+    const [status,write]=useState("就绪");
+    function start(){
+      if(active.current) return;
+      active.current=true;
+      const start=Date.now();
+      const ctx=canvas.current.getContext("2d");
+      let x=30,y=30;
+      function paint(){
+        ctx.clearRect(0,0,300,240);
+        ctx.fillRect(220,145,6,6);
+        ctx.fillRect(x,y,22,22);
+      }
+      paint();
+      setInterval(()=>{if(turn.current)y+=3;else x+=3;paint()},45);
+      requestAnimationFrame(()=>write("运行中"));
+      window.addEventListener("keydown",e=>{
+        if(e.key==="ArrowDown"&&Date.now()-start<250){turn.current=true;write("已转向")}
+      });
+    }
+    return <main><canvas ref={canvas} width="300" height="240"/>
+      <button onClick={start}>运行</button><output>{status}</output>
+      <button onClick={()=>{throw new Error("private-marker")}}>异常</button></main>
+  }`);
+  const timing=plan([click("运行"),wait(180),press("ArrowDown"),wait(540)],
+    [check("motion","@canvas",2),check("direction","@canvas",4,"down"),check("equals","@output",4,"已转向")]);
+  const plain=await runChecks({...game,plan:timing});
+  assert.deepEqual(plain.map(x=>x.status),["passed","passed","passed"],JSON.stringify(plain));
+  const observed=await runDebugObservation({...game,plan:timing});
+  assert.deepEqual(observed.checks,plain,"诊断探针不得推进时钟或改变轨迹判定");
+  const consecutive=plan([click("运行"),wait(180),press("ArrowRight"),press("ArrowDown"),wait(540)],
+    [check("motion","@canvas",2),check("direction","@canvas",5,"down")]);
+  const next=await runDebugObservation({...game,plan:consecutive});
+  assert.deepEqual(next.checks.map(row=>row.status),["passed","passed"],JSON.stringify(next));
+  assert.ok(next.evidence.some(row=>row.code==="input"&&row.step===3));
+  assert.ok(next.evidence.some(row=>row.code==="input"&&row.step===4));
+  const expired=plan([click("运行"),wait(180),observe("@output","prior"),press("ArrowRight"),press("ArrowDown"),wait(540)],
+    [check("motion","@canvas",2),check("stable","@output",4,undefined,"prior"),check("direction","@canvas",6,"down")]);
+  const generous=await buildCase("game",game.spec.web.tsx.replace("Date.now()-start<250","Date.now()-start<1500"));
+  const stale=await runChecks({...generous,plan:expired});
+  assert.equal(stale[2].status,"needs_review",JSON.stringify(stale));
+  assert.match(stale[2].detail,/输入前无法确认目标方向/);
+  console.log("PASS 连续按键保存同一虚拟时刻的轨迹，时钟推进后拒绝沿用未重新采样的方向");
+  for(const code of ["input","frame","timer","draw","dom"]) {
+    assert.ok(observed.evidence.some(row=>row.code===code&&row.step>0),code+JSON.stringify(observed));
+  }
+  assert.ok(observed.evidence.some(row=>row.code==="input"&&row.step===3));
+  const broken=await runDebugObservation({...game,plan:plan([click("异常")],[check("noError","@page",1)])});
+  assert.equal(broken.checks[0].status,"failed");
+  assert.ok(broken.evidence.some(row=>row.code==="runtime"&&row.step===1&&row.location?.file==="src/App.tsx"),JSON.stringify(broken));
+  assert.ok(!JSON.stringify(broken).includes("private-marker"));
+  console.log("PASS 静态干扰下追踪较大目标、及时输入、探针与原断言一致及运行错误定位");
+  const random=await buildCase("game",scene().replace("if(dy)y+=4;else x+=4","x=20+Math.random()*90;y=20+Math.random()*90"));
+  await verify("随机跳变不能作为运动轨迹",random,plan([wait(900)],[check("motion","@canvas",1)]),["needs_review"]);
+}
+if(run==="all"||run==="turn"){
+  const shuttle = (mode) => `export default function App(){
+    const ref=useRef(null),state=useRef({x:26,y:22,down:false,active:false,started:0});
+    function begin(){Object.assign(state.current,{x:26,y:22,down:false,active:true,started:Date.now()})}
+    useEffect(()=>{
+      const ctx=ref.current.getContext("2d"), p=state.current;
+      const key=e=>{if(e.key==="ArrowDown"&&p.active&&Date.now()-p.started<${mode==="relocate"?620:340}&&${mode!=="ignore"})p.down=true};
+      function draw(){
+        if(p.active&&${mode!=="still"}&&(${mode!=="relocate"}||Date.now()-p.started>=145))p.down?p.y+=5:p.x+=5;
+        ctx.clearRect(0,0,360,220);ctx.fillStyle="#3d7";ctx.fillRect(p.x,p.y,20,20);
+        ctx.fillStyle="#a21";ctx.fillRect(${mode==="noise"?"270-p.x":mode==="relocate"?"p.x===26&&p.y===22?270:230":"230"},138,19,18);
+      }
+      draw();const t=setInterval(draw,55);window.addEventListener("keydown",key);
+      return ()=>{clearInterval(t);window.removeEventListener("keydown",key)};
+    },[]);
+    return <main><canvas ref={ref} width={360} height={220}/><button onClick={begin}>运行</button>
+      <button onClick={()=>state.current.active=false}>暂停</button><button onClick={()=>state.current.active=true}>继续</button>
+      <button onClick={${mode==="no-reset"?"()=>{}":"begin"}}>重置</button></main>
+  }`;
+  const steps = [observe("@canvas","initial"),click("运行"),press("ArrowTurn"),click("暂停"),observe("@canvas","paused"),
+    wait(620),click("继续"),click("重置")];
+  const checks = [check("motion","@canvas",2),check("direction","@canvas",3,"turn"),
+    check("stable","@canvas",6,undefined,"paused"),check("motion","@canvas",7),
+    check("restarted","@canvas",8,undefined,"initial"),check("noError","@page",8)];
+  const adaptive = plan(steps, checks);
+  await verify("同等尺寸静物不挡运动检测，及时转向并保留暂停继续与重置",await buildCase("general",shuttle("ok")),
+    adaptive,["passed","passed","passed","passed","passed","passed"]);
+  await verify("启动时静物一次重新布局，随后仍能追踪同一移动目标",await buildCase("general",shuttle("relocate")),
+    adaptive,["passed","passed","passed","passed","passed","passed"]);
+  await verify("原稿持续静止，不能通过启动、输入或恢复检查",await buildCase("general",shuttle("still")),
+    adaptive,["failed","failed","needs_review","failed","needs_review","passed"]);
+  const noReset=await runChecks({...await buildCase("general",shuttle("no-reset")),plan:adaptive});
+  assert.equal(noReset[3].status,"passed");
+  assert.equal(noReset[4].status,"failed","持续运动不能冒充返回初始位置");
+  const ignored=await runChecks({...await buildCase("general",shuttle("ignore")),plan:adaptive});
+  assert.equal(ignored[0].status,"passed");
+  assert.equal(ignored[1].status,"failed");
+  const noisy=await runChecks({...await buildCase("general",shuttle("noise")),plan:adaptive});
+  assert.equal(noisy[0].status,"needs_review");
+  assert.notEqual(noisy[1].status,"passed");
+  const detached=plan([press("ArrowTurn")],[check("direction","@canvas",1,"turn")]);
+  await verify("没有前置真实运动的转向计划被拒绝",await buildCase("general",shuttle("ok")),
+    detached,["needs_review"]);
+}
 if (run==="all"||run==="startup") {
   const delayed = (period, draw="", pause="") => `export default function App(){
     const ref=useRef(null), timer=useRef(null);

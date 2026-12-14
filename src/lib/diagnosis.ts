@@ -56,3 +56,26 @@ export function previewFinding(status: number, version: string, reason?: string)
   if (hint) item.action = hint;
   return item;
 }
+
+const coordinates = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0 && n <= 2_000_000;
+
+// 仅保存预览报告的分类和当前版本中可核对的位置。日志文本、调用参数和函数名无需上报。
+export function previewRuntimeFinding(version: string, kind: unknown, frames: unknown, files: Record<string, string>) {
+  if (kind !== "runtime" && kind !== "rejection" && kind !== "console" && kind !== "request") return null;
+  if (!Array.isArray(frames) || frames.length > 10) return null;
+  const labels = { runtime: "脚本异常", rejection: "未处理的异步异常", console: "错误级别日志", request: "数据请求异常" };
+  const frame = frames.find(f => {
+    if (!f || typeof f.file !== "string" || f.file.length > 160 || !/^src\/(?:[\w-]+\/)*[\w-]+\.(tsx?|css)$/.test(f.file) ||
+        !Object.hasOwn(files, f.file) || !coordinates(f.line) || !coordinates(f.column)) return false;
+    const source = files[f.file].split("\n")[f.line - 1];
+    return source !== undefined && f.column <= source.length + 1;
+  });
+  const location = frame && frame.file + " 第 " + frame.line + " 行，第 " + frame.column + " 列";
+  const item = finding("runtime", "预览", "预览日志报告 · " + labels[kind] + (location ? " · " + location : ""), version);
+  return item;
+}
+
+export function previewRequiredHint(item: Diagnostic) {
+  return item.stage === "预览" && item.code === "invalid" && item.evidence === "预览数据请求返回 HTTP 400" &&
+    item.action === validationHints.get("required");
+}

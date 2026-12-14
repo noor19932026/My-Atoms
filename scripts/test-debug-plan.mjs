@@ -102,6 +102,48 @@ assert.throws(()=>verifySuggestion(write,"保存后找不到记录",false),/临�
 assert.throws(()=>verifySuggestion(raw,"操作后目标静止",false),/连续变化/);
 console.log("PASS 冻结前补足采样基线、显式方向和真实读回，不接受弱化的复测");
 
+const resumePlan = { goal:"开始计时并保留继续操作",viewport:"desktop",
+  steps:[{action:"click",target:"开始"},{action:"click",target:"继续计时"}],
+  checks:[check("progress","@output","goal",1), { ...check("progress","@output","regression",2), id:"resumeAfterPause" }] };
+const linkedControls = `function View(){return <><button onClick={toggle}>{paused?'继续':'暂停'}</button>
+  {paused&&<button onClick={toggle}>继续计时</button>}</>}`;
+const fixedSequence = verifySuggestion(resumePlan,"开始后持续计时",false,linkedControls);
+assert.deepEqual(fixedSequence.steps.map(s => s.target), ["开始","暂停","继续计时"]);
+assert.equal(fixedSequence.checks.find(c=>c.id==="resumeAfterPause").after,3);
+assert.ok(validPlan(fixedSequence));
+const unrelated = linkedControls.replace("onClick={toggle}>继续计时","onClick={another}>继续计时");
+assert.deepEqual(verifySuggestion(resumePlan,"开始后持续计时",false,unrelated).steps.map(s=>s.target),["开始","继续计时"]);
+console.log("PASS 调试计划仅为已关联的继续控件补齐暂停前置操作");
+const displayReset = { goal:"核对重新开始",viewport:"desktop",
+  steps:[{action:"click",target:"开始"},{action:"click",target:"重置"}],
+  checks:[check("progress","@output","goal",1),
+    { ...check("persisted","@page","regression",2,"得分: 0"),title:"重置后显示得分" }] };
+assert.equal(verifySuggestion(displayReset,"保留重置效果",false,linkedControls).checks[1].assert,"contains");
+assert.throws(()=>verifySuggestion(displayReset,"重置后检查数据库",false,linkedControls),/临时数据/);
+console.log("PASS Web 验收只纠正可确定为显示的回归条件，真实存储诉求继续拒绝");
+const angles = { goal:"验证轨迹和转向",viewport:"desktop",
+  steps:[{action:"click",target:"运行"},{action:"press",target:"@page",value:"ArrowRight"},
+    {action:"press",target:"@page",value:"ArrowDown"},{action:"click",target:"重置"}],
+  checks:[check("motion","@canvas","goal",1),check("direction","@canvas","goal",2,"right"),
+    {...check("direction","@canvas","goal",3,"down"),id:"second"}, {...check("motion","@canvas","regression",4),id:"reset"}] };
+const adaptive = verifySuggestion(angles,"点击运行时静止，方向键也没反应",false,linkedControls);
+assert.deepEqual(adaptive.steps.map(s=>s.value||s.target), ["运行","ArrowTurn","重置"]);
+assert.equal(adaptive.checks.find(c=>c.id==="direction").expected,"turn");
+assert.equal(adaptive.checks.find(c=>c.id==="reset").after,3);
+assert.ok(validPlan(adaptive));
+assert.equal(verifySuggestion(angles,"按向右键应向右移动",false,linkedControls).steps[1].value,"ArrowRight");
+assert.throws(()=>validatePlan({goal:"缺少初始轨迹",viewport:"desktop",
+  steps:[{action:"press",target:"@page",value:"ArrowTurn"}], checks:[check("direction","@canvas","goal",1,"turn")]}),/转向/);
+console.log("PASS 未指定具体方向时从已观测轨迹发起转向，并保留用户明确要求的按键");
+const motionControls = linkedControls.replace("</>","<button onClick={restart}>重置</button></>");
+const expanded = verifySuggestion(angles,"点击运行时静止，方向键没反应。保留暂停、继续与重置。",false,motionControls);
+assert.deepEqual(expanded.steps.map(s=>s.value||s.target||s.action),
+  ["@canvas","运行","ArrowTurn","暂停","@canvas","wait","继续计时","重置"]);
+assert.deepEqual(expanded.checks.map(c=>c.assert),["motion","direction","stable","motion","restarted","noError"]);
+assert.equal(expanded.checks[4].from,"initial_scene");
+assert.ok(validPlan(expanded));
+console.log("PASS 保留已有暂停、继续和重置时，按真实控件补齐独立的回归操作");
+
 const project = { id: "local", slug: "local", spec: null, status: "draft", name: "校验", prompt: "计算",
   createdAt: Date.now(), updatedAt: Date.now() };
 const run = { id: store.uid("run_"), projectId: project.id, prompt: project.prompt, mode: "create",

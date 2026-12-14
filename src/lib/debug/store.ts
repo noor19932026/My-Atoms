@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import * as core from "../store";
 import type { Project } from "../types";
-import type { DebugJob } from "./types";
+import type { DebugDiagnosis, DebugJob } from "./types";
 
 export type Scope = { pid: string; owner: string };
 export type Command = { requestId: string; prompt: string; baseVersionId: string; mode: "repair" | "reproduce"; issueId?: string };
@@ -114,6 +114,37 @@ export function previousIssues(scope: Scope, project: Project) {
   });
 }
 
+export function currentDiagnosis(scope: Scope, baseVersionId: string, prompt: string): DebugDiagnosis | null {
+  if (!/原因|为什么|为何|怎么回事|排查|诊断|上次|刚才|失败|没修好|复测|故障|报错|不动|没反应|没有反应/.test(prompt))
+    return null;
+  return core.debugTransaction(sql => {
+    if (core.ownedProject(scope.owner, scope.pid)?.draftVersionId !== baseVersionId) return null;
+    const rows = sql.prepare("SELECT id,body FROM debug_jobs WHERE pid=? AND owner=? ORDER BY rowid DESC LIMIT 20")
+      .all(scope.pid, scope.owner);
+    const words = (s: string) => {
+      const parts = s.toLowerCase().match(/[\p{Script=Han}]{2,}|[a-z\d]{3,}/gu) ?? [];
+      return new Set(parts.flatMap(v => /^[a-z\d]/.test(v) ? [v] :
+        Array.from({ length: v.length - 1 }, (_, i) => v.slice(i, i + 2))));
+    };
+    const ignored = new Set(["原因", "什么", "为什么", "为什", "怎么", "刚才", "上次", "这个", "问题", "失败", "修复", "复测", "诊断", "故障", "排查", "当前", "还是", "没有"]);
+    const asked = [...words(prompt)].filter(w => !ignored.has(w));
+    const refers = /^(?:那|它|这个|这里)?(?:刚才|上次|本次|之前|调试|复测)|为什么(?:还是|没修好)|失败的原因/.test(prompt);
+    let best: { diagnosis: DebugDiagnosis; score: number } | undefined;
+    for (const row of rows) {
+      let job: DebugJob | null;
+      try { job = decode(row); } catch { continue; }
+      if (!job?.diagnosis || job.baseVersionId !== baseVersionId || !job.finishedAt ||
+          ["cancelled", "superseded"].includes(job.status)) continue;
+      const corpus = words(job.prompt + " " + (job.plan?.goal ?? "") + " " +
+        job.diagnosis.findings.map(f => f.summary).join(" "));
+      const score = asked.filter(w => corpus.has(w)).length;
+      if ((score >= 2 || (refers && !best)) && (!best || score > best.score))
+        best = { diagnosis: job.diagnosis, score };
+    }
+    return best?.diagnosis ?? null;
+  });
+}
+
 export function enqueue(scope: Scope, cmd: Command, prompt: string, issueId?: string): { job: DebugJob; ticket?: Ticket } {
   return core.debugTransaction((sql, acquire) => {
     const { pid, owner } = scope;
@@ -149,7 +180,7 @@ export function enqueue(scope: Scope, cmd: Command, prompt: string, issueId?: st
 }
 
 // 心跳、模型计数及进度均在同一个版本/授权/租约围栏内完成。
-export function checkpoint(ticket: Ticket, job?: DebugJob, call?: "plan" | "repair") {
+export function checkpoint(ticket: Ticket, job?: DebugJob, call?: "plan" | "replan" | "diagnosis" | "repair") {
   const { owner, pid, id, preparation, deadline } = ticket;
   const saved = core.debugTransaction((sql, _, reserve) => {
     const now = Date.now();
@@ -159,7 +190,8 @@ export function checkpoint(ticket: Ticket, job?: DebugJob, call?: "plan" | "repa
     if (!row) return false;
     if (job && (job.id !== id || job.baseVersionId !== decode(row)?.baseVersionId)) return false;
     if (call) {
-      if (Number(row.calls) >= (call === "plan" ? 1 : 1 + limits().repairs) || (call === "repair" && !limits().repairs))
+      if (Number(row.calls) >= (call === "plan" ? 1 : 3 + limits().repairs) ||
+          (call === "repair" && !limits().repairs))
         throw new DebugError(409, "已达到本次调试的调用预算。");
       const error = reserve(owner, true, preparation);
       if (error) throw new DebugError(429, error);

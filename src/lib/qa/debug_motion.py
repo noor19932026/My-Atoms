@@ -50,7 +50,7 @@ SAMPLE = """el => {
     mask[n]= Math.abs(px[i]-px[bg])+Math.abs(px[i+1]-px[bg+1])+
              Math.abs(px[i+2]-px[bg+2])+Math.abs(px[i+3]-px[bg+3]) > 72;
   }
-  let object=null;
+  const objects=[];
   for(let start=0;start<mask.length;start++){
     if(!mask[start]) continue;
     const todo=[start]; mask[start]=0;
@@ -64,13 +64,20 @@ SAMPLE = """el => {
     }
     const dx=r-l+1,dy=b-t+1;
     if(todo.length<5) continue;
-    if(object || dx<2 || dy<2 || dx>w*0.65 || dy>h*0.65 ||
+    if(objects.length>=8 || dx<2 || dy<2 || dx>w*0.65 || dy>h*0.65 ||
        todo.length<dx*dy*0.23 || dx*dy>w*h*0.24) return ambiguous();
-    object=[(l+r+1)/2/w*box.width,(t+b+1)/2/h*box.height,
-      dx/w*box.width,dy/h*box.height,todo.length];
+    objects.push([(l+r+1)/2/w*box.width,(t+b+1)/2/h*box.height,
+      dx/w*box.width,dy/h*box.height,todo.length]);
   }
-  return object || ambiguous();
+  if(objects.length===1) return objects[0];
+  if(!objects.length) return ambiguous();
+  return {...ambiguous(), objects};
 }"""
+
+
+def valid_point(p):
+    return isinstance(p, list) and len(p) in (4, 5) and all(
+        isinstance(v, (int, float)) and math.isfinite(v) and abs(v) < 100000 for v in p)
 
 
 def point(locator):
@@ -79,11 +86,81 @@ def point(locator):
         return BLANK
     if isinstance(p, dict) and isinstance(p.get("frame"), list) and len(p["frame"]) == 3:
         return p
-    if not isinstance(p, list) or len(p) not in (4, 5):
+    return p if valid_point(p) else None
+
+
+def foreground(points):
+    # 先找持续不变的部件，再检查剩下的是否只有一个可信目标。
+    # 只识别有限场景，不根据大小猜测多个同时运动的对象。
+    frames = []
+    for frame in points:
+        objects = frame.get("objects", []) if isinstance(frame, dict) else []
+        if len(objects) < 2 or not all(valid_point(p) and len(p) == 5 for p in objects):
+            return None
+        frames.append({tuple(p) for p in objects})
+    still = set.intersection(*frames)
+    if not still:
         return None
-    if not all(isinstance(v, (int, float)) and math.isfinite(v) and abs(v) < 100000 for v in p):
-        return None
-    return p
+    chosen = []
+    for frame in frames:
+        active = frame - still
+        if len(active) != 1:
+            return None
+        selected = next(iter(active))
+        if selected[4] < max(p[4] for p in still) * 0.5:
+            return None  # 小装饰的活动不能替代场景中主要目标的位移。
+        chosen.append(list(selected))
+    return chosen
+
+
+def track(points):
+    if any(isinstance(p, dict) for p in points):
+        return foreground(points)
+    return points if points and all(valid_point(p) for p in points) else None
+
+
+def settled_entry(points):
+    """忽略点击后一次性的场景换挡，要求旧场景短暂静止且新场景随后的轨迹连续。"""
+    if len(points) < 7 or not isinstance(points[0], dict) or not points[0].get("objects"):
+        return points
+    for offset in range(2, min(5, len(points) - 4)):
+        if not all(p == points[0] for p in points[:offset]):
+            break
+        suffix = points[offset:]
+        observed = trajectory(suffix)
+        if observed and observed[0] in ("up", "down", "left", "right"):
+            return suffix
+    return points
+
+
+def restarted(initial, previous, samples):
+    """核对先前确有位移、重开接近初始位置且恢复运行。仅比较几何量。"""
+    origin = initial.get("objects", []) if isinstance(initial, dict) else [initial]
+    origin = [p for p in origin if valid_point(p)]
+    old = track(previous)
+    old_motion = trajectory(previous, startup=True)
+    headings = ("up", "down", "left", "right")
+    if not origin or not old or not old_motion or old_motion[0] not in headings:
+        return None, "缺少初始位置或重开前的稳定轨迹"
+    reliable = False
+    for offset in range(min(5, len(samples) - 3)):
+        window = samples[offset:]
+        motion = trajectory(window)
+        new = track(window)
+        if not new or not motion or motion[0] not in headings:
+            continue
+        reliable = True
+        first = new[0]
+        steps = sorted(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(new, new[1:])
+                       if math.hypot(b[0] - a[0], b[1] - a[1]) >= 1)
+        one_step = steps[len(steps) // 2] if steps else 0
+        # 某些应用重开时先执行一次更新才第一次绘制。只容许实测的一次步长。
+        radius = max(6, min(44, max(max(first[2:4]) * 0.9, one_step * 1.1)))
+        near = [q for q in origin if all(0.6 * q[i] <= first[i] <= 1.6 * q[i] for i in (2, 3)) and
+                math.hypot(first[0] - q[0], first[1] - q[1]) <= radius]
+        if len(near) == 1 and math.hypot(old[-1][0] - near[0][0], old[-1][1] - near[0][1]) > radius * 1.6:
+            return True, "重开前已离开初始位置，重开后返回初始位置附近并重新移动"
+    return (False, "重开后虽有运动，未观测到目标返回初始位置") if reliable else (None, "重开后没有唯一可核对的运动轨迹")
 
 
 def trajectory(points, *, startup=False):
@@ -102,7 +179,9 @@ def trajectory(points, *, startup=False):
     if any(isinstance(p, dict) for p in points):
         if all(p == points[0] for p in points):
             return "unchanged", f"{len(points)} 次完整画布采样均相同，未观测到任何位移"
-        return None
+        points = foreground(points)
+        if not points:
+            return None
     if any(len(p) != len(points[0]) for p in points):
         return None
     for i in range(2, len(points[0])):
@@ -125,6 +204,9 @@ def trajectory(points, *, startup=False):
         return "still", detail
     if len(changes) < 2:
         return "once", detail
+    lengths = [math.hypot(*delta) for delta in changes]
+    if max(lengths) > 4 * sorted(lengths)[len(lengths) // 2]:
+        return None
     directions = []
     for dx, dy in changes:
         if abs(dx) > abs(dy)*1.4:

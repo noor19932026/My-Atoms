@@ -6,6 +6,7 @@ import * as store from "../store";
 import { buildWeb, describeBuildFailure, webFiles } from "./build";
 import { needsService, offlineHint, serviceHint } from "./intent";
 import { WebFailure, WebOutputError, needsMobileCheck, writeWeb } from "./model";
+import type { RepairRange } from "../debug/repair-scope";
 import { candidateCalculation, checkEditCandidate } from "../qa/service";
 import { behaviorIntent, changeClauses } from "./change-intent";
 import { gameAudioIntent, gameEffects } from "./directions/game";
@@ -126,13 +127,15 @@ export async function verifyCandidate(previous: WebContent, web: WebContent, pro
   return { ...web, summary: pending.join("和") + "待人工复测。" + (detail || "请在预览中核对本次修改。") };
 }
 
-// 调试每轮只申请一次模型补丁。始终从原草稿出发，由外层依据浏览器证据决定是否再试。
-export async function debugWeb(project: Project, instruction: string, prompt: string, signal: AbortSignal) {
+// 每轮只申请一次真实补丁。编辑基准可以是已核验部分行为的隔离候选。
+export async function debugWeb(project: Project, instruction: string, prompt: string, signal: AbortSignal,
+  working?: WebContent, range?: RepairRange) {
   const previous = project.spec?.web;
   if (!previous || !llmEnabled()) throw new WebFailure(offlineHint);
   const memory = projectContext(project, prompt);
   signal.throwIfAborted();
-  const web = await writeWeb({ kind: previous.kind, prompt: instruction, memory, previous }, undefined, signal);
+  const web = await writeWeb({ kind: previous.kind, prompt: instruction, memory, previous,
+    diagnosticRepair: true, diagnosticBase: working, diagnosticRange: range }, undefined, signal);
   signal.throwIfAborted();
   return definition(web);
 }

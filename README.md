@@ -131,7 +131,7 @@ npm run test:m1
 npm run test:m1 -- --browser
 ```
 
-上述离线命令检查配置、无模型拒绝、事务、编译与历史版本兼容性。真实模型脚本为 `scripts/test-live-game.py`、`scripts/test-live-site.py`、`scripts/test-live-tool.py` 和 `scripts/test-live-general.py`。仅在明确授权时使用 `--live`，它们按生产环境配置读取预期模型名并消耗模型额度。请确保本机隔离服务使用相同的配置、独立端口和数据目录。单独运行脚本时，测试地址、截图目录等参数在终端设置。参见[迁移与 P0 验收记录](docs/p0.md)。
+上述离线命令检查配置、无模型拒绝、事务、编译与历史版本兼容性。真实模型脚本为 `scripts/test-live-game.py`、`scripts/test-live-site.py`、`scripts/test-live-tool.py` 和 `scripts/test-live-general.py`。本地隔离调试和验收可以用 `--live` 调用已配置的 qwen-plus，无需再次确认授权。真实调用会消耗额度，请使用独立端口和数据目录。正式环境操作另按对应规范执行。单独运行脚本时，测试地址、截图目录等参数在终端设置。参见[迁移与 P0 验收记录](docs/p0.md)。
 
 真实模型测试需单独运行启用模型的本机服务，使用临时数据目录和 `ATOMS_BASE_URL` 指向该服务。执行 `node scripts/test-web-ai.mjs` 创建未预置的应用，提出修改、确认并发布到本机。可通过 `WEB_TEST_CREATE` 和 `WEB_TEST_EDIT` 指定用例。运行 `python -X utf8 scripts/test-web-ai-browser.py` 可从首页验证真实计数逻辑修改和独立访客。数据应用用 `node scripts/test-ai.mjs` 和 `node scripts/test-tolerance.mjs`。这些脚本会调用模型和写入测试项目。
 

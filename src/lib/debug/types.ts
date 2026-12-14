@@ -11,7 +11,7 @@ export type Check = {
   id: string;
   title: string;
   assert: "changed" | "stable" | "progress" | "equals" | "contains" | "visible" | "hidden" |
-    "count" | "motion" | "direction" | "persisted" | "absent" | "noError";
+    "count" | "motion" | "direction" | "restarted" | "persisted" | "absent" | "noError";
   target: string;
   from?: string;
   expected?: string;
@@ -36,6 +36,29 @@ export type Observation = {
   detail: string;
 };
 
+export type DebugEvidence = {
+  id: string;
+  source: "feedback" | "preview" | "service" | "source" | "browser" | "verification";
+  summary: string;
+  code?: string;
+  location?: { file: string; line: number; column?: number };
+  step?: number;
+  ts?: number;
+};
+
+export type DebugFinding = {
+  status: "confirmed" | "suspected" | "insufficient";
+  summary: string;
+  evidenceIds: string[];
+};
+
+export type DebugDiagnosis = {
+  reproduction: "reproduced" | "not_reproduced" | "unverified";
+  evidence: DebugEvidence[];
+  findings: DebugFinding[];
+  next?: string;
+};
+
 export type DebugAttempt = {
   round: number;
   cause: string;
@@ -43,6 +66,9 @@ export type DebugAttempt = {
   result: string;
   checks: Observation[];
   digest?: string;
+  evidence?: DebugEvidence[];
+  // 仅服务端调试记忆读取。HTTP 层移除源码差异。
+  diff?: string[];
 };
 
 export type DebugJob = {
@@ -55,6 +81,7 @@ export type DebugJob = {
   message: string;
   plan?: DebugPlan;
   baseline?: Observation[];
+  diagnosis?: DebugDiagnosis;
   attempts: DebugAttempt[];
   proposalId?: string;
   versionId?: string;

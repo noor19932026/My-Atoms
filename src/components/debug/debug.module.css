@@ -48,3 +48,10 @@
   :global(.composer-row):has(.select) { flex-wrap: wrap; gap: 4px; }
   :global(.chat-box):has(.select) { display: grid; grid-template-columns: minmax(0,1fr); }
 }
+.diagnosis { margin: 10px 0; padding: 10px 12px; border: 1px solid #dee5f2; border-radius: 10px; background: #f8faff; }
+.diagnosis [data-reproduction="unverified"] { color: #89510e; }
+.findings, .evidence { list-style: none; margin: 6px 0; padding: 0; }
+.findings li, .evidence li { padding: 5px 0; }
+.evidence li + li { border-top: 1px solid #e0e7f3; }
+.evidence code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.evidence button, .diagnosis > button { margin: 5px 0 1px; max-width: 100%; text-align: start; }

@@ -1,6 +1,6 @@
 import { accessProject, author } from "@/lib/session";
 import { capabilityLimit, decide } from "@/lib/dialogue";
-import { answerQuestion } from "@/lib/chat/answer";
+import { answerDebugDiagnosis, answerQuestion } from "@/lib/chat/answer";
 import { capabilityReply } from "@/lib/chat/capabilities";
 import { llmEnabled, llmModel } from "@/lib/llm";
 import { discussChange } from "@/lib/design/iteration";
@@ -96,6 +96,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     if (last && !last.finishedAt) store.expireRun(last.id);
     if (discuss || replyTo) return await discussEdit(project, prompt, last, replyTo);
     const capability = capabilityReply(prompt, project.spec ? project.spec.web?.kind ?? "data" : undefined);
+    if (project.spec && !capability) {
+      const diagnosis = answerDebugDiagnosis(project, prompt, await author());
+      if (diagnosis) return diagnosis;
+    }
     if (body.debug && project.spec && !capability) {
       const result = await detectDebug(project, body, prompt);
       if (result) return result;

@@ -6,6 +6,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodePane from "./CodePane";
 import PreviewPane from "./PreviewPane";
 import DebugCard, { DebugMode } from "./debug/DebugCard";
+import { diagnosisQuestion } from "./debug/Diagnosis";
+import { isDiagnosisQuestion } from "@/lib/chat/diagnosis";
+import { classifyIssue } from "@/lib/debug/intent";
+import type { DebugEvidence } from "@/lib/debug/types";
 import { useDebug, type Mode } from "./debug/useDebug";
 import { usePreviewLogs } from "./usePreviewLogs";
 import type { RuntimeFrame, RuntimeLog } from "@/lib/preview-log";
@@ -74,7 +78,8 @@ export default function Workspace(props: {
   const [diagnostics, setDiagnostics] = useState(props.initialDiagnostics);
   const logScope = capabilities.diagnostics && project.draftVersionId ? project.id + ":" + project.draftVersionId : undefined;
   const { logs, addLog, clearLogs } = usePreviewLogs(logScope);
-  const [location, setLocation] = useState<{ scope?: string; frame: RuntimeFrame }>();
+  const sentPreviewEvidence = useRef({ scope: logScope, keys: new Set<string>() });
+  const [location, setLocation] = useState<{ scope?: string; frame: RuntimeFrame; jump?: number }>();
   const [recheck, setRecheck] = useState(false);
   const [from, setFrom] = useState<string>();
   const [reload, setReload] = useState(0);
@@ -189,11 +194,20 @@ export default function Workspace(props: {
 
   const debug = useDebug(projectUrl, project.draftVersionId, refresh);
   const locked = busy || running || debug.busy;
-  const canSend = props.modelEnabled && !locked && !!draft.message && draft.message.length <= 4000 &&
+  const askingDiagnosis = !!debug.job?.diagnosis && debug.job.baseVersionId === project.draftVersionId &&
+    draft.message === diagnosisQuestion && debugMode === "auto" && !manual;
+  const canSend = (props.modelEnabled || askingDiagnosis) && !locked && !!draft.message && draft.message.length <= 4000 &&
     !(debugMode !== "auto" && proposal);
   const debugMismatch = !!proposal?.debugJobId && (debug.job?.id !== proposal.debugJobId ||
     debug.job.status !== "pending_confirmation" || debug.job.proposalId !== proposal.id ||
     debug.job.baseVersionId !== project.draftVersionId || proposal.baseVersionId !== project.draftVersionId);
+  function canLocateDiagnosis({ file, line, column }: NonNullable<DebugEvidence["location"]>) {
+    if (!Object.hasOwn(files, file) || !Number.isSafeInteger(line) || line < 1) return false;
+    const source = files[file].split(/\r?\n/)[line - 1];
+    return source !== undefined && (column === undefined ||
+      (Number.isSafeInteger(column) && column > 0 && column <= source.length + 1));
+  }
+
   useEffect(() => {
     setMode("auto");
     setIssueId(undefined);
@@ -322,6 +336,31 @@ export default function Workspace(props: {
     } catch { setToast("无法连接诊断服务，请检查网络"); }
   }, [projectUrl, project.draftVersionId, capabilities.diagnostics]);
 
+  async function sendPreviewEvidence() {
+    const versionId = project.draftVersionId;
+    if (!versionId || !logScope || !capabilities.diagnostics) return;
+    if (sentPreviewEvidence.current.scope !== logScope)
+      sentPreviewEvidence.current = { scope: logScope, keys: new Set() };
+    const { keys } = sentPreviewEvidence.current;
+    const unique = new Map<string, { kind: RuntimeLog["kind"]; frames: Pick<RuntimeFrame, "file" | "line" | "column">[] }>();
+    for (const entry of logs) {
+      if (entry.level !== "error" || entry.kind === "ready" || Date.now() - entry.ts > 15 * 60_000) continue;
+      const frames = entry.frames.filter(frame => frame.file.startsWith("src/")).slice(0, 3)
+        .map(({ file, line, column }) => ({ file, line, column }));
+      const id = JSON.stringify([entry.kind, frames]);
+      if (!keys.has(id)) unique.set(id, { kind: entry.kind, frames });
+      if (unique.size >= 3) break;
+    }
+    // 只上传本版位置和分类。日志原文、函数名与参数保留在浏览器标签页。
+    await Promise.allSettled([...unique].map(async ([id, payload]) => {
+      const result = await fetch(projectUrl + "/diagnostics", {
+        method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(1800),
+        body: JSON.stringify({ action: "runtime-report", versionId, ...payload }),
+      });
+      if (result.ok) keys.add(id);
+    }));
+  }
+
   async function requestRepair(log: RuntimeLog) {
     if (repairBlocked || locked || posting.current || !logScope || log.level !== "error") {
       throw new Error(repairBlocked || "请等待当前请求完成后再试。");
@@ -405,6 +444,7 @@ export default function Workspace(props: {
     posting.current = true;
     setBusy(true);
     try {
+      await sendPreviewEvidence();
       const data = await post(projectUrl + "/debug", {
         prompt: job.prompt, ...debug.payload("reproduce", job.prompt, job.issueId),
       });
@@ -429,6 +469,9 @@ export default function Workspace(props: {
     if (!manual) setInput("");
     let accepted = false;
     try {
+      if (explicit || (!discussing && (isDiagnosisQuestion(prompt) ||
+          ["issue", "followup"].includes(classifyIssue(prompt).kind))))
+        await sendPreviewEvidence();
       const data = await post(projectUrl + (explicit ? "/debug" : "/runs"),
         explicit ? { prompt, ...extra } : { prompt, ...options, ...extra });
       if (!data.proposal && !data.exchange && !data.protection && !data.run && !data.debugJob) throw new Error("未收到处理结果");
@@ -610,6 +653,30 @@ export default function Workspace(props: {
                 name={id => versions.some(v => v.id === id) ? "V" + versionNumber(id) : "历史草稿"}
                 loaded={loadedVersion} cancel={debug.cancel} cancelling={debug.cancelling} proposal={proposal?.id}
                 blocked={locked || !!proposal || !!questions.length || !!input.trim()}
+                canLocate={canLocateDiagnosis}
+                locate={position => {
+                  if (!canLocateDiagnosis(position)) return;
+                  setLocation(previous => ({
+                    scope: logScope,
+                    frame: { ...position, column: position.column ?? 1 },
+                    jump: (previous?.jump ?? 0) + 1,
+                  }));
+                  setReading(false);
+                  setTab("code");
+                }}
+                askDisabled={locked || !!questions.length || !!input.trim()}
+                ask={() => {
+                  setMode("auto");
+                  setIssueId(undefined);
+                  setDiscuss(false);
+                  setFocus(false);
+                  setInput(diagnosisQuestion);
+                  if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
+                  requestAnimationFrame(() => {
+                    if (props.modelEnabled) inputRef.current?.focus();
+                    else chatRef.current?.parentElement?.querySelector<HTMLButtonElement>(".composer-row .btn-primary")?.focus();
+                  });
+                }}
                 replay={!props.modelEnabled ? replayDebug : undefined}
                 sync={() => { debug.sync(); void refresh().catch(showError); }}
                 resume={next => {
@@ -671,7 +738,8 @@ export default function Workspace(props: {
             <div className="chat-box">
               {debugMode !== "auto" && <small role="status">{proposal ? "请先应用或取消现有方案。" :
                 debugMode === "reproduce" ? "仅复现当前草稿，不生成修改。" : "先复现，再复测修复候选。确认后才应用。"}</small>}
-              <textarea ref={inputRef} disabled={!props.modelEnabled} readOnly={responding && manual} value={input} onChange={e => setInput(e.target.value)} maxLength={4000}
+              <textarea ref={inputRef} disabled={!props.modelEnabled && !askingDiagnosis}
+                readOnly={!props.modelEnabled || responding && manual} value={input} onChange={e => setInput(e.target.value)} maxLength={4000}
                 placeholder={!props.modelEnabled ? "配置 AI 模型后可继续修改" : answering ? "逐题选择或补充想法，点击发送一起提交…" :
                   discussing ? "先讨论要改的内容，确认方案后再应用…" : web && proposal ? "补充待确认方案的修改要求…" : web ?
                   "继续描述想修改的界面或交互…" : "继续描述你的想法，或询问当前功能…"} aria-label="项目对话"
@@ -743,7 +811,8 @@ export default function Workspace(props: {
               onLog={logScope ? addLog : undefined}
               onDiagnose={capabilities.diagnostics ? () => setTab("diagnose") : undefined}/>
           </div>
-          {tab === "code" && <CodePane files={files} location={location?.scope === logScope ? location?.frame : undefined} />}
+          {tab === "code" && <CodePane key={location?.jump} files={files}
+            location={location?.scope === logScope ? location?.frame : undefined} />}
           {capabilities.compare && tab === "compare" && <ComparePanel key={(from || "") + versions.length} url={projectUrl} versions={versions}
             initialFrom={from} live={project.publishedVersionId} />}
           {capabilities.diagnostics && tab === "diagnose" && <DiagnosticPanel items={diagnostics} versions={versions} url={projectUrl}

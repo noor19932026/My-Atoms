@@ -128,7 +128,8 @@ try {
     "test-config.mjs", "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
     "test-project-context.mjs", "test-app-questions.mjs", "test-answer-evidence.mjs",
-    "test-debug-plan.mjs", "test-debug-service.mjs",
+    "test-debug-plan.mjs", "test-debug-service.mjs", "test-debug-evidence.mjs",
+    "test-debug-diagnosis-chat.mjs", "test-debug-record-replay.mjs", "test-debug-repair-scope.mjs",
     ...(process.argv.includes("--browser") ? ["test-debug-runner.mjs", "test-debug-matrix.mjs"] : []),
     "test-acceptance-ui-replay.mjs", "test-acceptance-service-lifecycle.mjs",
     "test-generation-repair-format.mjs", "test-generation-repair-build.mjs", "test-generation-intent.mjs",
@@ -144,6 +145,7 @@ try {
     await browserCheck("test-design-browser.py");
     await browserCheck("test-debug-ui-browser.py");
     await browserCheck("test-debug-ui-offline.py");
+    await browserCheck("test-debug-diagnosis-ui.py");
     await browserCheck("test-message-footer.py");
     await browserCheck("test-preview-log.py");
     await browserCheck("test-acceptance-ui-replay-browser.py");

@@ -1,6 +1,7 @@
 "use client";
 
-import type { Action, DebugJob, Observation } from "@/lib/debug/types";
+import type { Action, DebugEvidence, DebugJob, Observation } from "@/lib/debug/types";
+import { Diagnosis, EvidenceList } from "./Diagnosis";
 import { active, type Mode } from "./useDebug";
 import styles from "./debug.module.css";
 
@@ -36,16 +37,22 @@ export function DebugMode({ mode, change, disabled }: { mode: Mode; change: (nex
   </select>;
 }
 
-export default function DebugCard({ job, version, name, loaded, proposal, blocked, cancel, cancelling, resume, sync, replay }: {
+export default function DebugCard({ job, version, name, loaded, proposal, blocked, cancel, cancelling, resume, sync, replay,
+  locate, canLocate, ask, askDisabled }: {
   job: DebugJob; version?: string; name: (id: string) => string; loaded?: string;
   proposal?: string; blocked: boolean; cancel: () => void; cancelling: boolean;
   resume: (mode: Mode) => void; sync: () => void;
   replay?: () => void;
+  locate?: (location: NonNullable<DebugEvidence["location"]>) => void;
+  canLocate?: (location: NonNullable<DebugEvidence["location"]>) => boolean;
+  ask?: () => void;
+  askDisabled?: boolean;
 }) {
   const applied = job.status === "applied";
   const current = !!version && (applied ? job.versionId : job.baseVersionId) === version;
   const running = current && active(job);
   const pending = job.status === "pending_confirmation";
+  const canAsk = !!job.finishedAt && job.baseVersionId === version && job.status !== "cancelled" && job.status !== "superseded";
   const latest = job.attempts.at(-1);
   const goals = job.plan?.checks || [];
   const missing = goals.filter(c => !latest?.checks.some(v => v.id === c.id && v.status === "passed"));
@@ -59,6 +66,9 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
     <p className={styles.goal}>{job.prompt}</p>
     {current && job.message && <p>{job.message}</p>}
     {!current && <p>这份报告与当前草稿版本不一致，请切回对应版本查看或重新复现。</p>}
+    {job.diagnosis && <Diagnosis diagnosis={job.diagnosis}
+      locate={job.baseVersionId === version ? locate : undefined} canLocate={canLocate}
+      ask={canAsk ? ask : undefined} disabled={askDisabled}/>}
     {current && pending && <p>{proposal && job.proposalId === proposal ? "请在下方核对差异，确认前草稿不变。" :
       "未找到对应的待确认方案，请重新同步。"}</p>}
     {current && applied && <p role="status">{loaded === version ?
@@ -92,6 +102,7 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
       {job.attempts.map(a => <div key={a.round}>
         <strong>第 {a.round} 轮 · {a.result}</strong><p>{a.cause}</p><p>{a.change}</p>
         {a.checks.map(c => <p key={c.id}>{goals.find(g => g.id === c.id)?.title || "检查"} · {labels[c.status]} · {c.actual}</p>)}
+        {!!a.evidence?.length && <EvidenceList evidence={a.evidence}/>}
       </div>)}
     </details>}
     <footer>

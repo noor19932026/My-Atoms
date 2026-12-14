@@ -6,8 +6,9 @@ import { paths } from "../insights/paths";
 import { digest } from "../store";
 import { failedAttempts } from "./memory";
 import { repeatsPlan } from "./intent";
+import { completeControlSequence, completeMotionLifecycle } from "./control-sequence";
 import type { Project } from "../types";
-import type { Action, Check, DebugJob, DebugPlan } from "./types";
+import type { Action, Check, DebugEvidence, DebugJob, DebugPlan } from "./types";
 
 const unsafe = /[\u0000-\u001f\u007f<>]|(?:https?|file|javascript|data|blob):|(?:^|[\s;])(?:eval|fetch|require|exec|import|function)\s*\(|(?:document|window|process|globalThis)\s*\.|=>|\[\s*(?:凭据|已隐藏|地址)\s*\]/i;
 const safe = (limit: number) => z.string().trim().min(1).max(limit)
@@ -27,7 +28,7 @@ const rawPlan = z.object({
   checks: z.array(z.object({
     id: key, title: safe(100), target,
     assert: z.enum(["changed", "stable", "progress", "equals", "contains", "visible", "hidden",
-      "count", "motion", "direction", "persisted", "absent", "noError"]),
+      "count", "motion", "direction", "restarted", "persisted", "absent", "noError"]),
     from: key.optional(), expected: safe(120).optional(), required: z.boolean(),
     role: z.enum(["goal", "regression"]), after: z.number().int().positive(),
   }).strict()).min(1).max(6),
@@ -47,7 +48,7 @@ function validateAction(step: Action) {
   if ((action === "wait") !== (ms !== undefined) || (action === "observe") !== !!step.as ||
       (action === "reload" || action === "wait") === !!target) reject("操作对象或采样条件无效");
   if (action === "press") {
-    if (!value || !/^(Arrow(Up|Down|Left|Right)|Enter|Space|Escape|Tab|Backspace|Delete|Home|End|[A-Za-z0-9])$/.test(value))
+    if (!value || !/^(Arrow(Up|Down|Left|Right|Turn)|Enter|Space|Escape|Tab|Backspace|Delete|Home|End|[A-Za-z0-9])$/.test(value))
       reject("按键不在支持范围");
   } else if (action === "tap") {
     if (value && !/^(?:[1-9]\d?|0),(?:[1-9]\d?|0)$/.test(value)) reject("触控坐标无效");
@@ -93,14 +94,25 @@ export function validatePlan(raw: unknown): DebugPlan {
       reject("必须独立验证原故障");
     if (expected.has(rule.assert) !== !!rule.expected) reject("缺少或多余的期望值");
     if (rule.assert === "count" && !/^\d{1,4}$/.test(rule.expected!)) reject("数量无效");
-    if (rule.assert === "direction" && !/^(up|down|left|right)$/.test(rule.expected!)) reject("方向无效");
-    if (["changed", "stable"].includes(rule.assert) && !rule.from) reject("没有基准观测");
+    if (rule.assert === "direction" && !/^(up|down|left|right|turn)$/.test(rule.expected!)) reject("方向无效");
+    if (rule.assert === "direction" && rule.expected === "turn" &&
+        (steps[rule.after - 1]?.value !== "ArrowTurn" || rule.target !== "@canvas" ||
+          !checks.some(c => c.target === rule.target && c.after < rule.after && c.assert === "motion")))
+      reject("转向须在确认移动后验证");
+    if (["changed", "stable", "restarted"].includes(rule.assert) && !rule.from) reject("没有基准观测");
+    if (rule.assert === "restarted" && (rule.target !== "@canvas" || steps[rule.after - 1]?.action !== "click" ||
+        !checks.some(c => c.target === rule.target && c.assert === "motion" && c.after < rule.after))) reject("重开缺少前后运动与初始位置检查");
     if (rule.from) {
       const at = snapshots.get(rule.from);
       if (!at || at >= rule.after || steps[at - 1].target !== rule.target) reject("观测对象或先后顺序不一致");
     }
     if (rule.role === "goal" && !steps.slice(0, rule.after).some(s => s.action !== "observe"))
       reject("没有执行触发操作");
+  }
+  for (const [index, step] of steps.entries()) {
+    if (step.value === "ArrowTurn" && (step.action !== "press" || step.target !== "@page" ||
+      checks.filter(c => c.after === index + 1 && c.assert === "direction" && c.expected === "turn").length !== 1))
+      reject("自适应按键须绑定唯一转向断言");
   }
   if (!checks.some(c => c.role === "goal")) reject("没有故障检查项");
   if (!checks.some(c => c.assert === "noError" && c.after === steps.length && c.required)) {
@@ -126,19 +138,53 @@ const instructions = [
   "预期来自用户或明确的已确认目标，不能照抄待修代码的错误行为。目标必须覆盖用户指出的实际结果，不得只检查按钮状态或页面存在。不要假设不存在的步骤。保留项用 regression，全为必检。after 从1开始，表示在完成第几步后立刻检查。不要自行添加 noError，系统会补。",
   "target 只能使用当前页面唯一的精确可见文字、可访问名称或 @input:1、@button:1（序号从1起）、@canvas、@status、@page、@list、@row、@output；不能用选择器、变量名、URL、坐标代替目标。输入值只能是无敏感信息的短测试值。不得涉及登录、上传、外发或真实业务记录。",
   "click 需 target；fill 需 target 和字符串 value；press 需 target 和单键 value（如 ArrowUp、Enter）；tap 需 target，可加百分比 value 如 25,50；wait 只加 ms 整数50到6000；reload 仅 action；observe 需 target 和 as，记录触发前状态。不得传入其他参数。",
-  "changed/stable 必须用 from 引用同一 target 的在先 observe.as；visible/hidden/progress/motion 无参数。equals/contains/count/direction/persisted/absent 必须有字符串 expected。direction 期望 up/down/left/right。只用稳定可核对的短测试值，勿用实际表单值。",
-  "运动问题用 motion、按键转向用 direction，目标为画布时用 @canvas，先启动再操作，不要等到游戏结束。持续读数变化用 progress。停止用 observe 后 wait 再 stable。计算须给独立正确预期，不能只检查变化。数据写入用临时值，persisted/absent 核实保存或删除。若缺少可操作控件、必需条件或明确期望，返回 clarify。",
+  "changed/stable 必须用 from 引用同一 target 的在先 observe.as；visible/hidden/progress/motion 无参数。equals/contains/count/direction 必须有字符串 expected。direction 期望 up/down/left/right/turn。只用稳定可核对的短测试值，勿用实际表单值。",
+  "运动问题用 motion。未指定方向的键盘转向应在启动并检查 @canvas 的 motion 后，执行 {action:\"press\",target:\"@page\",value:\"ArrowTurn\"}，此步只设一个 @canvas 的 direction 检查，expected 必填 turn，由浏览器按已有轨迹选择垂直方向。明确指定按键和方向时保留用户指定的按键与方向。持续读数变化用 progress。停止用 observe 后 wait 再 stable。",
   "goal 只核实原故障。用户要求保留的操作与后续功能必须单独列为 role=regression 且 required=true。motion、direction、progress 已会主动连续采样，无需 from。若要保持暂停或停止，先确认运动或读数持续变化，再点停止，再 observe，再 wait 至少 500ms 后核对 stable。",
+  "按应用实际运行顺序设计保留项。只有先点击暂停才可点击继续，也不要假设界面出现源码没有的按钮名称。需要重开时使用该状态下对应的原始按钮文案。所有用到的点击目标都应能从界面路径核对。",
+  "重开可能启动新一轮，也可能回到初始界面。根据现有重开处理函数确认具体承诺。禁止把再次出现开始按钮当成所有重开操作的标准。如果注册了重开后立即运行，核对重置的读数或重新运行的可观测行为。",
   "@output 仅匹配 output 或 role=result 元素，没有时匹配 role=status 或 aria-live。普通文字出现优先 contains + @page，文字消失可用 hidden + 该文字。@row 匹配列表项或表格数据行。点击文字用原界面可见原文，不加引号标记。只在明确的手机需求时使用 mobile。",
-  "数据应用从空白总览开始，首个集合可点击「新增第一条」紧跟集合标签的完整按钮名，或点左侧集合标签再点「+ 新增」紧跟集合标签的按钮。按字段标签填写、点击保存后，在集合列表读回。测试选填时有意留空该字段。用 persisted、@row 和其他字段独特测试值核验是否真正写入。不得读取已有记录。",
-  '数据例：留空的字段不用填。保存动作之后立即检查 {"id":"readback","title":"独立读回","assert":"persisted","target":"@row","expected":"先前填入的唯一测试文字","required":true,"role":"goal","after":3}，after 按真实步骤数填写，不要输出示例占位值。',
 ].join("\n");
 
+function bindUnspecifiedTurn(steps: Action[], checks: Check[], feedback: string) {
+  if (!/方向键|转向|arrow keys|turning/i.test(feedback) ||
+      /Arrow(?:Up|Down|Left|Right)|[上下左右]键|上下左右|[四每]个方向|(?:朝|向)[上下左右]|顺时针|逆时针/i.test(feedback)) return;
+  const directions = checks.filter(c => c.role === "goal" && c.assert === "direction" && c.target === "@canvas"
+    && steps[c.after - 1]?.action === "press" && steps[c.after - 1]?.target === "@page")
+    .sort((a, b) => a.after - b.after);
+  const first = directions[0];
+  const motion = first && checks.find(c => c.assert === "motion" && c.target === first.target && c.after < first.after);
+  if (!first || !motion ||
+      directions.some((c, i) => c.after !== first.after + i ||
+        !/^Arrow(?:Up|Down|Left|Right|Turn)$/.test(steps[c.after - 1].value ?? "") ||
+        checks.some(other => other !== c && other.after === c.after))) return;
+  steps[first.after - 1].value = "ArrowTurn";
+  first.expected = "turn";
+  first.title = "方向键触发实际转向";
+  const extras = directions.slice(1).reverse();
+  for (const check of extras) {
+    steps.splice(check.after - 1, 1);
+    checks.splice(checks.indexOf(check), 1);
+    for (const later of checks) if (later.after > check.after) later.after--;
+  }
+  for (let index = first.after - 2; index >= motion.after; index--) {
+    const step = steps[index];
+    if (step.action !== "press" || step.target !== "@page" || !/^Arrow(?:Up|Down|Left|Right)$/.test(step.value ?? "") ||
+        checks.some(c => c.after === index + 1)) break;
+    steps.splice(index, 1);
+    for (const later of checks) if (later.after > index + 1) later.after--;
+  }
+}
+
 // 只在冻结之前兼容等价的模型表示。执行、重放和确认始终用严格的 validatePlan。
-export function normalizeSuggestion(input: unknown, prompt = "") {
+export function normalizeSuggestion(input: unknown, prompt = "", source = "") {
   const parsed = rawPlan.safeParse(input);
   if (!parsed.success) return input;
   const { steps, checks } = parsed.data;
+  if (source) completeControlSequence(steps, checks, source);
+  if (source) bindUnspecifiedTurn(steps, checks, prompt);
+  if (source) completeMotionLifecycle(steps, checks, source, prompt);
+  if (source) bindUnspecifiedTurn(steps, checks, prompt);
   for (const c of checks) {
     if (c.expected && ["visible", "hidden", "noError"].includes(c.assert)) {
       // 不能把“页面包含某个值”误降为“页面存在”。
@@ -173,8 +219,16 @@ export function normalizeSuggestion(input: unknown, prompt = "") {
   return parsed.data;
 }
 
-export function verifySuggestion(raw: unknown, prompt: string, data: boolean) {
-  const plan = validatePlan(normalizeSuggestion(raw, prompt));
+export function verifySuggestion(raw: unknown, prompt: string, data: boolean, source = "") {
+  const suggestion = rawPlan.safeParse(normalizeSuggestion(raw, prompt, source));
+  if (source && !data && suggestion.success && !/存储|持久化|数据库|保存后|刷新后/.test(prompt)) {
+    for (const c of suggestion.data.checks) {
+      if (c.assert === "persisted" && c.role === "regression" && c.expected &&
+          /显示|重开|重置|初始|归零|重新计分/.test(c.title) && c.target === "@page" &&
+          !/存储|持久化|数据库|保存|刷新/.test(c.title)) c.assert = "contains";
+    }
+  }
+  const plan = validatePlan(suggestion.success ? suggestion.data : raw);
   const checks = plan.checks;
   const goals = checks.filter(c => c.role === "goal");
   if (!data && checks.some(c => c.assert === "persisted" || c.assert === "absent")) reject("该项目没有临时数据接口");
@@ -188,26 +242,35 @@ export function verifySuggestion(raw: unknown, prompt: string, data: boolean) {
 }
 
 export async function buildPlan(project: Project, prompt: string, previous?: DebugJob | null,
-  signal?: AbortSignal): Promise<DebugPlan> {
+  signal?: AbortSignal, evidence: DebugEvidence[] = [],
+  rejected?: Pick<DebugJob, "plan" | "baseline"> & { reason?: string }): Promise<DebugPlan> {
   signal?.throwIfAborted();
   const { version } = currentDraft(project);
-  if (previous?.baseVersionId === version.id && previous.plan && validPlan(previous.plan) &&
-      repeatsPlan(prompt, previous.prompt)) return validatePlan({
+  if (!rejected && previous?.baseVersionId === version.id && previous.plan && validPlan(previous.plan) &&
+      repeatsPlan(prompt, previous.prompt)) return verifySuggestion({
     goal: previous.plan.goal, viewport: previous.plan.viewport, steps: previous.plan.steps, checks: previous.plan.checks,
-  });
+  }, prompt, !version.spec.web, version.spec.web?.tsx);
   if (!llmEnabled()) throw new Error("模型未配置或已停用，不能规划调试步骤。");
   const memory = projectContext(project, prompt);
   const interactions = paths(version.files, !!version.spec.web, (s, max) => clean(s).slice(0, max)).slice(0, 24);
   const source = version.spec.web?.tsx;
-  const ui = source ? clean(source).slice(-8000) : version.spec.collections.map(c => ({
+  const ui = source ? clean(source).slice(0, 20_000) : version.spec.collections.map(c => ({
     name: clean(c.label), fields: c.fields.map(f => ({ label: clean(f.label), type: f.type, required: !!f.required })),
   }));
   let raw: unknown;
   try {
-    const guidance = source ? "关系断言 motion、progress、changed、stable、visible、hidden 不要写 expected。保留操作一律 role=regression。"
-      : "数据项目只验可操作的目标。写入后用一个 persisted 断言同时核对页面与记录库，不额外验证未要求的记录特性。选填字段需要留空时不执行 fill。不要为可选字段添加额外断言。保存后无需刷新，除非正在验证刷新。";
-    raw = await chatJson({ system: instructions + "\n" + guidance, user: JSON.stringify({ feedback: clean(prompt), memory, interactions, ui,
-      priorAttempts: previous ? failedAttempts(previous) : [], maxSteps: limit("ATOMS_DEBUG_MAX_STEPS", 12),
+    const guidance = source
+      ? "纯浏览器可用的断言类型只有 motion、direction、progress、changed、stable、equals、contains、visible、hidden、count。显示计分、结果文字或重开后的数值用 contains 或 equals。应用没有可查询的记录库。"
+      : [
+        "数据应用从空白总览开始。首个集合使用「新增第一条」加集合标签的按钮；其他集合先点击左侧标签，再选择「+ 新增」加集合标签的按钮。按字段标签填写。",
+        "写入后用一个 persisted 断言同时核对页面和临时记录库。删除核对用 absent。二者的 expected 需给先前输入的唯一测试文字，target 用 @row。严禁读取已有记录。",
+        "选填字段需要留空时不执行 fill。不要为可选字段添加多余断言。保存后无需刷新，除非正在验证刷新。",
+      ].join("\n");
+    const correction = rejected ? "上个计划被宿主拒绝或有步骤无法执行。按给出的拒绝原因纠正不支持的断言、遗漏的前置操作或不可达的控件；保留原故障和用户要求保留的功能。候选还没有生成。"
+      : "";
+    raw = await chatJson({ system: [instructions, guidance, correction].join("\n"), user: JSON.stringify({ feedback: clean(prompt), memory, interactions, ui,
+      rejectedPlan: rejected,
+      evidence: evidence.slice(0, 12), priorAttempts: previous ? failedAttempts(previous) : [], maxSteps: limit("ATOMS_DEBUG_MAX_STEPS", 12),
       maxChecks: limit("ATOMS_DEBUG_MAX_CHECKS", 6) - 1 }), stage: "PLAN", signal });
   } catch {
     signal?.throwIfAborted();
@@ -215,5 +278,5 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
   }
   signal?.throwIfAborted();
   if (raw && typeof raw === "object" && "clarify" in raw) reject("无法确定操作或可核实的预期");
-  return verifySuggestion(raw, prompt, !version.spec.web);
+  return verifySuggestion(raw, prompt, !version.spec.web, source);
 }

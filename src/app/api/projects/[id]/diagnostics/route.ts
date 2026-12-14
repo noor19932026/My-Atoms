@@ -1,12 +1,24 @@
 import { accessProject, author, missing } from "@/lib/session";
-import { diagnostics, ProtectionError, recordDiagnostic, reserveRequest, saveExchange, StaleReview, uid } from "@/lib/store";
-import { previewFinding } from "@/lib/diagnosis";
+import { diagnostics, getVersion, ownedProject, ProtectionError, recordDiagnostic, reserveRequest, saveExchange, StaleReview, uid } from "@/lib/store";
+import { previewFinding, previewRuntimeFinding } from "@/lib/diagnosis";
+import { projectEvidence } from "@/lib/debug/evidence";
 import { chatJson, llmEnabled } from "@/lib/llm";
 import { features } from "@/lib/features";
 import { diagnosticContext } from "@/lib/context/project";
 import { proposeRepair, RepairFailure } from "@/lib/web/repair";
 
 export const runtime = "nodejs";
+
+export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const { id } = await ctx.params;
+  const project = await accessProject(id);
+  if (!project || !features().diagnostics) return missing();
+  const version = new URL(req.url).searchParams.get("versionId");
+  if (!version) return Response.json({ error: "请指定草稿版本" }, { status: 400 });
+  if (version !== project.draftVersionId) return Response.json({ error: "预览版本已变化" }, { status: 409 });
+  return Response.json({ evidence: projectEvidence(project, await author(), version) },
+    { headers: { "cache-control": "private, no-store" } });
+}
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
@@ -28,14 +40,20 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       return Response.json({ error: "无法生成修复方案，请刷新工作台核对当前草稿后重试。" }, { status: 503 });
     }
   }
-  if (body?.action === "report") {
+  if (body?.action === "report" || body?.action === "runtime-report") {
     if (!project.draftVersionId || body.versionId !== project.draftVersionId) {
       return Response.json({ error: "预览版本已变化" }, { status: 409 });
     }
-    if (!Number.isInteger(body.status) || ![-1, 0, 400, 401, 404, 409, 413, 429, 500, 502, 503, 504].includes(body.status)) {
+    if (body.action === "report" && (!Number.isInteger(body.status) || ![-1, 0, 400, 401, 404, 409, 413, 429, 500, 502, 503, 504].includes(body.status))) {
       return Response.json({ error: "未知诊断类别" }, { status: 400 });
     }
-    const item = previewFinding(body.status, body.versionId, body.reason);
+    const owner = await author();
+    if (ownedProject(owner, id)?.draftVersionId !== body.versionId)
+      return Response.json({ error: "预览版本已变化" }, { status: 409 });
+    const item = body.action === "runtime-report"
+      ? previewRuntimeFinding(body.versionId, body.kind, body.frames, getVersion(id, body.versionId)?.files ?? {})
+      : previewFinding(body.status, body.versionId, body.reason);
+    if (!item) return Response.json({ error: "未知预览日志类别" }, { status: 400 });
     const last = diagnostics(id)[0];
     if (!last || last.evidence !== item.evidence || last.action !== item.action || last.versionId !== item.versionId || item.ts - last.ts > 5000) {
       recordDiagnostic(id, item);

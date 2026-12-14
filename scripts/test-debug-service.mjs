@@ -190,6 +190,33 @@ store.cancelReview(pid, bad.proposalId);
 assertUnchanged();
 console.log("PASS 二轮成功、取消提案、证据被修改后拒绝确认");
 
+const twoGoals = validatePlan({ goal:"推进可用且归零可用", viewport:"desktop", steps:plan.steps,
+  checks:plan.checks.map(c=>c.id==="reset"?{...c,role:"goal"}:c) });
+for (const regression of [false,true]) {
+  const { job, ticket } = begin();
+  const first = spec(1,2);
+  const baseline = regression ? results("failed","passed") : results("failed","failed");
+  const answers = [baseline,results("passed","failed"),results("passed","passed")];
+  let round = 0;
+  await runDebug(ticket,job,"repair",undefined,{
+    plan:async()=>twoGoals,check:async()=>answers.shift(),
+    revise:async(_project,instruction,_feedback,_signal,working)=>{
+      if (++round===1) { assert.equal(working,undefined); return first; }
+      assert.equal(working,regression?undefined:first);
+      assert.match(instruction,regression?/以原稿编辑/:/部分复测有进展/);
+      assert.equal(current().draftVersionId,baseVersionId);
+      return spec(1);
+    },
+  });
+  const result = debug.getJob(scope,job.id);
+  assert.equal(round,2);
+  assert.equal(result.status,"pending_confirmation");
+  assert.equal(result.plan.digest,twoGoals.digest);
+  debug.cancelJob(scope,job.id);
+  assertUnchanged();
+}
+console.log("PASS 只继承取得部分实测进展且无新增回归的候选，最终仍对照冻结原稿");
+
 const fixed = await run([spec(1)], process.argv.includes("--browser") ? null : [results(), results("passed")]);
 assert.equal(fixed.status, "pending_confirmation", JSON.stringify(fixed));
 const candidate = store.proposalEntry(pid, fixed.proposalId).candidate;

@@ -77,9 +77,9 @@
 ## 测试
 
 - 离线回归前设置 `ATOMS_LLM_DISABLED=1`。完成生产构建后运行 `npm run test:m1`，脚本使用临时服务和独立数据目录。加上 `-- --browser` 可运行浏览器检查。
-- M1 已包含需求一致性、生成格式和构建诊断测试。真实模型专项脚本需另行授权。复验已有草稿时可在隔离测试库使用已保存的真实产物，记录首验、复验及版本是否变化。
+- M1 已包含需求一致性、生成格式和构建诊断测试。本地调试和专项验收可以在隔离环境直接调用已配置的 qwen-plus，无需再次确认授权。复验已有草稿时可使用已保存的真实产物，记录首验、复验及版本是否变化。
 - 冒烟测试会创建项目、写入记录并验证预览、发布、修改和回滚。启动独立测试服务后，在另一终端运行 `node scripts/smoke.mjs`。
-- 真实模型验收会消耗额度。获得授权后，在启用模型的隔离环境中验证。数据应用运行 `node scripts/test-ai.mjs` 和 `node scripts/test-tolerance.mjs`。Web 应用按类型选择 `scripts/test-live-*.py`，参数见[运行验证](README.md#运行验证)。
+- 真实模型验收会消耗额度。仅在本机隔离测试环境使用上述授权，设置独立的 `ATOMS_DATA_DIR`，记录调用次数。正式环境的操作仍按正式环境规范执行。数据应用运行 `node scripts/test-ai.mjs` 和 `node scripts/test-tolerance.mjs`。Web 应用按类型选择 `scripts/test-live-*.py`，参数见[运行验证](README.md#运行验证)。
 - 新增脚本按测试行为命名，如 `scripts/test-<behavior>.mjs`。项目未统一指定测试框架或覆盖率门槛。
 
 ## 代码提交与合并请求

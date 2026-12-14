@@ -8,6 +8,8 @@ import { offlineHint } from "../web/intent";
 import * as core from "../store";
 import type { Project, Exchange } from "../types";
 import { classifyIssue } from "./intent";
+import { projectEvidence } from "./evidence";
+import type { DebugJob } from "./types";
 import { cancelJob, DebugError, enqueue, getJob, previousIssues, replay } from "./store";
 import { abortDebug, runDebug } from "./service";
 
@@ -15,6 +17,10 @@ const key = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const command = z.object({ requestId: key, prompt: z.string().trim().min(1).max(4000), baseVersionId: key,
   mode: z.enum(["reproduce", "repair"]), issueId: key.optional() }).strict();
 const response = (data: object, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
+function visibleJob(job: DebugJob | null) {
+  if (!job) return null;
+  return { ...job, attempts: job.attempts.map(({ diff: _diff, ...attempt }) => attempt) };
+}
 function failure(error: unknown) {
   if (error instanceof DebugError) return response({ error: error.message }, error.status);
   if (error instanceof core.StaleReview || error instanceof core.ProtectionError)
@@ -36,7 +42,7 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   const cmd = parsed.data;
   const scope = { owner, pid: project.id };
   const previous = replay(scope, cmd);
-  if (previous) return response({ debugJob: previous });
+  if (previous) return response({ debugJob: visibleJob(previous) });
   if (!project.spec || project.draftVersionId !== cmd.baseVersionId)
     throw new DebugError(409, "草稿已变化，请刷新后重新排查。");
   const history = previousIssues(scope, project);
@@ -63,11 +69,13 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   if (unsupported) throw new DebugError(422, unsupported);
   const prompt = clean(intent.prompt);
   const related = (intent.issueId || cmd.issueId) ? last : history.find(j => j.prompt === prompt);
-  if (!llmEnabled() && !(cmd.mode === "reproduce" && related?.plan && related.baseVersionId === cmd.baseVersionId))
+  if (!llmEnabled() && !(cmd.mode === "reproduce" &&
+      ((related?.plan && related.baseVersionId === cmd.baseVersionId) ||
+        projectEvidence(project, owner, cmd.baseVersionId).some(e => e.code !== "build.passed"))))
     throw new DebugError(503, offlineHint);
   const { job, ticket } = enqueue(scope, cmd, prompt, related?.issueId);
   if (ticket) void runDebug(ticket, structuredClone(job), cmd.mode, related).catch(() => { /* 租约回收中断的执行。 */ });
-  return response({ debugJob: job });
+  return response({ debugJob: visibleJob(job) });
 }
 
 export async function detectDebug(project: Project, raw: Record<string, unknown>, prompt: string) {
@@ -86,10 +94,10 @@ export async function debugRoute(req: Request, ctx: Context, action: "list" | "s
     if (!project) return missing();
     const scope = { pid: id, owner: await author() };
     if (action === "start") return (await dispatch(project, scope.owner, await req.json().catch(() => null)))!;
-    if (action === "list") return response({ debugJob: getJob(scope) });
+    if (action === "list") return response({ debugJob: visibleJob(getJob(scope)) });
     if (!jobId || !key.safeParse(jobId).success) return missing();
     const job = action === "cancel" ? cancelJob(scope, jobId) : getJob(scope, jobId);
     if (job?.status === "cancelled") abortDebug(job.id);
-    return job ? response({ debugJob: job }) : missing();
+    return job ? response({ debugJob: visibleJob(job) }) : missing();
   } catch (error) { return failure(error); }
 }
