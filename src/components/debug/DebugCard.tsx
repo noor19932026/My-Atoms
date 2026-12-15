@@ -1,6 +1,7 @@
 "use client";
 
 import type { Action, DebugEvidence, DebugJob, Observation } from "@/lib/debug/types";
+import { countTargetIssue } from "@/lib/debug/targets";
 import { Diagnosis, EvidenceList } from "./Diagnosis";
 import { active, type Mode } from "./useDebug";
 import { MessageFooter } from "../MessageFooter";
@@ -55,8 +56,13 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
   const pending = job.status === "pending_confirmation";
   const matched = pending && !!proposal && proposal === job.proposalId;
   const canAsk = !!job.finishedAt && job.baseVersionId === version && job.status !== "cancelled" && job.status !== "superseded";
-  const latest = job.attempts.at(-1);
+  const last = job.attempts.at(-1);
+  // 重复补丁不会重新执行。仅引用本任务中相同产物的实测结果，不能用其他候选冒充。
+  const replayed = !running && last?.digest && !last.checks.length
+    ? job.attempts.slice().reverse().find(a => a.digest === last.digest && a.checks.length) : undefined;
+  const latest = replayed ?? last;
   const goals = job.plan?.checks || [];
+  const invalidCount = goals.some(countTargetIssue);
   const missing = goals.filter(c => !latest?.checks.some(v => v.id === c.id && v.status === "passed"));
   const comparison = !!latest?.checks.length;
   const noProposal = current && !running && !pending && !applied && job.status !== "superseded";
@@ -72,7 +78,9 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
     <p className={styles.goal}>{job.prompt}</p>
     {current && note && !pending && <p>{note}</p>}
     {!current && <p>报告仅适用于当时的版本。</p>}
-    {noProposal && <p className={styles.notice}>草稿未变。{!replay && "可直接在对话里补充看到的现象或期望效果。"}</p>}
+    {noProposal && <p className={styles.notice}>草稿未变。{invalidCount
+      ? "旧检查选错了计数对象，数量结果无效。" + (replay ? "模型可用时可重新制定检查计划。" : "点击「继续修复」并发送，系统会重新制定检查计划。")
+      : !replay && "可直接在对话里补充看到的现象或期望效果。"}</p>}
     {current && pending && <p>{matched ? "可在下方预览修改，确认后才会更新草稿。" :
       "未找到对应的待确认方案，请重新同步。"}</p>}
     {current && applied && <p role="status">{loaded === version ?
@@ -90,7 +98,9 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
       <summary>{comparison ? "修改前后" : "原版检查"} · {goals.length} 项
         {comparison && !running && !!missing.length && <span className={styles.notice}> · {missing.length} 项未通过或尚未验证</span>}
       </summary>
+      {replayed && <p>最后一轮与第 {replayed.round} 轮代码相同，以下为第 {replayed.round} 轮实测结果。</p>}
       {goals.map(check => {
+        if (countTargetIssue(check)) return <p key={check.id}>{check.title} · 计数对象无效，需重新检查</p>;
         const before = job.baseline?.find(o => o.id === check.id);
         const after = latest?.checks.find(o => o.id === check.id);
         return <details key={check.id}>
@@ -123,7 +133,7 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
     <footer>
       {running && <button type="button" disabled={cancelling} onClick={cancel}>{cancelling ? "取消中…" : "取消调试"}</button>}
       {noProposal && (replay ?
-        job.plan && job.status !== "cancelled" && <button type="button" disabled={blocked} onClick={replay}>仅复现原计划</button> :
+        job.plan && !invalidCount && job.status !== "cancelled" && <button type="button" disabled={blocked} onClick={replay}>仅复现原计划</button> :
         <button type="button" disabled={blocked} onClick={() => resume("repair")}>继续修复</button>)}
       {current && pending && !matched &&
         <button type="button" onClick={sync}>重新同步</button>}

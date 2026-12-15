@@ -175,6 +175,39 @@ assert.equal((await run([], [results()], "reproduce")).status, "needs_review");
 assertUnchanged();
 console.log("PASS 只复现、未复现、无差异、重复补丁、连续失败、回归失败、必检缺失均不生成提案或扣构建积分");
 
+// 同一候选在错误的计数计划下曾被拒绝。新计划必须重新执行，不能沿用旧结论或直接签发通过。
+{
+  const { job, ticket } = begin();
+  const { digest, ...prior } = plan;
+  prior.checks = [...prior.checks, { id:"old", title:"列表项数", target:"@page", assert:"count",
+    expected:"3", required:true, role:"regression", after:1 }];
+  const previous = { ...job, id:"earlier", status:"failed", plan:{ ...prior, digest:store.digest(JSON.stringify(prior)) },
+    attempts:[{ round:1, cause:"旧计数", change:"修改读数", result:"旧计划误判", checks:[],
+      digest:store.digest(JSON.stringify(webFiles(spec(1).web))) }] };
+  let reads = 0;
+  await runDebug(ticket, job, "repair", previous, {
+    plan:async (_project, _prompt, memory) => {
+      assert.equal(memory.prompt, previous.prompt);
+      assert.equal(memory.plan, undefined);
+      assert.equal(memory.attempts.length, 0);
+      return plan;
+    },
+    check:async () => results(++reads === 1 ? "failed" : "passed"),
+    revise:async (_project, instruction) => {
+      assert.doesNotMatch(instruction, /旧计划误判/);
+      return spec(1);
+    },
+  });
+  const saved = debug.getJob(scope, job.id);
+  assert.equal(reads, 2);
+  assert.equal(saved.status, "pending_confirmation");
+  assert.equal(saved.plan.digest, digest);
+  assert.equal(previous.attempts.length, 1);
+  debug.cancelJob(scope, job.id);
+  assertUnchanged();
+  console.log("PASS 旧验收计划失效后重新复现和检查相同候选，历史记录和原稿不变");
+}
+
 const two = await run([spec(2),spec(1)], [results(),results(),results("passed")]);
 assert.equal(two.status, "pending_confirmation", JSON.stringify(two));
 assert.equal(two.attempts.length, 2);

@@ -15,6 +15,7 @@ const hook = registerHooks({ resolve(name, ctx, next) {
   return next(name, ctx);
 } });
 const { creationIntent, iterationIntent } = await import("../src/lib/agent-intent.ts");
+const { candidateEvidence, groundedReview } = await import("../src/lib/debug/source-review.ts");
 hook.deregister();
 
 const feedback = "原来应该是3行5列的座位表，0表示空白。结果全挤在第一行。请调整为3行5列，整个区域500×300px。";
@@ -36,6 +37,36 @@ const rule = { id:"shape", title:"座位排列", assert:"grid", target:"@page", 
   required:true, role:"goal", after:1 };
 const raw = { goal:feedback, viewport:"desktop", steps:[{ action:"wait", ms:200 }], checks:[rule] };
 const plan = env.planner.validatePlan(raw);
+const count = { ...plan.checks[0], id:"units", title:"可见座位数", assert:"count", expected:"15", role:"regression" };
+const obsolete = { ...raw, checks:[plan.checks[0], count, plan.checks.at(-1)] };
+const previousPlan = { ...obsolete, digest:env.store.digest(JSON.stringify(obsolete)) };
+assert.throws(() => env.planner.validatePlan(obsolete), /页面根节点/);
+assert.equal(env.planner.validPlan(previousPlan), false);
+const blocked = await env.qa.runChecks({ ...sample, plan:previousPlan });
+assert.ok(blocked.length === obsolete.checks.length && blocked.every(c => c.status === "needs_review"));
+assert.throws(() => env.planner.validatePlan({ ...raw, checks:[rule, { ...count, target:"@input:1" }] }), /最多只有一个/);
+assert.throws(() => env.planner.validatePlan({ ...raw, checks:[{ ...count, role:"goal" }] }), /页面根节点/);
+assert.ok(env.planner.validPlan(env.planner.validatePlan({ ...raw, checks:[rule, { ...count, target:"@row" }] })));
+console.log("PASS 页面根节点和带序号的单个控件不能冒充元素集合，旧错误计划不可重放");
+const invented = { ...count, assert:"contains", expected:"19287", title:"保留原渲染" };
+const suspect = env.planner.validatePlan({ ...raw, checks:[rule, invented] });
+const productRole = { ...raw, checks:[rule, { ...invented, role:"preserve" }] };
+assert.throws(() => env.planner.validatePlan(productRole));
+assert.equal(env.planner.verifySuggestion(productRole, feedback, false).digest, suspect.digest);
+assert.throws(() => env.planner.verifySuggestion({ ...raw, checks:[rule,
+  { ...invented, role:"preserve", required:false }] }, feedback, false));
+const mismatch = [{ id:invented.id, status:"failed" }];
+const disputed = env.planner.ungroundedPageChecks(suspect, mismatch, [feedback]);
+assert.equal(disputed.length, 1);
+assert.ok(env.planner.preservesBaseline(suspect, plan, disputed));
+assert.ok(!env.planner.preservesBaseline(suspect, plan, []));
+for (const change of [{ viewport:"mobile" }, { steps:[{ action:"wait", ms:500 }] },
+  { checks:[{ ...rule, expected:"3x5" }] }]) {
+  assert.ok(!env.planner.preservesBaseline(suspect, env.planner.validatePlan({ ...raw, ...change }), disputed));
+}
+assert.equal(env.planner.ungroundedPageChecks(suspect, mismatch, ["保留编号 19287"]).length, 0);
+assert.equal(env.planner.ungroundedPageChecks(suspect, [{ id:invented.id, status:"passed" }], [feedback]).length, 0);
+console.log("PASS 原稿不存在的推测文字可复核，用户明确值、已通过项、操作、视口与尺寸不能削弱");
 for (const expected of ["0x5", "3x5@-1x1", "3x5<script>", "1x1000000"]) {
   assert.throws(() => env.planner.validatePlan({ ...raw, checks:[{ ...rule, expected }] }));
 }
@@ -45,11 +76,31 @@ assert.equal(before.status, "failed", before.actual);
 const correct = { ...sample.spec.web, css: sample.spec.web.css + "\n.band { display:contents }" };
 const after = await check(await env.web.buildWeb(env.web.webFiles(correct)));
 assert.equal(after.status, "passed", after.actual);
+assert.match(after.actual, /15 个可见单元格/);
+const candidateChecks = [after, { id:"runtime_guard", status:"passed" }];
+const jobEvidence = { plan, baseline:[before], attempts:[{ digest:"candidate", checks:candidateChecks }] };
+assert.equal(candidateEvidence(jobEvidence)[0].result.actual, after.actual);
+assert.equal(candidateEvidence({ ...jobEvidence, attempts:[{digest:"candidate", checks:[before,candidateChecks[1]]}] }), undefined);
+assert.equal(candidateEvidence({ ...jobEvidence, attempts:[{digest:"candidate", checks:[after]}] }), undefined);
+const gap = { outcome:"gap", requirement:"0表示空白", evidence:"String(value)", reason:"零值被显示为数字" };
+const snippet = { "src/App.tsx":"<span>{String(value)}</span>" };
+assert.equal(groundedReview(gap, feedback, snippet).accept, false);
+assert.equal(groundedReview(gap, feedback, {}), undefined);
+assert.equal(groundedReview(gap, "只处理错位", snippet), undefined);
+assert.equal(groundedReview({ accept:false, feedback:"推测布局失败" }, feedback, snippet), undefined);
+console.log("PASS 只向独立复核提供本次候选实测，异议须同时引用用户原话和候选源码");
+const incorrectSize = await check(await env.web.buildWeb(env.web.webFiles({ ...correct, css:correct.css.replace("500px", "450px") })));
+assert.equal(incorrectSize.status, "failed");
+const hidden = await check(await env.web.buildWeb(env.web.webFiles({ ...correct, css:correct.css + "\n.band:first-child span:first-child {visibility:hidden}" })));
+assert.equal(hidden.status, "needs_review");
 console.log("PASS Chromium 识别 15 个元素挤在一行，真实 3×5 网格通过");
 
 const owner = sample.scope.owner;
 const { limits } = env.jobs;
 if (!live) {
+  await assert.rejects(env.planner.buildPlan(sample.saved, feedback, {
+    plan:previousPlan, baseVersionId:sample.saved.draftVersionId, prompt:feedback, attempts:[],
+  }), /模型/);
   delete process.env.ATOMS_DEBUG_MAX_REPAIRS;
   delete process.env.ATOMS_DEBUG_MAX_CALLS;
   assert.equal(limits().calls, 10);

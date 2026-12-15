@@ -6,6 +6,7 @@ import { paths } from "../insights/paths";
 import { digest } from "../store";
 import { failedAttempts } from "./memory";
 import { repeatsPlan } from "./intent";
+import { countTargetIssue } from "./targets";
 import { toolGuide, type Workbench } from "./workbench";
 import { completeControlSequence, completeMotionLifecycle } from "./control-sequence";
 import type { Project } from "../types";
@@ -34,6 +35,13 @@ const rawPlan = z.object({
     role: z.enum(["goal", "regression"]), after: z.number().int().positive(),
   }).strict()).min(1).max(6),
 }).strict();
+
+// 产品任务把保留项称为 preserve，执行计划称为 regression。仅在模型建议入口统一名称。
+const suggestedPlan = rawPlan.extend({
+  checks: z.array(rawPlan.shape.checks.element.extend({
+    role: z.enum(["goal", "regression", "preserve"]).transform(v => v === "preserve" ? "regression" as const : v),
+  })).min(1).max(6),
+});
 
 function limit(name: string, max: number) {
   const value = Number(process.env[name]);
@@ -95,6 +103,8 @@ export function validatePlan(raw: unknown): DebugPlan {
   const ids = new Set<string>();
   const expected = new Set(["equals", "contains", "grid", "count", "direction", "persisted", "absent"]);
   for (const rule of checks) {
+    const issue = countTargetIssue(rule);
+    if (issue) reject(issue);
     // 同一时刻的观测必须可同时满足。不同场景要先执行各自的操作，不能让候选实现互斥结果。
     for (const other of checks) {
       if (other === rule || other.after !== rule.after) continue;
@@ -160,6 +170,23 @@ export function validPlan(plan: DebugPlan) {
   } catch { return false; }
 }
 
+// 原稿都没有的整页文字无法直接证明要保留的行为。仅允许规划者在编辑前复核
+// 未从用户原话引用的推测。任何已观察到的回归、明确要求、操作及故障目标仍须原样复测。
+export function ungroundedPageChecks(plan: DebugPlan, baseline: DebugJob["baseline"], requests: string[]) {
+  return plan.checks.filter(c => c.role === "regression" && c.target === "@page" &&
+    (c.assert === "contains" || c.assert === "equals") && c.expected &&
+    !requests.some(text => text.includes(c.expected!)) &&
+    baseline?.some(row => row.id === c.id && row.status === "failed"));
+}
+
+export function preservesBaseline(plan: DebugPlan, revised: DebugPlan, disputed: Check[]) {
+  if (!validPlan(revised) || plan.viewport !== revised.viewport ||
+      JSON.stringify(plan.steps) !== JSON.stringify(revised.steps)) return false;
+  return plan.checks.every(c => disputed.includes(c) || revised.checks.some(r =>
+    r.role === c.role && r.assert === c.assert && r.target === c.target &&
+    r.after === c.after && r.from === c.from && r.expected === c.expected && r.required));
+}
+
 export const interactionGuide = [
   "每个场景必须写出完整动作序列。两次不同输入要分别填值和执行，再分别核对各自的 after。若验证某操作能恢复状态，必须实际触发该操作，再观察恢复后的结果。不能给同一步安排互相矛盾的结果。",
   '示意结构 {"goal":"用户想看到的结果","viewport":"desktop","steps":[{"action":"click","target":"控件名称"}],"checks":[{"id":"goal1","title":"结果核对","assert":"contains","target":"@page","expected":"预期文字","required":true,"role":"goal","after":1}]}。可选项不用则省略，不写 null。id、as 和 from 用英文字母开头的短标识。不能验证时返回 {"clarify":true}。',
@@ -167,6 +194,8 @@ export const interactionGuide = [
   "target 只能使用当前页面唯一的精确可见文字、可访问名称或 @input:1、@button:1（序号从1起）、@canvas、@status、@page、@list、@row、@output；不能用选择器、变量名、URL、坐标代替目标。输入值只能是无敏感信息的短测试值。不得涉及登录、上传、外发或真实业务记录。",
   "click 需 target；fill 需 target 和字符串 value；press 需 target 和单键 value（如 ArrowUp、Enter）；tap 需 target，可加百分比 value 如 25,50；wait 只加 ms 整数50到6000；reload 仅 action；observe 需 target 和 as，记录触发前状态。不得传入其他参数。",
   "changed/stable 必须用 from 引用同一 target 的在先 observe.as；visible/hidden/progress/motion 无参数。equals/contains/count/direction 必须有字符串 expected。direction 期望 up/down/left/right/turn。只用稳定可核对的短测试值，勿用实际表单值。",
+  "count 统计目标本身的匹配数，只用于实际重复的元素，如列表项 @row。禁止用 count 统计 @page 或用编号控件统计多个元素。grid 已同时实测可见单元格总数、行列和可选尺寸，含空白格，不要重复添加数量检查。",
+  "布局问题优先只用 grid。数据到单元格的映射和空白值由独立源码复核检查。不得将多个元素里的字拼成页面字符串、断言空白处显示原始值、把随机值或示例设为必检。保留项须在原版上成立，用户要修复的缺陷应列为 goal。",
   "运动问题用 motion。未指定方向的键盘转向应在启动并检查 @canvas 的 motion 后，执行 {action:\"press\",target:\"@page\",value:\"ArrowTurn\"}，此步只设一个 @canvas 的 direction 检查，expected 必填 turn，由浏览器按已有轨迹选择垂直方向。明确指定按键和方向时保留用户指定的按键与方向。持续读数变化用 progress。停止用 observe 后 wait 再 stable。",
   "goal 只核实原故障。用户要求保留的操作与后续功能必须单独列为 role=regression 且 required=true。motion、direction、progress 已会主动连续采样，无需 from。若要保持暂停或停止，先确认运动或读数持续变化，再点停止，再 observe，再 wait 至少 500ms 后核对 stable。",
   "按应用实际运行顺序设计保留项。只有先点击暂停才可点击继续，也不要假设界面出现源码没有的按钮名称。需要重开时使用该状态下对应的原始按钮文案。所有用到的点击目标都应能从界面路径核对。",
@@ -207,7 +236,7 @@ function bindUnspecifiedTurn(steps: Action[], checks: Check[], feedback: string)
 
 // 只在冻结之前兼容等价的模型表示。执行、重放和确认始终用严格的 validatePlan。
 export function normalizeSuggestion(input: unknown, prompt = "", source = "") {
-  const parsed = rawPlan.safeParse(input);
+  const parsed = suggestedPlan.safeParse(input);
   if (!parsed.success) return input;
   const { steps, checks } = parsed.data;
   if (source) completeControlSequence(steps, checks, source);
@@ -306,6 +335,7 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
         "选填字段需要留空时不执行 fill。一次保存只输出一个 persisted，不要重复添加 contains 或其他声明式检查。保存后无需刷新，除非正在验证刷新。",
       ].join("\n");
     const correction = rejected ? "上个计划被宿主拒绝或有步骤无法执行。按给出的拒绝原因纠正不支持的断言、遗漏的前置操作或不可达的控件；保留原故障和用户要求保留的功能。候选还没有生成。"
+      + "如果要核对规则网格排布，只写一个 grid 检查覆盖完整网格。单元格内容规则交给单独的源码复核，禁止为网格附加任何 count、空字符串或整页文本断言。其他独立交互和目标保留。"
       : "";
     for (;;) {
       raw = await chatJson({ system: [instructions, context && toolGuide, guidance, correction,

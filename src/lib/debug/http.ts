@@ -13,6 +13,7 @@ import { projectEvidence } from "./evidence";
 import type { DebugJob } from "./types";
 import { cancelJob, DebugError, enqueue, getJob, previousIssues, replay } from "./store";
 import { abortDebug, runDebug } from "./service";
+import { validPlan } from "./plan";
 
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const command = z.object({ requestId: key, prompt: z.string().trim().min(1).max(4000), baseVersionId: key,
@@ -56,7 +57,8 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   const hasModel = llmEnabled();
   const pendingId = core.pendingReview(project.id)?.id;
   const latest = core.listExchanges(project.id).at(-1)?.id;
-  const repeat = cmd.mode === "reproduce" && last?.baseVersionId === cmd.baseVersionId && last.prompt === cmd.prompt && last.plan;
+  const repeat = cmd.mode === "reproduce" && last?.baseVersionId === cmd.baseVersionId && last.prompt === cmd.prompt &&
+    last.plan && validPlan(last.plan);
   if (hasModel && !repeat && !llmEnabled("TASK")) throw new DebugError(503, "意图模型配置不完整，请检查配置后重试。");
   const route = hasModel && !repeat
     ? await iterationIntent(owner, project, cmd.prompt, cmd.issueId ? last : history) : undefined;
@@ -98,7 +100,7 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   if (hasModel && cmd.mode === "repair" && !llmEnabled("REPAIR"))
     throw new DebugError(503, "开发模型配置不完整，本次未生成候选。");
   if (!llmEnabled() && !(cmd.mode === "reproduce" &&
-      ((related?.plan && related.baseVersionId === cmd.baseVersionId) ||
+      ((related?.plan && related.baseVersionId === cmd.baseVersionId && validPlan(related.plan)) ||
         projectEvidence(project, owner, cmd.baseVersionId).some(e => e.code !== "build.passed"))))
     throw new DebugError(503, offlineHint);
   const { job, ticket } = enqueue(scope, cmd, prompt, related?.issueId, route ? 1 : 0, route?.task ?? (repeat ? last?.task : undefined));

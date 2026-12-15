@@ -215,7 +215,7 @@ def grid_geometry(page, expected):
                 Math.abs(r.width-rects[0].width)<=1 && Math.abs(r.height-rects[0].height)<=1);
             const separate = xs.every((x,i)=>!i || x-xs[i-1]>=rects[0].width-1) &&
                 ys.every((y,i)=>!i || y-ys[i-1]>=rects[0].height-1);
-            candidates.push({rows:ys.length, cols:xs.length, w:Math.round(box.width),
+            candidates.push({cells:rects.length, rows:ys.length, cols:xs.length, w:Math.round(box.width),
                 h:Math.round(box.height), regular:complete && fits && separate});
             if (candidates.length>1) return [];
         }
@@ -227,7 +227,7 @@ def grid_geometry(page, expected):
     passed = grid["regular"] and (grid["rows"], grid["cols"]) == (rows, cols)
     if size:
         passed = passed and [grid["w"], grid["h"]] == size
-    actual = f'{grid["rows"]} 行 {grid["cols"]} 列，{grid["w"]}×{grid["h"]} px'
+    actual = f'{grid["rows"]} 行 {grid["cols"]} 列，{grid["w"]}×{grid["h"]} px，{grid["cells"]} 个可见单元格'
     return passed, actual + ("" if grid["regular"] else "，存在异常尺寸、重叠或溢出")
 
 

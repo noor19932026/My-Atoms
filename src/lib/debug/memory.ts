@@ -80,6 +80,9 @@ export function repairInstruction(job: DebugJob, preserveAttempt = false): strin
     : "";
   const source = [...(job.diagnosis?.evidence ?? []), ...(job.attempts.at(-1)?.evidence ?? [])];
   const repairs = [
+    plan?.checks.some(c => c.assert === "grid")
+      ? "对照每层的直接布局子项与实际坐标。若实际单元格总数已正确且只需调整排列，第一轮请只修改 CSS。考虑中间容器的布局盒是否应参与父级排版，可用 display: contents 或按层设置轨道。保留原有数据映射、空白格、交互与其他视口。实测未解决再检查组件结构。"
+      : "",
     source.some(e => e.code === "frame.unused-elapsed" || e.code === "frame.premature-clock-reset")
       ? "把只代表上次有效更新的时钟赋值移到间隔判断通过之后。先算时间差，差值不足时从一次业务更新直接返回，调度器必须在外层继续排下一帧。"
       : "",

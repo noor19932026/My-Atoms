@@ -148,6 +148,24 @@ def check(browser, bundle, kind, prefix, width):
         page.reload(wait_until="networkidle")
         expect(card).to_contain_text("历史调试")
         expect(card).not_to_contain_text("当前预览已加载")
+        if kind == "site":
+            job.update(status="failed", baseVersionId="v2", message="候选与已有尝试重复",
+                       plan={**plan, "checks": [plan["checks"][0],
+                            dict(plan["checks"][1], target="@page", expected="3", **{"assert": "count"})]},
+                       attempts=[dict(round=1, digest="abc", result="复测", checks=[
+                           dict(id="a", actual="列表三项", status="passed"),
+                           dict(id="b", actual="可见数量 1", status="failed")]),
+                           dict(round=2, digest="abc", result="候选重复", checks=[])])
+            page.reload(wait_until="networkidle")
+            expect(card).to_contain_text("旧检查选错了计数对象")
+            compare = card.locator("details").first
+            expect(compare).to_contain_text("以下为第 1 轮实测结果")
+            expect(compare).to_contain_text("列表三项")
+            expect(compare).not_to_contain_text("可见数量 1")
+            job["attempts"][-1]["digest"] = "def"
+            page.reload(wait_until="networkidle")
+            expect(card).to_contain_text("原版检查")
+            expect(card).not_to_contain_text("以下为第 1 轮实测结果")
         assert not errors, errors
         print("PASS UI contract", kind, width, prefix or "/", "auto, cancel, reproduce, resume, review, preview, stale")
     except Exception:

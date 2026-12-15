@@ -6,6 +6,7 @@ import path from "node:path";
 import { z } from "zod";
 import { renderPreviewHtml, type BuildArtifact } from "../builder";
 import type { DebugEvidence, DebugPlan, Observation } from "../debug/types";
+import { countTargetIssue } from "../debug/targets";
 import type { Spec } from "../types";
 import { webResponse } from "../web/render";
 import { basePath } from "../app-path";
@@ -62,7 +63,7 @@ function valid(plan: DebugPlan) {
           plan.steps[snapshots.get(c.from)! - 1]?.target !== c.target)) ||
         (c.expected !== undefined && !short(c.expected, 120)) ||
         (c.assert === "grid" && (c.target !== "@page" || !/^(?:[1-9]|[12]\d|3[0-2])x(?:[1-9]|[12]\d|3[0-2])(?:@[1-9]\d{0,3}x[1-9]\d{0,3})?$/.test(c.expected ?? ""))) ||
-        (c.assert === "count" && !/^\d{1,4}$/.test(c.expected ?? "")) ||
+        (c.assert === "count" && (!/^\d{1,4}$/.test(c.expected ?? "") || countTargetIssue(c))) ||
         (["equals", "contains", "count", "persisted", "absent", "direction"].includes(c.assert) && c.expected === undefined) ||
         (c.assert === "direction" && !["up","down","left","right","turn"].includes(c.expected!)) ||
         (c.assert === "restarted" && (c.target !== "@canvas" || plan.steps[c.after - 1]?.action !== "click" ||

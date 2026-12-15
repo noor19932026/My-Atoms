@@ -13,11 +13,11 @@ import { workbench, viewFacts } from "./workbench";
 import { buildWeb, webFiles } from "../web/build";
 import { debugWeb, generationIssue, verifyCandidate } from "../web/engine";
 import { preferredPatch, WebFailure } from "../web/model";
-import { buildPlan, validPlan } from "./plan";
+import { buildPlan, preservesBaseline, ungroundedPageChecks, validPlan } from "./plan";
 import { repeatsPlan } from "./intent";
 import { candidateDiff, failedAttempts, repairInstruction } from "./memory";
 import { baselineDiagnosis, boundedEvidence, refineDiagnosis } from "./diagnosis";
-import { reviewSourceFix } from "./source-review";
+import { reviewSourceFix, reviewUncovered } from "./source-review";
 import { productAgent, resolveDispute, ScopeError } from "../agents/team";
 import { sourceObservations } from "./source-observations";
 import { repairRange } from "./repair-scope";
@@ -138,6 +138,9 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
   tools: Engine = engine) {
   if (previous && (previous.issueId !== job.issueId || previous.baseVersionId !== job.baseVersionId ||
       ["cancelled", "superseded"].includes(previous.status))) previous = undefined;
+  // 旧验收计划失效后只沿用用户反馈。错误的失败结论和候选摘要不得阻止新计划重新实测。
+  if (previous?.plan && !validPlan(previous.plan))
+    previous = { ...previous, plan: undefined, baseline: undefined, attempts: [] };
   const { pid, owner, deadline, revision } = ticket;
   const controller = new AbortController();
   const { signal } = controller;
@@ -275,6 +278,31 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         } catch { signal.throwIfAborted(); }
       }
     }
+    let reviewPreservation = false;
+    if (isolated && mode === "repair" && plan && job.baseline && initial === "failed" &&
+        remaining() > 3 && deadline - Date.now() > 65000) {
+      const disputed = ungroundedPageChecks(plan, job.baseline, [job.prompt, previous?.prompt ?? ""]);
+      if (disputed.length) {
+        status("planning", "部分保留项在原版中也不成立，正在复核检查方法。", "replan");
+        try {
+          const revised = await tools.plan(project, job.prompt, previous, signal, projectFacts, {
+            plan, baseline: job.baseline,
+            reason: "仅复核原版不满足的整页文字保留项 " + disputed.map(c => c.id).join("、") +
+              "。不能把多处文字拼接成连续字符串。保持原视口、所有步骤、故障目标和其余检查原样。用可实测的保留项替代推测，数据映射另由源码复核。不要输出 digest。",
+          }, context);
+          if (revised.digest !== plan.digest && preservesBaseline(plan, revised, disputed)) {
+            const retry = await observe(revised, version.spec, base);
+            if (assess(revised, retry.checks, true) === "failed" && revised.checks.every(c =>
+              c.role !== "regression" || retry.checks.some(row => row.id === c.id && row.status === "passed"))) {
+              reviewPreservation = true;
+              plan = job.plan = revised;
+              job.baseline = retry.checks;
+              observed = retry.evidence;
+            }
+          }
+        } catch { signal.throwIfAborted(); }
+      }
+    }
     const reproduction: DebugDiagnosis["reproduction"] =
       initial === "failed" ? "reproduced" : initial === "passed" ? "not_reproduced" : "unverified";
     const alternateInput = { before: version.spec, feedback: job.prompt, observations: projectFacts, files: version.files };
@@ -327,12 +355,15 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     if (mode === "reproduce" || !limits().repairs)
       return finish("needs_review", alternateFailed ? "独立检查已复现部分故障。仅复现模式未修改草稿。" : "已复现目标故障。本次仅复现，未生成修改。");
     if (sourceOnly) job.diagnosis.next = "已定位到相关源码，正在结合反馈检查修改。";
-    const seen = new Set(previous?.attempts.map(a => a.digest).filter(Boolean));
+    const seen = new Set(previous?.plan?.digest === plan?.digest
+      ? previous?.attempts.map(a => a.digest).filter(Boolean) : []);
     const cause = sourceOnly ? missing : plan && job.baseline ? summary(plan, job.baseline) : "独立检查发现目标异常";
     let working: Spec | undefined;
     const locations = job.diagnosis.evidence.flatMap(e => e.source === "source" && e.location ? [e.location.file] : []);
     let format: "literal" | "line" | undefined = project.spec.web?.tsx.includes("\n") && locations.length &&
       locations.every(f => f.endsWith(".tsx")) && !repairRange(project.spec.web.tsx, sourceFacts) ? "line" : undefined;
+    if (project.spec.web?.css && plan?.checks.some(c => c.assert === "grid" && c.role === "goal"))
+      format = "literal";
     let repeated = 0;
     for (let round = 1; round <= limits().repairs; round++) {
       if (remaining() < (sourceOnly ? 2 : 1))
@@ -528,10 +559,19 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
             attempt.result = "修改后无法核对原先的页面元素，未签发通过记录。";
             return finish("needs_review", attempt.result);
           }
-          if (job.task && job.task.goals.length > 1 && isolated) {
+          if (isolated && (reviewPreservation || plan.checks.some(c => c.assert === "grid") ||
+              (job.task && job.task.goals.length > 1))) {
             if (!remaining()) return finish("needs_review", "预算用尽，未能核对所有目标。");
             status("checking", "正在逐项核对本次要求与保留功能。", "review");
-            const review = await reviewSourceFix(job, files, signal, current && viewFacts(current));
+            let review = await reviewUncovered(job, files, signal);
+            if (!review && remaining()) {
+              status("checking", "复核意见缺少可核对依据，正在重新核对候选。", "review");
+              review = await reviewUncovered(job, files, signal);
+            }
+            if (!review) {
+              attempt.result = "浏览器检查通过，其余需求尚未核实。";
+              return finish("needs_review", attempt.result + "没有继续改动候选，保留了原草稿。");
+            }
             if (!review.accept) {
               attempt.result = review.feedback;
               checkpoint(ticket, job);
