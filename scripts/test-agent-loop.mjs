@@ -96,22 +96,18 @@ assert.equal(hidden.status, "needs_review");
 console.log("PASS Chromium 识别 15 个元素挤在一行，真实 3×5 网格通过");
 
 const owner = sample.scope.owner;
-const { limits } = env.jobs;
 if (!live) {
   await assert.rejects(env.planner.buildPlan(sample.saved, feedback, {
     plan:previousPlan, baseVersionId:sample.saved.draftVersionId, prompt:feedback, attempts:[],
   }), /模型/);
-  delete process.env.ATOMS_DEBUG_MAX_REPAIRS;
-  delete process.env.ATOMS_DEBUG_MAX_CALLS;
-  assert.equal(limits().calls, 10);
-  process.env.ATOMS_DEBUG_MAX_CALLS = "25";
-  assert.equal(limits().calls, 20);
+  process.env.ATOMS_DEBUG_MAX_REPAIRS = "1";
+  process.env.ATOMS_DEBUG_MAX_CALLS = "1";
   const { job, ticket } = env.jobs.enqueue(sample.scope, command(env, sample), feedback, undefined, 1);
-  for (let i=1; i<20; i++) env.jobs.checkpoint(ticket, job, "repair");
-  assert.equal(job.modelCalls, 20);
-  assert.throws(() => env.jobs.checkpoint(ticket, job, "repair"), /预算/);
+  for (let i=1; i<26; i++) env.jobs.checkpoint(ticket, job, "repair");
+  assert.equal(job.modelCalls, 26);
+  assert.ok(!("callLimit" in job));
   env.jobs.cancelJob(sample.scope, job.id);
-  console.log("PASS 初始意图计入预算，默认 10，上限 20，超出后阻断");
+  console.log("PASS 旧配置不再限次，超过 20 次照常记录，取消仍有效");
 } else {
   assert.equal(env.llm.llmStatus().model, "qwen-plus");
   let calls = 0;
@@ -136,7 +132,7 @@ if (!live) {
     for (const item of [sample, visual]) {
       const start = calls;
       const intent = await iterationIntent(item.scope.owner, item.saved, item.prompt);
-      assert.equal(intent.route, "repair");
+      assert.equal(intent.route, item === visual ? "change" : "repair");
       const cmd = command(env, item);
       const { job, ticket } = env.jobs.enqueue(item.scope, cmd, item.prompt, undefined, 1);
       await env.debug.runDebug(ticket, job, "repair");
@@ -144,7 +140,6 @@ if (!live) {
       console.log("RESULT",item.spec.web.kind,saved.status,"calls",saved.modelCalls,"attempts",saved.attempts.length,
         "reproduction",saved.diagnosis?.reproduction,"manual",!!saved.manualReview, saved.message, saved.attempts.map(a=>a.result));
       assert.equal(calls - start, saved.modelCalls);
-      assert.ok(calls - start <= limits().calls);
       assert.equal(saved.status, "pending_confirmation");
       assert.equal(env.store.listVersions(item.scope.pid).length, 1);
       const { candidate } = env.store.proposalEntry(item.scope.pid, saved.proposalId);

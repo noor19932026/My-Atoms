@@ -74,10 +74,9 @@ export type DebugAttempt = {
 
 export type DebugJob = {
   id: string;
-  task?: { goals: string[]; preserve: string[]; criteria?: { quote:string; type:"goal"|"preserve" }[] };
+  task?: { presentation?: boolean; goals: string[]; preserve: string[]; criteria?: { quote:string; type:"goal"|"preserve" }[] };
   issueId: string;
   modelCalls?: number;
-  callLimit?: number;
   manualReview?: string;
   baseVersionId: string;
   status: "queued" | "planning" | "reproducing" | "repairing" | "checking" | "pending_confirmation" |

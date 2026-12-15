@@ -33,7 +33,7 @@ export function groundedTask(input: Assignment, raw:unknown):Agreement {
     return Array.from(new Set([...quotes, ...prior.filter(t => history.includes(t) || (!quotes.length && current.includes(t)))]));
   };
   const goals = merge("goal", input.task?.goals);
-  return { goals:goals.length ? goals : [current], preserve:merge("preserve",input.task?.preserve), criteria };
+  return { ...(input.task?.presentation && { presentation: true }), goals:goals.length ? goals : [current], preserve:merge("preserve",input.task?.preserve), criteria };
 }
 
 export async function productAgent(input:Assignment):Promise<Agreement> {

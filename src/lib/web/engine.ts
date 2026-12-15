@@ -8,15 +8,16 @@ import { needsService, offlineHint, serviceHint } from "./intent";
 import { WebFailure, WebOutputError, needsMobileCheck, writeWeb } from "./model";
 import type { RepairRange } from "../debug/repair-scope";
 import { candidateCalculation, checkEditCandidate } from "../qa/service";
-import { behaviorIntent, changeClauses } from "./change-intent";
+import { behaviorIntent, changeClauses, cosmeticEdit } from "./change-intent";
 import { gameAudioIntent, gameEffects } from "./directions/game";
 import { gameAudioCalls } from "./game-audio";
 import type { WebContent, WebKind } from "./types";
 import { projectContext } from "../context/project";
+import { checkPaint, paintSummary } from "../qa/paint";
 import { limits } from "../debug/store";
 import { productAgent, ScopeError } from "../agents/team";
 import { checkDelivery, type DeliveryChecks, type DeliveryReport } from "../debug/delivery";
-import type { DebugJob } from "../debug/types";
+import type { DebugJob, Observation } from "../debug/types";
 
 function definition(web: WebContent): Spec {
   return { web, appName: web.title, accent: web.accent, tagline: web.summary, collections: [], pages: [] };
@@ -133,19 +134,19 @@ export async function verifyCandidate(previous: WebContent, web: WebContent, pro
 
 // 每轮只申请一次真实补丁。编辑基准可以是已核验部分行为的隔离候选。
 export async function debugWeb(project: Project, instruction: string, prompt: string, signal: AbortSignal,
-  working?: WebContent, range?: RepairRange, format?: "literal" | "line") {
+  working?: WebContent, range?: RepairRange, format?: "literal" | "line", styleProbe?: { open: string[] }) {
   const previous = project.spec?.web;
   if (!previous || !llmEnabled()) throw new WebFailure(offlineHint);
   const memory = projectContext(project, prompt);
   signal.throwIfAborted();
   const web = await writeWeb({ kind: previous.kind, prompt: instruction, memory, previous,
-    diagnosticRepair: true, diagnosticBase: working, diagnosticRange: format ? undefined : range,
+    diagnosticRepair: true, feedback: prompt, styleProbe, diagnosticBase: working, diagnosticRange: format ? undefined : range,
     diagnosticFormat: format }, undefined, signal);
   signal.throwIfAborted();
   return definition(web);
 }
 
-// 工作台生成与修改共享一份预算。确认时复用候选，不再规划或生成。
+// 工作台生成与修改只记录请求，按任务有效期和验证进展决定是否继续。确认时复用候选，不再规划或生成。
 export async function prepareWeb(project: Project, prompt: string, kind: WebKind, owner: string,
   run?: Run, preparationId?: string, task?: DebugJob["task"]) {
   if (!llmEnabled()) throw new WebFailure(offlineHint);
@@ -153,32 +154,34 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
   const previous = project.spec?.web;
   const memory = previous && project.draftVersionId ? projectContext(project, prompt) : undefined;
   const managed = !!(run || preparationId);
-  const budget = limits();
-  const signal = AbortSignal.timeout(budget.total);
-  let remaining = budget.calls - 2;
+  const signal = AbortSignal.timeout(limits().total);
   const frozen: DeliveryChecks = {};
   let announced = false;
   let round = 0;
-  const errors = new Map<string, number>();
+  const errors = new Set<string>();
   function reserve() {
-    if (remaining <= 0 || signal.aborted) return false;
+    if (signal.aborted) return false;
     const expired = store.reserveRequest(owner, true, run?.id ?? preparationId);
     if (expired) throw new WebFailure(expired);
-    remaining--;
     return true;
   }
-  if (managed && remaining >= 2 && reserve()) {
+  if (managed && reserve()) {
     try {
       task = await productAgent({ prompt, task, kind, signal, prior:memory?.originalRequest });
     } catch (error) {
       throw new WebFailure(error instanceof ScopeError ? error.message : "产品目标暂未整理完成，请重试。");
     }
   }
-  const request = { kind, prompt, previous, memory, task, adaptive: managed };
+  const styleProbe = previous && cosmeticEdit(prompt, task?.presentation) ? { open: [] as string[] } : undefined;
+  const request = { kind, prompt, previous, memory, task, adaptive: managed, styleProbe };
+  let original: BuildArtifact | undefined;
+  let paintFailed = false;
   let correction: { issue: Issue; files?: WebContent } | undefined;
   for (;;) {
+    signal.throwIfAborted();
     let web: WebContent | undefined;
     try {
+      if (styleProbe) styleProbe.open = [];
       web = await writeWeb(request, correction && {
         error: correction.issue.message, files: correction.files, byLine: correction.issue.code === "patch",
         syntax: correction.issue.code === "syntax",
@@ -197,7 +200,24 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
       else verifyGameAudio(web, prompt);
       let verification: DeliveryReport | undefined;
       if (managed) {
-        verification = await checkDelivery({ spec: definition(web), files, artifact, task, prompt, signal }, reserve, frozen);
+        let paint: Observation[] | undefined;
+        if (styleProbe && previous && web.tsx === previous.tsx && web.css.startsWith(previous.css)) {
+          original ??= await buildWeb(webFiles(previous));
+          paint = await checkPaint({ spec: definition(previous), artifact: original }, { spec: definition(web), artifact },
+            prompt, styleProbe.open, signal);
+          if (paint.some(row => row.status === "failed") ||
+              (paintFailed && (!paint.length || paint.some(row => row.status !== "passed")))) {
+            paintFailed = true;
+            throw new WebOutputError("behavior", "样式复测未通过。" + paintSummary(paint));
+          }
+        }
+        verification = await checkDelivery({ spec: definition(web), files, artifact, task, prompt, signal, paint }, reserve, frozen);
+        if (paint?.length && verification.outcome !== "failed") {
+          const partial = paint.some(r => r.status !== "passed");
+          if (partial) verification.outcome = "partial";
+          verification.message = ("样式复测　" + paintSummary(paint) + "。" +
+            (partial ? "部分样式请在预览中核对。" : "") + verification.message).slice(0, 480);
+        }
         signal.throwIfAborted();
         if (verification.outcome === "failed") throw new WebOutputError("behavior", verification.message);
       }
@@ -209,14 +229,14 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
       // 服务不可用、取消、租约和事务冲突不属于模型输出错误。
       if (!issue) throw error;
       const stage = error instanceof BuildError ? "构建" : "生成结果";
-      const key = issue.code + ":" + issue.message + ":" + (web ? store.digest(JSON.stringify(webFiles(web))) : "");
-      errors.set(key, (errors.get(key) ?? 0) + 1);
-      if (issue.code === "timeout" || issue.code === "compiler" || errors.get(key)! > 1 || !reserve()) {
+      const key = issue.code + ":" + issue.message;
+      if (issue.code === "timeout" || issue.code === "compiler" || errors.has(key) || !reserve()) {
         const attempt = correction ? "自动修正后仍未通过" : "未通过";
         const detail = issue.code === "patch"
           ? "未能准确定位需要修改的代码。请说明要调整的区域及希望保留的内容后重试。" : issue.message;
         throw new WebFailure(stage + attempt + "校验。" + detail + (previous ? "已保留原草稿。" : ""));
       }
+      errors.add(key);
       round++;
       if (run && announced && store.getRun(run.id)?.status === "verifying") {
         store.progress(run.id, "repairing", "engineer", [

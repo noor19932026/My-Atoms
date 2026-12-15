@@ -34,6 +34,8 @@
 .card details { padding: 8px 0; border-top: 1px solid #edf0f6; }
 .card summary { cursor: pointer; font-weight: 500; }
 .card ol { padding-left: 20px; margin: 6px 0 0; }
+.card .goals { list-style: decimal outside; color: #293650; }
+.goals li { display: list-item; padding: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pair { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .result { flex: 1 1 110px; min-width: 0; padding: 7px 9px; background: #f6f8fc; border-radius: 9px; font-weight: normal; }
 .result div { max-height: 6em; overflow: auto; white-space: pre-wrap; }

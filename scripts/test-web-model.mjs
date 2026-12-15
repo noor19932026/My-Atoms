@@ -1,4 +1,4 @@
-// Node 24。只替换模型 HTTP 响应，解析、受限构建和修复预算使用真实实现。
+// Node 24。只替换模型 HTTP 响应，解析、受限构建和修复进度使用真实实现。
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { registerHooks } from "node:module";
@@ -117,11 +117,17 @@ mock(JSON.stringify({ ...metadata, edits: [
 const reindented = await prepareWeb({ ...iteration, spec: formatted }, "每步改为八", "tool", owner);
 assert.match(reindented.spec.web.tsx, /n \+ 8/);
 assert.equal(calls.length, 1);
-mock(JSON.stringify({ ...metadata, title: "仅改元信息", edits: [] }), block("json", JSON.stringify(metadata)));
+mock(JSON.stringify({ ...metadata, title: "仅改元信息", edits: [] }), JSON.stringify({ ...metadata, title: "仍仅改元信息", edits: [] }));
 await assert.rejects(prepareWeb(iteration, "增加重置按钮", "tool", owner), WebFailure);
 assert.equal(calls.length, 2);
+// 不同失败提供了新信息时应继续，旧预算为 3 时这条路径曾提前中断。
 const linePatch = JSON.stringify({ summary: "加九", edits: [{ file: "tsx", startLine: 4, endLine: 4,
   lines: [good.split("\n")[3].replace("n + 7", "n + 9")] }] });
+mock(JSON.stringify({ ...metadata, edits:[...edits,...edits] }), block("json", JSON.stringify(metadata)), linePatch);
+const continued = await prepareWeb(iteration, "修改计数", "tool", owner);
+assert.equal(calls.length, 3);
+assert.equal(continued.spec.web.tsx, good.replace("n + 7", "n + 9"));
+console.log("PASS 不同失败后继续修正并交付，重复相同失败时停止");
 mock(JSON.stringify({ ...metadata, edits: [...edits, ...edits] }), linePatch);
 const retried = await prepareWeb(iteration, "修改计数", "tool", owner);
 assert.equal(retried.files["src/App.tsx"], good.replace("n + 7", "n + 9"));

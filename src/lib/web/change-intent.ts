@@ -56,3 +56,17 @@ export function behaviorIntent(prompt: string): { required: boolean; enter: bool
   return { required: required || fields.size > 0 || formats.size > 0, enter: fields.size > 0,
     ...(fields.size === 1 && { field: [...fields][0] }), ...(formats.size === 1 && { places: [...formats][0] }) };
 }
+
+// 仅在所有目标都是现有 DOM 的外观时缩小编辑范围。混合需求仍可修改组件。
+export function cosmeticEdit(prompt: string, presentation?: boolean) {
+  const parts = changeClauses(prompt);
+  if (!parts.length || behaviorIntent(prompt).required || mobileIntent(prompt)) return false;
+  const paint = /颜色|背景|底色|配色|边框|边线|圆角|描边|字体|字号|字重|阴影|对比度|太浅|太淡|太暗|太深|看不清|透明度|色调|色彩|色值|前景色|文字色|加深|调亮|#[a-f0-9]{3,8}\b/i;
+  if (!parts.some(s => paint.test(s)) ||
+      /错位|消失|无效|没生效|仍然|还是没|未生效|溢出|遮挡|报错|没反应|失灵|卡住|计算错误|无法|不起作用|画布|canvas|svg/.test(prompt)) return false;
+  if (parts.some(s => /(?:新增|增加|添加|加上|删掉|删除|实现|支持|改为|加入|启用|关闭|导出|下载|跳转|上传|显示|隐藏|点击|重置|计算|保存|切换|调整|改变|修复).{0,10}(?:按钮|功能|逻辑|数据|行为|文字内容|文案|链接|页面|交互|数值|快捷键|计分|步长|速度|公式|时间|记录)(?!的?(?:背景|底色|颜色|字号|边框|样式|圆角))|(?:标题|文案|名称|文字|文本|内容)(?:改成|改为|替换|换成)|点击.{0,10}(?:后|时)|计时|快捷键|按键/.test(s))) return false;
+  // “在…时，…”是生效条件。前置条件本身没有要求增加功能，也不应覆盖后面的视觉目标。
+  const onlyPaint = parts.every((part, index) => paint.test(part) ||
+    (/(?:的时候|状态下|时|情况下|模式下)$/.test(part) && paint.test(parts[index + 1] ?? "")));
+  return onlyPaint || presentation === true;
+}

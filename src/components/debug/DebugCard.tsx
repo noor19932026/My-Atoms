@@ -71,7 +71,7 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
   // 兼容旧版计划校验失败的记录。内部参数无法由用户修正。
   const planError = job.message?.startsWith("无法安全复测");
   const note = planError ? "平台未能自动检查这个目标，未生成修改。" : job.message;
-  const summary = [job.prompt, label, note, ...(job.diagnosis?.findings.map(f => f.summary) ?? [])].filter(Boolean).join("\n");
+  const summary = [job.prompt, label, note, ...(job.task?.goals.map((g, i) => (i + 1) + ". " + g) ?? []), ...(job.diagnosis?.findings.map(f => f.summary) ?? [])].filter(Boolean).join("\n");
   return <section className={styles.card} aria-label="调试报告" data-stage={job.status}>
     <header><strong role="status">{running && <i className="spinner"/>}{label}</strong>
       <small>{name(job.baseVersionId)}{applied && job.versionId && " → " + name(job.versionId)}</small></header>
@@ -85,9 +85,9 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
       "未找到对应的待确认方案，请重新同步。"}</p>}
     {current && applied && <p role="status">{loaded === version ?
       "当前预览已加载对应版本。" : "尚未确认新版本预览已加载。"}</p>}
-    {job.task && job.task.goals.length > 0 && <details>
+    {job.task && job.task.goals.length > 0 && <details open>
       <summary>本轮目标 · {job.task.goals.length} 项</summary>
-      <ol>{job.task.goals.map((goal, i) => <li key={i}>{goal}</li>)}</ol>
+      <ol className={styles.goals}>{job.task.goals.map((goal, i) => <li key={i}><span>{goal}</span></li>)}</ol>
       {!!job.task.preserve.length && <p>需要保留 · {job.task.preserve.join("、")}</p>}
     </details>}
     {job.diagnosis && <Diagnosis diagnosis={job.diagnosis}
@@ -122,7 +122,7 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
     </details>}
     {(job.attempts.length > 0 || job.modelCalls !== undefined || planError) && <details>
       <summary>处理记录{job.attempts.length > 0 && " · 尝试 " + job.attempts.length + " 轮"}</summary>
-      {job.modelCalls !== undefined && <small>模型请求计数 {job.modelCalls}{job.callLimit && " / " + job.callLimit}</small>}
+      {job.modelCalls !== undefined && <small>模型请求计数 {job.modelCalls} 次</small>}
       {planError && <p>{job.message}</p>}
       {job.attempts.map(a => <div key={a.round}>
         <strong>第 {a.round} 轮 · {a.result}</strong><p>{a.cause}</p><p>{a.change}</p>

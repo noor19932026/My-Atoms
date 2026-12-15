@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import * as core from "../store";
+import { normalizeDiagnosis } from "./diagnosis";
 import type { Project } from "../types";
 import type { DebugDiagnosis, DebugJob } from "./types";
 
@@ -19,9 +20,8 @@ function bounded(key: string, max: number, fallback = max) {
 }
 
 export function limits() {
-  const calls = bounded("ATOMS_DEBUG_MAX_CALLS", 20, 10);
-  return { calls, total: bounded("ATOMS_DEBUG_TIMEOUT_MS", 1_200_000, 600_000), check: bounded("ATOMS_DEBUG_CHECK_TIMEOUT_MS", 45_000),
-    repairs: process.env.ATOMS_DEBUG_REPRODUCE_ONLY === "1" ? 0 : bounded("ATOMS_DEBUG_MAX_REPAIRS", calls) };
+  return { total: bounded("ATOMS_DEBUG_TIMEOUT_MS", 1_200_000, 600_000), check: bounded("ATOMS_DEBUG_CHECK_TIMEOUT_MS", 45_000),
+    reproduceOnly: process.env.ATOMS_DEBUG_REPRODUCE_ONLY === "1" };
 }
 
 function decode(row?: Record<string, unknown>): DebugJob | null {
@@ -29,7 +29,13 @@ function decode(row?: Record<string, unknown>): DebugJob | null {
   try {
     const job = JSON.parse(String(row.body)) as DebugJob;
     if (job.id === row.id && typeof job.issueId === "string" && typeof job.prompt === "string" &&
-        typeof job.baseVersionId === "string" && Array.isArray(job.attempts)) return job;
+        typeof job.baseVersionId === "string" && Array.isArray(job.attempts)) {
+      if (job.diagnosis) job.diagnosis = normalizeDiagnosis(job.diagnosis, !!job.finishedAt);
+      if ("callLimit" in job && job.finishedAt && /调用预算|预算用尽/.test(job.message))
+        job.message = "这次历史任务因旧版调用上限而停止。现在已取消该上限，可以重新发送需求。";
+      Reflect.deleteProperty(job, "callLimit");
+      return job;
+    }
   } catch { /* 损坏记录不能用作重试依据。 */ }
   throw new DebugError(409, "调试记录不完整，请重新排查。");
 }
@@ -169,7 +175,7 @@ export function enqueue(scope: Scope, cmd: Command, prompt: string, issueId?: st
     if (!preparation) throw new DebugError(409, "正在处理其他任务，请稍后再试。");
     const revision = core.protection(pid).revision;
     const job: DebugJob = { id: core.uid("dbg_"), issueId: issueId ?? core.uid("issue_"),
-      prompt, task, modelCalls: intentCalls, callLimit: limits().calls, baseVersionId: cmd.baseVersionId, attempts: [], startedAt: now, status: "queued", message: "已接收，等待排查。" };
+      prompt, task, modelCalls: intentCalls, baseVersionId: cmd.baseVersionId, attempts: [], startedAt: now, status: "queued", message: "已接收，等待排查。" };
     // 已应用的记录与待确认凭据保留，其他历史只保留最近 20 条。
     sql.prepare(`DELETE FROM debug_jobs WHERE rowid IN (SELECT rowid FROM debug_jobs
       WHERE pid=? AND owner=? AND preparation IS NULL AND CASE WHEN json_valid(body)
@@ -192,9 +198,8 @@ export function checkpoint(ticket: Ticket, job?: DebugJob, call?: "product" | "p
     if (!row) return false;
     if (job && (job.id !== id || job.baseVersionId !== decode(row)?.baseVersionId)) return false;
     if (call) {
-      if (Number(row.calls) >= limits().calls ||
-          (call === "repair" && !limits().repairs))
-        throw new DebugError(409, "已达到本次调试的调用预算。");
+      if (call === "repair" && limits().reproduceOnly)
+        throw new DebugError(409, "当前只允许复现，未生成修改。");
       const error = reserve(owner, true, preparation);
       if (error) throw new DebugError(429, error);
     }

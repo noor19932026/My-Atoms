@@ -32,24 +32,69 @@ MEASURE = r"""(root, controls) => {
       .map(v => v<=.04045 ? v/12.92 : ((v+.055)/1.055)**2.4);
     return .2126*r+.7152*g+.0722*b;
   };
-  const contrast = el => {
-    // 非纯色、变色处理等情形下不把推测值当作实测数字。
-    if (![...el.childNodes].some(n => n.nodeType===3 && n.length)) return;
-    const fg = rgb(getComputedStyle(el).color);
-    if (!fg) return;
-    let bg;
-    for (let p=el; p; p=p.parentElement) {
-      const style = getComputedStyle(p);
-      if (style.opacity!=='1' || style.filter!=='none' || style.mixBlendMode!=='normal') return;
-      if (bg) continue;
-      if (style.backgroundImage!=='none') return;
-      if (style.backgroundColor==='rgba(0, 0, 0, 0)') continue;
-      bg = rgb(style.backgroundColor);
-      if (!bg) return;
-    }
-    const a=luminance(fg), b=luminance(bg || [255,255,255]);
-    return Math.floor(100*(Math.max(a,b)+.05)/(Math.min(a,b)+.05))/100;
+  const ratio = (a,b) => {
+    const x=luminance(a), y=luminance(b);
+    return Math.round(100*(Math.max(x,y)+.05)/(Math.min(x,y)+.05))/100;
   };
+  const composite = (color, base) => {
+    const opaque = rgb(color);
+    if (opaque) return opaque;
+    const m=/^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$/.exec(color);
+    if (!m || !base) return;
+    const alpha=Number(m[4]);
+    return base.map((v,i)=>v*(1-alpha)+Number(m[i+1])*alpha);
+  };
+  // 从外到内逐层合成纯色背景。渐变、位图、滤镜及分组透明度没有可靠的单一背景值。
+  const layers = new WeakMap();
+  function surface(el) {
+    if (!el) return [255,255,255];
+    if (layers.has(el)) return layers.get(el);
+    const s=getComputedStyle(el);
+    const under=surface(el.parentElement);
+    const color=under && s.opacity==='1' && s.filter==='none' && s.mixBlendMode==='normal' &&
+      s.backgroundImage==='none' && s.backdropFilter==='none' ? composite(s.backgroundColor, under) : undefined;
+    layers.set(el,color);
+    return color;
+  }
+  function paint(el,style) {
+    const result={};
+    const bg=surface(el), parent=surface(el.parentElement);
+    if (!bg || !parent) return result;
+    result.backgroundContrast=ratio(bg,parent);
+    result.backgroundLuminance=Math.round(luminance(bg)*10000)/10000;
+    if ([...el.childNodes].some(n=>n.nodeType===3 && n.nodeValue.trim())) {
+      const fg=composite(style.color,bg);
+      if (fg) result.contrast=ratio(fg,bg);
+    }
+    if (style.borderImageSource!=='none') return result;
+    const widths=[], contrasts=[], edges=[];
+    for (const side of ['Top','Right','Bottom','Left']) {
+      const prefix='border'+side;
+      const width=parseFloat(style[prefix+'Width']);
+      const color=composite(style[prefix+'Color'], style.backgroundClip==='border-box' ? bg : parent);
+      if (!color) return result;
+      widths.push(['none','hidden'].includes(style[prefix+'Style']) ? 0 : width);
+      contrasts.push(ratio(color,parent));
+      edges.push({side:side.toLowerCase(),width,color});
+    }
+    result.borderWidth=Math.min(...widths);
+    result.borderContrast=result.borderWidth ? Math.min(...contrasts) : 1;
+    if (result.borderWidth && el.childElementCount<=64) {
+      // 只检查直接贴边的实色盒，不猜测图像、阴影或绘制内容。
+      const box=el.getBoundingClientRect(), adjacent=[];
+      for (const child of el.children) {
+        if (!visible(child) || getComputedStyle(child).backgroundColor==='rgba(0, 0, 0, 0)') continue;
+        const fill=surface(child);
+        if (!fill) continue;
+        const rect=child.getBoundingClientRect();
+        for (const {side,width,color} of edges) {
+          if (Math.abs(Math.abs(box[side]-rect[side])-width)<.75) adjacent.push(ratio(color,fill));
+        }
+      }
+      if (adjacent.length) result.borderInnerContrast=Math.min(...adjacent);
+    }
+    return result;
+  }
   function readability(el, style) {
     const baselines = new Set();
     const range = document.createRange();
@@ -130,7 +175,9 @@ MEASURE = r"""(root, controls) => {
     const style = getComputedStyle(el);
     const display = style.display.replace(/^inline-/, '');
     const children = [...el.children];
-    const ratio = shown ? contrast(el) : undefined;
+    // 仅内部比对用，类名和 ID 不离开浏览器。
+    const keys=[el.localName,...[...el.classList].slice(0,20).map(c=>'.'+c)];
+    if (el.id) keys.push('#'+el.id);
     items.push({
       tag, ref:own, depth, ...(parent && {parent}),
       display: ['block','grid','flex','inline','contents','none'].includes(display) ? display : 'other',
@@ -143,7 +190,7 @@ MEASURE = r"""(root, controls) => {
       overflowY:num(Math.max(0, el.scrollHeight-el.clientHeight)),
       ...(el.matches(':disabled') && {disabled:true}),
       ...(shown && targets.has(el) && {target:targets.get(el)}),
-      ...(ratio !== undefined && {contrast:ratio}), ...(shown && layout(el,children))
+      paintKeys:keys.filter(k=>k.length<=120).map(ref), ...(shown && paint(el,style)), ...(shown && layout(el,children))
     });
     if (tag==='svg') return;
     for (let i=0;i<children.length && items.length<600;i++) {

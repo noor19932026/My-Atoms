@@ -79,7 +79,7 @@ function valid(plan: DebugPlan) {
 // 临时测试只读取本次浏览器测量的数值。模型不能传脚本、属性名、选择器或地址。
 const measures = ["width", "height", "x", "y", "fontSize", "contrast", "overflowX", "overflowY",
   "visible", "rows", "cols", "children", "cells", "regular", "depth", "inView", "covered",
-  "fontWeight", "lineHeight", "lines", "overlap"] as const;
+  "fontWeight", "lineHeight", "lines", "overlap", "backgroundContrast", "backgroundLuminance", "borderWidth", "borderContrast", "borderInnerContrast"] as const;
 const reference = z.string().regex(/^e[0-9a-f]{8}$/);
 const previewTests = z.array(z.object({
   id: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/), ref: reference, metric: z.enum(measures),
@@ -92,7 +92,7 @@ export function validPreviewTests(tests: unknown): tests is PreviewTest[] {
 export const previewTestGuide = [
   '首屏可选临时断言 tests:[{"id":"titleContrast","ref":"e12345678","metric":"contrast","op":">=","value":4.5}]。',
   "最多 6 项，id 是唯一英文短标识，ref 只能抄本页 elements 中的引用，op 为 <=、= 或 >=，value 为数字。",
-  "metric 可选 " + measures.join(",") + "。尺寸和溢出量为像素，visible=1 为具有可见布局盒，contrast 为纯色文字对比度。",
+  "metric 可选 " + measures.join(",") + "。尺寸和溢出量为像素，visible=1 为具有可见布局盒，contrast 仅为该元素直接文字与背景的对比度。backgroundContrast 为合成背景与父背景对比度，backgroundLuminance 为背景相对亮度。borderWidth 是四边最小有效宽度，borderContrast 为边框与外部底色最低对比度，borderInnerContrast 为边框与贴边实色子项最低对比度。属性缺失表示无法可靠测量。",
   "depth 是层级，inView 是视口内面积百分比，covered 是被其他元素挡住的命中测试点百分比，overlap 是与单个兄弟元素相交的最大面积百分比。重叠可能是设计选择。lines 为直接文本行数。",
   "rows、cols 按子项的实际坐标计数，cells 是参与测量的数量，regular=1 表示网格完整且无重叠和越界。",
   "仅检验与目标相关且可测的条件。不推断点击后状态，不用首屏几何代替交互或功能检查。",
@@ -101,6 +101,12 @@ export const previewTestGuide = [
 const distance = z.number().finite().min(-100000).max(100000);
 const element = z.object({
   ref: reference, parent: reference.optional(),
+  paintKeys: z.array(reference).max(22).optional(),
+  backgroundContrast: z.number().min(1).max(21).optional(),
+  backgroundLuminance: z.number().min(0).max(1).optional(),
+  borderWidth: z.number().min(0).max(100000).optional(),
+  borderContrast: z.number().min(1).max(21).optional(),
+  borderInnerContrast: z.number().min(1).max(21).optional(),
   tag: z.enum(["root","main","section","article","header","footer","nav","aside","div","form","label",
     "h1","h2","h3","h4","h5","h6","p","span","button","a","input","textarea","select","canvas","img",
     "output","ul","ol","li","table","tr","td","th","svg","dialog","other"]),
@@ -143,22 +149,29 @@ export type CapturedPreview = {
   width: number; height: number; image: string; elements: PreviewElement[]; summary: string;
 };
 
-function inspectionPlan(viewport: DebugPlan["viewport"]): DebugPlan {
+function inspectionPlan(viewport: DebugPlan["viewport"], open: string[] = []): DebugPlan {
+  const steps: DebugPlan["steps"] = [{ action: "wait", ms: 300 }];
+  for (const target of open) steps.push({ action: "click", target }, { action: "wait", ms: 350 });
   return {
-    viewport, goal: "检查应用首屏", digest: "inspection", steps: [{ action: "wait", ms: 300 }],
+    viewport, goal: "检查应用首屏", digest: "inspection", steps,
     checks: [{ id: "load", role: "regression", title: "首屏运行", target: "@page",
-      assert: "noError", required: true, after: 1 }],
+      assert: "noError", required: true, after: steps.length }],
   };
+}
+
+// 只在隔离 Web 预览执行经原有动作校验的可见按钮点击。未进入目标界面时不使用首屏替代。
+export async function inspectPaint(input: Omit<Input, "plan">, open: string[], viewport: DebugPlan["viewport"]) {
+  if (!input.artifact.web || open.length > 3) return;
+  const result = await run({ ...input, plan: inspectionPlan(viewport, open) }, true, "inspect");
+  if (result.checks[0]?.status === "passed") return result.layout?.elements;
 }
 
 function layoutSummary(all: PreviewElement[]) {
   const overflow = all[0]?.overflowX;
   const shown = all.filter(e => e.visible && e.inView > 0);
-  const contrasts = shown.flatMap(e => e.contrast === undefined ? [] : [e.contrast]);
   const sizes = shown.filter(e => e.lines).map(e => e.fontSize);
   const covered = shown.filter(e => e.target && (e.covered ?? 0) >= 50).length;
   return "首屏已加载" + (overflow ? "，横向溢出 " + overflow + " px" : "") +
-    (contrasts.length ? "，可测文字最低对比度 " + Math.min(...contrasts) : "") +
     (sizes.length ? "，文字 " + Math.min(...sizes) + "–" + Math.max(...sizes) + " px" : "") +
     (covered ? "，" + covered + " 个控件至少一半采样点被遮挡" : "");
 }
@@ -177,7 +190,7 @@ export async function capturePreview({ viewport = "desktop", ...input }: Omit<In
   const width = header.readUInt32BE(16), height = header.readUInt32BE(20);
   if (width !== (viewport === "mobile" ? 390 : 1120) || height !== (viewport === "mobile" ? 844 : 800))
     throw new Error("预览图像与布局坐标不一致。");
-  return { width, height, image, elements: elements.filter(e => e.visible && e.inView > 0),
+  return { width, height, image, elements: elements.filter(e => e.visible && e.inView > 0).map(({ paintKeys: _, ...e }) => e),
     summary: width + "×" + height + " " + layoutSummary(elements) + "。已遮蔽表单输入与识别出的敏感区域。" };
 }
 
@@ -213,7 +226,7 @@ export async function inspectPreview({ viewport = "desktop", tests = [], ...inpu
     if (e.overflowX || (e.contrast ?? 21) < 3 || (e.cells ?? 0) >= 4 || (e.covered ?? 0) >= 50) return 3;
     return /^(?:button|a|input|select|textarea|canvas|output|h[1-6])$/.test(e.tag) ? 2 : 1;
   };
-  const elements = [...all].sort((a,b) => priority(b) - priority(a)).slice(0, 32);
+  const elements = [...all].sort((a,b) => priority(b) - priority(a)).slice(0, 32).map(({ paintKeys: _, ...e }) => e);
   evidence.push(...result.evidence.filter(e => e.code === "runtime").slice(0, 3)
     .map(e => ({ ...e, id: id + "_" + e.id })));
   return { status, ready: status === "ready", summary, evidence, checks, elements, screenshotHash: result.layout?.screenshotHash };

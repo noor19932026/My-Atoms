@@ -3,7 +3,8 @@ import type { ProjectContext } from "../context/project";
 import type { RepairRange } from "../debug/repair-scope";
 import { memoryPolicy } from "../context/policy";
 import type { WebContent, WebKind } from "./types";
-import { behaviorIntent, changeClauses, mobileIntent } from "./change-intent";
+import { cssProblem } from "./css-patch";
+import { behaviorIntent, cosmeticEdit, changeClauses, mobileIntent } from "./change-intent";
 import { audioGuidance, direction as game, gameAudioIntent } from "./directions/game";
 import { direction as site } from "./directions/site";
 import { direction as tool } from "./directions/tool";
@@ -155,6 +156,10 @@ export function applyEdits(raw: unknown, previous: WebContent, byLine = false): 
     boundary[file] = start;
     next[file] = next[file].slice(0, start) + replace + next[file].slice(end);
   }
+  if (next.css !== css) {
+    const issue = cssProblem(css, next.css, spans.filter(s => s.file === "css"));
+    if (issue) throw new WebOutputError("patch", issue);
+  }
   if (!next.summary || !next.tsx.trim() || (css.trim() && !next.css.trim()))
     throw new WebOutputError("patch", "补丁缺少摘要或会清空应用文件");
   if (next.tsx === tsx && next.css === css) {
@@ -268,7 +273,9 @@ export function parseResponse(text: string, kind: WebKind): WebContent {
 export type WebRequest = {
   kind: WebKind;
   prompt: string;
-  task?: { goals: string[]; preserve: string[] };
+  task?: { goals: string[]; preserve: string[]; presentation?: boolean };
+  styleProbe?: { open: string[] };
+  feedback?: string;
   adaptive?: boolean;
   previous?: WebContent;
   context?: string[];
@@ -315,6 +322,8 @@ export function applyStyles(raw: unknown, previous: WebContent): WebContent {
       previous.css.trim().endsWith(css)) {
     throw new WebOutputError("patch", "请给出完整、有效且有实际变化的新增样式规则。");
   }
+  const issue = cssProblem("", css);
+  if (issue) throw new WebOutputError("patch", issue);
   return { ...previous, summary: reply.summary.trim().slice(0, 300), css: previous.css + "\n" + css };
 }
 
@@ -356,11 +365,15 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
   const mobile = previous && needsMobileCheck(prompt)
     ? "\n按真实的 390px 视口验收。固定像素宽的容器请同时覆盖 width 和 min-width，前者改用流式宽度，后者允许收缩到 0。若这两项写在行内，覆盖它们的每一条声明都必须带 !important。用 max-width 单独保留桌面上限。按用户要求在窄屏改变排列方向，控制子项宽度。"
     : "";
-  if (previous && !request.adaptive && !request.diagnosticRepair && !audio?.change && stylesOnly(prompt)) {
+  const feedback = request.feedback ?? prompt;
+  const surface = !!request.styleProbe && !previous?.tsx.includes("<canvas") && cosmeticEdit(feedback, request.task?.presentation);
+  if (previous && !(kind === "game" && gameAudioIntent(feedback).change) && (surface || (!request.diagnosticRepair && stylesOnly(prompt)))) {
     // 即使首次增量编译失败，也从原稿重新追加，禁止切回 JSX 或沿用失败样式。
     return { base: previous, byLine: false, styleOnly: true,
-      system: styleProtocol + mobile + "若有 rejectedCss，请根据实测原因重新给出完整增量，不要沿用错误。\n" + boundaries + policy,
-      user: JSON.stringify({ request: prompt, memory, tsx: previous.tsx, css: previous.css, accent: previous.accent,
+      system: styleProtocol + mobile + (surface ?
+        "本轮额外必填 open 字段。若目标在点击后才出现，必须给 open 数组，按顺序写出从初始界面到目标所需按钮的可见原文，最多三次点击。首屏可见填 []。不要用选择器作为按钮名。样式优先使用已有的简单类名或其组合，避免嵌套。用户表示背景太浅或看不清且没有指定色值时，选择与周围底色明暗对比至少 2.5 的实色，明显拉开与其他状态的区分。不要只稍微加深。外围边框用比内部填色明显更深的独立实线，和内部子项、外部背景都要能分辨，保持盒模型尺寸。" : "") +
+        "若有 rejectedCss，请根据实测原因重新给出完整增量，不要沿用错误。\n" + boundaries + policy,
+      user: JSON.stringify({ request: feedback, task: request.task, diagnostic: request.feedback ? prompt : undefined, memory, tsx: previous.tsx, css: previous.css, accent: previous.accent,
         rejectedCss: repair?.files?.css.startsWith(previous.css)
           ? repair.files.css.slice(previous.css.length).trim().slice(0, 5000) || undefined : undefined,
         repair: repair?.error }) };
@@ -439,7 +452,7 @@ export async function writeWeb(request: WebRequest, repair?: Repair, signal?: Ab
   const { base, system, user, byLine, styleOnly, mixed } = webPrompt(request, repair);
   try {
     if (base) {
-      if (request.diagnosticRepair && request.diagnosticRange) {
+      if (!styleOnly && request.diagnosticRepair && request.diagnosticRange) {
         const { startLine, endLine } = request.diagnosticRange;
         const data = JSON.parse(user);
         const only = { ...data, repairRange: { startLine, endLine, original: base.tsx.split(/\r?\n/).slice(startLine - 1, endLine).join("\n") } };
@@ -453,7 +466,16 @@ export async function writeWeb(request: WebRequest, repair?: Repair, signal?: Ab
       }
       const patch = await chatJson({ system, user, stage: request.diagnosticRepair ? "REPAIR" : "WEB_EDIT", signal });
       if (mixed) return applyMixedEdits(patch, base, byLine);
-      return styleOnly ? applyStyles(patch, base) : applyLocatedEdits(patch, base, byLine);
+      if (!styleOnly) return applyLocatedEdits(patch, base, byLine);
+      if (request.styleProbe && patch && typeof patch === "object" && "open" in patch) {
+        const { open, ...style } = patch;
+        if (!Array.isArray(open) || open.length > 3 || open.some(target =>
+            typeof target !== "string" || !target.trim() || target.length > 90))
+          throw new WebOutputError("patch", "请仅提供进入目标所需的可见按钮文字。");
+        request.styleProbe.open = open;
+        return applyStyles(style, base);
+      }
+      return applyStyles(patch, base);
     }
     const text = await chatText({ system, user, stage: "WEB_GENERATE", signal });
     return parseResponse(text, request.kind);

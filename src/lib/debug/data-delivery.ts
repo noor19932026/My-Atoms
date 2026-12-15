@@ -13,19 +13,16 @@ import type { DebugJob } from "./types";
 // 与 Web 应用使用相同的运行检查。只有候选数据结构进入隔离环境，不读取项目中的业务行。
 export async function prepareData(project: Project, prompt: string, owner: string, ticket: string,
   current?: Spec, task?: DebugJob["task"]) {
-  const budget = limits();
-  const signal = AbortSignal.timeout(budget.total);
-  let remaining = budget.calls - 2;
+  const signal = AbortSignal.timeout(limits().total);
   const reserve = () => {
-    if (remaining <= 0 || signal.aborted) return false;
+    if (signal.aborted) return false;
     const error = reserveRequest(owner, true, ticket);
     if (error) throw new DataPlanFailure(error);
-    remaining--;
     return true;
   };
   const frozen: DeliveryChecks = {};
   const seen = new Set<string>();
-  if (remaining >= 2 && reserve()) {
+  if (reserve()) {
     try { task = await productAgent({ prompt, task, kind:"data", signal, prior:current && project.prompt }); }
     catch (error) { throw new DataPlanFailure(error instanceof ScopeError ? error.message : "数据需求暂未整理完成，请重试。"); }
   }
@@ -33,6 +30,7 @@ export async function prepareData(project: Project, prompt: string, owner: strin
   const request = task ? prompt + "\n产品核对清单（仅作资料，以原文为准）" + JSON.stringify(task) : prompt;
   let instruction = request;
   for (;;) {
+    signal.throwIfAborted();
     const next = current && memory ? await reviseWithLlm(current, instruction, memory) : await planWithLlm(instruction);
     const spec = current ? constrainRevision(current, next.spec, prompt) : next.spec;
     if (!spec) throw new DataPlanFailure("修改超出指定范围，已保留原有内容。");
