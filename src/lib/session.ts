@@ -18,7 +18,10 @@ async function session(name: string, create: boolean) {
 }
 
 export const visitor = () => session("atoms_visitor", true);
-export const author = (create = false) => session("atoms_author", create);
+export const sharedDemo = () => process.env.ATOMS_SHARED_DEMO === "1";
+const demoOwner = digest("atoms_workspace:shared_demo:v1");
+
+export const author = async (create = false) => sharedDemo() ? demoOwner : session("atoms_author", create);
 
 export function allowedWrite(request: Request) {
   const origin = request.headers.get("origin");

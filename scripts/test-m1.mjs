@@ -14,6 +14,7 @@ const env = {
   ...process.env,
   ATOMS_DATA_DIR: await mkdtemp(join(tmpdir(), "atoms-test-")),
   ATOMS_LLM_DISABLED: "1",
+  ATOMS_SHARED_DEMO: "0",
   ATOMS_DISABLE_COMPARE: "0",
   ATOMS_DISABLE_DIAGNOSTICS: "0",
   ATOMS_DISABLE_PROTECTION: "0",

@@ -50,7 +50,7 @@ function Remix({ work, refresh }: { work: SharedWork; refresh: () => void }) {
           <span className="work-sigil" style={{ backgroundColor: workColor(work.accent) }}><Icon name={slug ? "check" : "remix"}/></span>
           <div><strong>{work.title}</strong><small>{work.author} · 公开版 V{work.version}</small></div>
         </div>
-        <p>{slug ? "副本已保存到当前浏览器的工作区。你可以在工作台继续修改和发布。" :
+        <p>{slug ? "副本已保存到工作区。你可以在工作台继续修改和发布。" :
           "将这个版本保存为独立的可编辑项目。只复制应用结构和代码，数据记录与对话不会带入。修改副本不会影响原作。"}</p>
         {error && <p className="share-error" role="alert">{error}</p>}
         <div className="share-actions">

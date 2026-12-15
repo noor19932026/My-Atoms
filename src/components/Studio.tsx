@@ -21,13 +21,15 @@ const sections = { discover: "发现", projects: "我的项目" };
 type Section = keyof typeof sections;
 
 
-export default function Studio({ view, projects, modelName }: {
-  view: StudioView; projects: Project[]; modelName: string | null;
+export default function Studio({ view, projects, modelName, sharedWorkspace }: {
+  view: StudioView; projects: Project[]; modelName: string | null; sharedWorkspace: boolean;
 }) {
   const router = useRouter();
   const isHome = view === "home";
   const isShelf = view === "projects";
   const isLibrary = view === "resources";
+  const workspaceName = sharedWorkspace ? "共享工作区" : "个人工作区";
+  const projectsName = sharedWorkspace ? "工作区项目" : "我的项目";
   const [section, setSection] = useState<Section>(isShelf ? "projects" : "discover");
   const [search, setSearch] = useState("");
   const [stars, setStars] = useState<string[]>([]);
@@ -102,7 +104,7 @@ export default function Studio({ view, projects, modelName }: {
       <nav aria-label="主导航">
         {Object.entries(pages).map(([id, page]) => <Link key={id} href={page.url} prefetch={false}
           aria-current={id === view ? "page" : undefined} onClick={() => setMobileOpen(false)}>
-          <Icon name={page.icon} size={19}/>{page.name}
+          <Icon name={page.icon} size={19}/>{id === "projects" ? projectsName : page.name}
         </Link>)}
       </nav>
       <div className="recent">
@@ -114,7 +116,7 @@ export default function Studio({ view, projects, modelName }: {
       </div>
       <div className="session-info">
         <span className="user-avatar"><Icon name="user"/></span>
-        <div><strong>个人工作区</strong><small>当前浏览器会话</small></div>
+        <div><strong>{workspaceName}</strong><small>{sharedWorkspace ? "所有演示访客可访问" : "当前浏览器会话"}</small></div>
         <button className="icon-btn" aria-label="使用帮助" title="使用帮助" onClick={() => setHelp(true)}><Icon name="help"/></button>
       </div>
     </aside>
@@ -122,7 +124,7 @@ export default function Studio({ view, projects, modelName }: {
       <header className="studio-bar">
         <button className="icon-btn mobile-nav" aria-label="展开导航" onClick={() => setMobileOpen(true)}><Icon name="menu" size={21}/></button>
         {collapsed && <button className="icon-btn fold-rail" aria-label="展开侧栏" onClick={() => setCollapsed(false)}><Icon name="panel"/></button>}
-        {!isHome ? <h1>{pages[view].name}</h1> : <Link href="/" className="mobile-brand"><Mark size={21}/>Atoms Mini</Link>}
+        {!isHome ? <h1>{isShelf ? projectsName : pages[view].name}</h1> : <Link href="/" className="mobile-brand"><Mark size={21}/>Atoms Mini</Link>}
         <div className="spacer"/>
         <button className="engine" data-offline={!modelName} onClick={() => setHelp(true)} title="查看当前工作区说明">
           <i className="dot"/>{modelName ? modelName + " 已配置" : "模型未配置"}
@@ -138,6 +140,7 @@ export default function Studio({ view, projects, modelName }: {
             if (value === prompt.trim()) fill("");
             setIdea(undefined);
           }}/>
+        {sharedWorkspace && <p className="shelf-note">共享演示 · 项目和对话对其他演示访客可见，请使用示例信息。</p>}
       </section>}
       <section className={"gallery" + (isHome ? " featured" : "")} aria-label={listing ? "项目列表" : "资源列表"}>
         <div className="gallery-head">
@@ -146,7 +149,7 @@ export default function Studio({ view, projects, modelName }: {
             {isShelf ? ["全部", "已星标"].map((s, i) =>
               <button key={s} aria-pressed={onlyStars === !!i} onClick={() => setOnlyStars(!!i)}>{s}</button>) :
               (Object.keys(sections) as Section[]).map(k =>
-                <button key={k} aria-pressed={section === k} onClick={() => choose(k)}>{sections[k]}</button>)}
+                <button key={k} aria-pressed={section === k} onClick={() => choose(k)}>{k === "projects" ? projectsName : sections[k]}</button>)}
           </div>}
           {isHome ? <Link href={more} prefetch={false} className="plain-btn">查看全部 <Icon name="arrow" size={15}/></Link> :
             <label className="find"><Icon name="search" size={16}/><input aria-label={listing ? "搜索项目" : "搜索资源"} type="search"
@@ -161,16 +164,16 @@ export default function Studio({ view, projects, modelName }: {
           {query || onlyStars ? <button className="btn" onClick={() => { setSearch(""); setOnlyStars(false); }}>显示全部项目</button> :
             <Link className="btn btn-primary" href="/" onClick={() => window.scrollTo(0,0)}>新建项目</Link>}
         </div>}
-        {isShelf && <p className="shelf-note">仅显示当前会话创建的应用。星标保存在此浏览器中。</p>}
+        {isShelf && <p className="shelf-note">{sharedWorkspace ? "演示访客可查看和修改工作区项目。" : "仅显示当前会话创建的应用。"}星标保存在此浏览器中。</p>}
       </section>
     </main>
-    {help && <StudioDialog title="个人工作区" close={() => setHelp(false)}>
+    {help && <StudioDialog title={workspaceName} close={() => setHelp(false)}>
       <div className="brief"><strong>{modelName ? modelName + " 已配置" : "模型未配置"}</strong>
         <p>明确的需求可以直接开发。还没定好功能时，选择「需求讨论」或直接描述大致想法，等方案确认后再开发。</p>
         <p>{modelName ? "需求讨论和生成应用会调用已配置的模型，可能消耗模型额度。" : "请在服务端配置模型并重新加载。你仍可查看已有项目和讨论记录。"}</p>
         <p>创建应用后可以在工作台继续修改。发布只生成访客链接，主动选择「发布到资源库」才会出现在公开列表。</p>
         <p>「整理需求」只在当前浏览器内组织文字，直到你主动提交。</p>
-        <p>项目跟随当前浏览器会话，清除 Cookie 后无法找回。Web 应用在隔离的预览窗口中运行，刷新会重置临时状态。数据应用的预览与线上记录分开保存。</p>
+        <p>{sharedWorkspace ? "项目、对话和草稿预览对所有演示访客开放，请使用示例信息。" : "项目跟随当前浏览器会话，清除 Cookie 后无法找回。"}Web 应用刷新会重置临时状态。数据应用的预览与线上记录分开保存。</p>
         <a className="btn btn-primary" href="https://github.com/noor19932026/My-Atoms" target="_blank" rel="noopener noreferrer">
           查看 GitHub 源码 <Icon name="external" size={15}/>
         </a>

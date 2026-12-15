@@ -44,7 +44,7 @@ if (mode === "dev" || mode === "start") {
       const v = env[name];
       if (v !== undefined && (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)))) fail(name + " 应为非负整数");
     }
-    for (const name of ["ATOMS_DISABLE_COMPARE", "ATOMS_DISABLE_DIAGNOSTICS", "ATOMS_DISABLE_PROTECTION"]) {
+    for (const name of ["ATOMS_DISABLE_COMPARE", "ATOMS_DISABLE_DIAGNOSTICS", "ATOMS_DISABLE_PROTECTION", "ATOMS_SHARED_DEMO"]) {
       if (env[name] !== undefined && !["0", "1"].includes(env[name])) fail(name + " 仅支持 0 或 1");
     }
     let directory = resolve(env.ATOMS_DATA_DIR || ".data");
