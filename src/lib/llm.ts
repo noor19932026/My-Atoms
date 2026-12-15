@@ -1,24 +1,41 @@
 // Only the explicitly selected profile may supply credentials. Never search other providers for a missing value.
-const stages = ["INTENT", "PLAN", "ITERATION", "WEB_GENERATE", "WEB_EDIT", "REPAIR", "DIAGNOSTICS"] as const;
-type Stage = typeof stages[number];
+const roles = {
+  INTENT: "INTENT", TASK: "INTENT",
+  PLAN: "PLAN", ITERATION: "PLAN",
+  DEVELOPMENT: "DEVELOPMENT", WEB_GENERATE: "DEVELOPMENT", WEB_EDIT: "DEVELOPMENT", REPAIR: "DEVELOPMENT",
+  QUESTION: "DIAGNOSTICS", DIAGNOSIS: "DIAGNOSTICS", DIAGNOSTICS: "DIAGNOSTICS",
+  ACCEPTANCE: "ACCEPTANCE", VISION: "VISION",
+} as const;
+type Stage = keyof typeof roles;
+export const modelRoles = [...new Set(Object.values(roles))];
+const stages = Object.keys(roles) as Stage[];
 type Env = Record<string, string | undefined>;
-type ChatRequest = { system: string; user: string; stage?: Stage; signal?: AbortSignal };
+type ChatRequest = { system: string; user: string; stage?: Stage; images?: string[]; signal?: AbortSignal };
 
-function resolveConfig(env: Env) {
+function resolveConfig(env: Env, stage?: Stage) {
   const read = (name: string) => env[name]?.trim() ?? "";
   if (read("ATOMS_LLM_DISABLED") === "1") return { error: "ATOMS_LLM_DISABLED 已关闭模型" } as const;
   if (!["", "0"].includes(read("ATOMS_LLM_DISABLED"))) return { error: "ATOMS_LLM_DISABLED 只能为 0 或 1" } as const;
 
   // The original unprefixed custom settings remain usable without a provider selector.
-  const provider = read("LLM_PROVIDER").toUpperCase() || "CUSTOM";
+  if (stage !== undefined && !Object.hasOwn(roles, stage)) return { error: "模型阶段无效" } as const;
+  const role = stage && roles[stage];
+  const selected = role && read("LLM_" + role + "_PROVIDER");
+  const override = role && read("LLM_" + role + "_MODEL");
+  // Never pass screenshots to an implicitly selected endpoint or a text-only default.
+  if (role === "VISION" && (!selected || !override)) {
+    return { error: "视觉识别需显式配置 LLM_VISION_PROVIDER 和 LLM_VISION_MODEL", incomplete: true } as const;
+  }
+  const provider = (selected || read("LLM_PROVIDER") || "CUSTOM").toUpperCase();
   if (!/^[A-Z][A-Z0-9_]{0,39}$/.test(provider) || provider === "LLM" || /^NEXT_PUBLIC(?:_|$)/.test(provider)) {
-    return { error: "LLM_PROVIDER 无效，请指定服务端配置组" } as const;
+    return { error: (selected ? "LLM_" + role + "_PROVIDER" : "LLM_PROVIDER") + " 无效，请指定服务端配置组" } as const;
   }
   const prefix = provider === "CUSTOM" ? "LLM" : provider;
   const key = read(prefix + "_API_KEY");
-  const model = read(prefix + "_MODEL");
+  const model = override || read(prefix + "_MODEL");
   const base = read(prefix + "_BASE_URL").replace(/\/+$/, "");
-  const missing = ["MODEL", "BASE_URL", "API_KEY"].map(s => prefix + "_" + s).filter(name => !read(name));
+  const missing = ["BASE_URL", "API_KEY"].map(s => prefix + "_" + s).filter(name => !read(name));
+  if (!model) missing.unshift(prefix + "_MODEL");
   if (missing.length) return { error: "所选模型缺少 " + missing.join("、"), incomplete: true } as const;
   if (!/^[\x21-\x7e]+$/.test(key)) return { error: "模型密钥格式无效" } as const;
   if (/[\r\n]/.test(model) || model.length > 128 || model === key) return { error: "模型名称无效" } as const;
@@ -49,7 +66,9 @@ function resolveConfig(env: Env) {
     }
   }
   function limits(stage?: Stage) {
-    const setting = (name: string) => (stage && read("LLM_" + stage + "_" + name)) || read("LLM_" + name);
+    // Earlier environments size full diagnoses and acceptance plans using the PLAN budget.
+    const setting = (name: string) => (stage && read("LLM_" + stage + "_" + name))
+      || ((stage === "DIAGNOSIS" || stage === "ACCEPTANCE") && read("LLM_PLAN_" + name)) || read("LLM_" + name);
     return {
       maxTokens: Number(setting("MAX_TOKENS")) || undefined,
       timeoutMs: Number(setting("TIMEOUT_MS")) || 30_000,
@@ -59,15 +78,16 @@ function resolveConfig(env: Env) {
 }
 
 // Never return the key, endpoint or a raw provider response to a client or diagnostic script.
-export function llmStatus() {
-  const config = resolveConfig(process.env);
+export function llmStatus(stage?: Stage) {
+  const config = resolveConfig(process.env, stage);
   if ("error" in config) return { enabled: false, reason: config.error, incomplete: "incomplete" in config } as const;
   return { enabled: true, provider: config.provider, model: config.model } as const;
 }
 
-export const llmEnabled = () => llmStatus().enabled;
-export function llmModel() {
-  const status = llmStatus();
+export const visionStatus = () => llmStatus("VISION");
+export const llmEnabled = (stage?: Stage) => llmStatus(stage).enabled;
+export function llmModel(stage?: Stage) {
+  const status = llmStatus(stage);
   return status.enabled ? status.model : "模型未配置";
 }
 
@@ -76,8 +96,30 @@ function stripFences(text: string): string {
   return (fenced ? fenced[1] : text).trim();
 }
 
+function content({ stage, images, user }: ChatRequest) {
+  if (stage !== "VISION") {
+    if (images !== undefined) throw new Error("只有视觉角色可接收截图");
+    return user;
+  }
+  if (!Array.isArray(images) || !images.length || images.length > 4) throw new Error("视觉分析需提供 1 到 4 张截图");
+  let remaining = 8 * 1024 * 1024;
+  const parts = images.map(url => {
+    if (typeof url !== "string" || (remaining -= url.length) < 0) throw new Error("截图编码合计不能超过 8 MiB");
+    // No remote URLs, credentials, SVG or arbitrary attachments. The source must be a project preview.
+    const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(url);
+    if (!match || match[2].length % 4) throw new Error("截图需要 PNG、JPEG 或 WebP 的 Base64 数据");
+    const bytes = Buffer.from(match[2].slice(0, 16), "base64");
+    const valid = match[1] === "png" ? bytes.toString("hex", 0, 8) === "89504e470d0a1a0a"
+      : match[1] === "jpeg" ? bytes.toString("hex", 0, 3) === "ffd8ff"
+      : bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP";
+    if (!valid) throw new Error("截图格式和内容不符");
+    return { type: "image_url", image_url: { url } };
+  });
+  return [{ type: "text", text: user }, ...parts];
+}
+
 export async function chatText(args: ChatRequest, jsonMode = false): Promise<string> {
-  const config = resolveConfig(process.env);
+  const config = resolveConfig(process.env, args.stage);
   if ("error" in config) throw new Error(config.error);
   const { maxTokens, timeoutMs } = config.limits(args.stage);
   const deadline = AbortSignal.timeout(timeoutMs);
@@ -92,7 +134,7 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
       model: config.model,
       messages: [
         { role: "system", content: args.system },
-        { role: "user", content: args.user },
+        { role: "user", content: content(args) },
       ],
       temperature: config.temperature,
       max_tokens: maxTokens,

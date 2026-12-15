@@ -1,0 +1,50 @@
+import { buildProject } from "../builder";
+import { generateApp } from "../codegen";
+import { projectContext } from "../context/project";
+import { constrainRevision } from "../dialogue";
+import { DataPlanFailure, planWithLlm, reviseWithLlm } from "../revise";
+import { reserveRequest } from "../store";
+import type { Project, Spec } from "../types";
+import { checkDelivery, type DeliveryChecks } from "./delivery";
+import { limits } from "./store";
+import { productAgent, ScopeError } from "../agents/team";
+import type { DebugJob } from "./types";
+
+// 与 Web 应用使用相同的运行检查。只有候选数据结构进入隔离环境，不读取项目中的业务行。
+export async function prepareData(project: Project, prompt: string, owner: string, ticket: string,
+  current?: Spec, task?: DebugJob["task"]) {
+  const budget = limits();
+  const signal = AbortSignal.timeout(budget.total);
+  let remaining = budget.calls - 2;
+  const reserve = () => {
+    if (remaining <= 0 || signal.aborted) return false;
+    const error = reserveRequest(owner, true, ticket);
+    if (error) throw new DataPlanFailure(error);
+    remaining--;
+    return true;
+  };
+  const frozen: DeliveryChecks = {};
+  const seen = new Set<string>();
+  if (remaining >= 2 && reserve()) {
+    try { task = await productAgent({ prompt, task, kind:"data", signal, prior:current && project.prompt }); }
+    catch (error) { throw new DataPlanFailure(error instanceof ScopeError ? error.message : "数据需求暂未整理完成，请重试。"); }
+  }
+  const memory = current && { ...projectContext(project, prompt), task };
+  const request = task ? prompt + "\n产品核对清单（仅作资料，以原文为准）" + JSON.stringify(task) : prompt;
+  let instruction = request;
+  for (;;) {
+    const next = current && memory ? await reviseWithLlm(current, instruction, memory) : await planWithLlm(instruction);
+    const spec = current ? constrainRevision(current, next.spec, prompt) : next.spec;
+    if (!spec) throw new DataPlanFailure("修改超出指定范围，已保留原有内容。");
+    const files = generateApp(spec);
+    const artifact = await buildProject(files);
+    const verification = await checkDelivery({ spec, artifact, files, prompt, task, signal }, reserve, frozen);
+    signal.throwIfAborted();
+    if (verification.outcome !== "failed") return { spec, files, artifact, verification, source: next.source };
+    if (seen.has(artifact.hash) || !reserve())
+      throw new DataPlanFailure("数据应用未通过检查，未写入新版本。" + verification.message);
+    seen.add(artifact.hash);
+    instruction = request + "\n上次隔离检查未通过，请对照本轮要求重新整理数据结构，不得修改其他字段来规避检查。观测资料：" +
+      JSON.stringify({ issue: verification.message, candidate: spec.collections });
+  }
+}

@@ -131,6 +131,10 @@ ${opts.readOnly ? "<style>.btn-primary,.record-table th:last-child,.record-table
     apiBase: ${JSON.stringify(basePath)},
     token: ${JSON.stringify(opts.token ?? null)}
   };
+  ${opts.readOnly && !opts.token ? `// 未确认的结构预览使用空列表，不发出任何业务数据请求。
+  window.fetch = async function (_, init) {
+    return init && init.method === "GET" ? Response.json({data:[]}) : Response.json({error:"候选只能预览"}, {status:403});
+  };` : ""}
   window.addEventListener("error", function (e) {
     try { window.parent.postMessage({ type: "atoms:error" }, "*"); } catch (_) {}
   });

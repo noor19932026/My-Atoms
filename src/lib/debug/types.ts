@@ -11,7 +11,7 @@ export type Check = {
   id: string;
   title: string;
   assert: "changed" | "stable" | "progress" | "equals" | "contains" | "visible" | "hidden" |
-    "count" | "motion" | "direction" | "restarted" | "persisted" | "absent" | "noError";
+    "count" | "grid" | "motion" | "direction" | "restarted" | "persisted" | "absent" | "noError";
   target: string;
   from?: string;
   expected?: string;
@@ -53,6 +53,7 @@ export type DebugFinding = {
 };
 
 export type DebugDiagnosis = {
+  scope?: "project" | "external" | "uncertain";
   reproduction: "reproduced" | "not_reproduced" | "unverified";
   evidence: DebugEvidence[];
   findings: DebugFinding[];
@@ -73,7 +74,11 @@ export type DebugAttempt = {
 
 export type DebugJob = {
   id: string;
+  task?: { goals: string[]; preserve: string[]; criteria?: { quote:string; type:"goal"|"preserve" }[] };
   issueId: string;
+  modelCalls?: number;
+  callLimit?: number;
+  manualReview?: string;
   baseVersionId: string;
   status: "queued" | "planning" | "reproducing" | "repairing" | "checking" | "pending_confirmation" |
     "not_reproduced" | "needs_review" | "failed" | "cancelled" | "superseded" | "applied" | "timed_out";

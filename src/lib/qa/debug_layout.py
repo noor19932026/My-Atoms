@@ -1,0 +1,224 @@
+"""读取当前隔离页布局。只有显式视觉请求才传出一次性脱敏 PNG，常规观察只保留摘要。"""
+from base64 import b64encode
+from hashlib import sha256
+
+from playwright.sync_api import Error
+
+
+MEASURE = r"""(root, controls) => {
+  const tags = new Set(('main section article header footer nav aside div form label h1 h2 h3 h4 h5 h6 ' +
+    'p span button a input textarea select canvas img output ul ol li table tr td th svg dialog').split(' '));
+  const num = n => Math.max(-100000, Math.min(100000, Math.round(n)));
+  const percentage = ratio => Math.min(100,Math.max(0,Math.round(ratio*100)));
+  const intersect = (a,b) => Math.max(0, Math.min(a.right,b.right)-Math.max(a.left,b.left)) *
+    Math.max(0, Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top));
+  const viewport = {left:0,top:0,right:innerWidth,bottom:innerHeight};
+  const visible = el => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && el.checkVisibility({opacityProperty:true,visibilityProperty:true});
+  };
+  // 只按结构定位，引用不含页面名、选择器、标签文案或属性值。兄弟结构变化后拒绝旧序号。
+  const ref = path => {
+    let hash = 2166136261;
+    for (let i=0; i<path.length; i++) hash = Math.imul(hash ^ path.charCodeAt(i), 16777619);
+    return 'e' + (hash>>>0).toString(16).padStart(8,'0');
+  };
+  const rgb = text => {
+    const match = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(text);
+    return match ? match.slice(1).map(Number) : null;
+  };
+  const luminance = channels => {
+    const [r,g,b] = channels.map(v => v/255)
+      .map(v => v<=.04045 ? v/12.92 : ((v+.055)/1.055)**2.4);
+    return .2126*r+.7152*g+.0722*b;
+  };
+  const contrast = el => {
+    // 非纯色、变色处理等情形下不把推测值当作实测数字。
+    if (![...el.childNodes].some(n => n.nodeType===3 && n.length)) return;
+    const fg = rgb(getComputedStyle(el).color);
+    if (!fg) return;
+    let bg;
+    for (let p=el; p; p=p.parentElement) {
+      const style = getComputedStyle(p);
+      if (style.opacity!=='1' || style.filter!=='none' || style.mixBlendMode!=='normal') return;
+      if (bg) continue;
+      if (style.backgroundImage!=='none') return;
+      if (style.backgroundColor==='rgba(0, 0, 0, 0)') continue;
+      bg = rgb(style.backgroundColor);
+      if (!bg) return;
+    }
+    const a=luminance(fg), b=luminance(bg || [255,255,255]);
+    return Math.floor(100*(Math.max(a,b)+.05)/(Math.min(a,b)+.05))/100;
+  };
+  function readability(el, style) {
+    const baselines = new Set();
+    const range = document.createRange();
+    for (const part of el.childNodes) {
+      if (part.nodeType!==3 || !part.length || part.length>12000) continue;
+      range.selectNodeContents(part);
+      for (const r of range.getClientRects()) if (r.width>0 && r.height>0) baselines.add(Math.round(r.top));
+    }
+    if (!baselines.size) return {};
+    const lineHeight=parseFloat(style.lineHeight), weight=parseInt(style.fontWeight,10);
+    return {lines:num(baselines.size), ...(Number.isFinite(weight) && {fontWeight:num(weight)}),
+      ...(Number.isFinite(lineHeight) && {lineHeight:num(lineHeight)})};
+  }
+  function occlusion(el, box, style) {
+    // 相交只描述几何关系。能否点击另外用视口内九点命中测试观察。
+    let overlap=0, covered=0;
+    const siblings=el.parentElement?.children;
+    const compare = siblings && siblings.length<=64;
+    if (compare) for (const other of siblings) {
+      if (other===el || !visible(other)) continue;
+      overlap=Math.max(overlap,intersect(box,other.getBoundingClientRect()));
+    }
+    const left=Math.max(0,box.left), top=Math.max(0,box.top);
+    const width=Math.min(innerWidth,box.right)-left, height=Math.min(innerHeight,box.bottom)-top;
+    if (width>0 && height>0 && style.pointerEvents!=='none') {
+      for (const x of [.2,.5,.8]) for (const y of [.2,.5,.8]) {
+        const hit=document.elementFromPoint(left+width*x,top+height*y);
+        if (!hit || !el.contains(hit)) covered++;
+      }
+      return {covered:percentage(covered/9), ...(compare && {overlap:percentage(overlap/(box.width*box.height))})};
+    }
+    return compare ? {overlap:percentage(overlap/(box.width*box.height))} : {};
+  }
+  function layout(el, descendants) {
+    if (descendants.length < 2 || descendants.length > 256) return {};
+    let cells = descendants;
+    const first = descendants[0];
+    if (first.childElementCount > 1 && descendants.length*first.childElementCount<=256 &&
+        descendants.every(e=>e.localName===first.localName && e.childElementCount===first.childElementCount)) {
+      const nested = descendants.flatMap(e=>[...e.children]);
+      if (nested.every(e=>e.localName===nested[0].localName)) cells=nested;
+    }
+    if (!cells.every(visible)) return {};
+    const box = el.getBoundingClientRect();
+    const rects = cells.map(e=>e.getBoundingClientRect());
+    const axis = name => {
+      const points = rects.map(r=>r[name]).sort((a,b)=>a-b);
+      const values = [];
+      for (const p of points) if (!values.length || p-values.at(-1)>1) values.push(p);
+      return values.length;
+    };
+    const rows=axis('top'), cols=axis('left');
+    const regular = rows*cols===rects.length && rects.every((r,i) =>
+      r.left>=box.left-1 && r.top>=box.top-1 && r.bottom<=box.bottom+1 && r.right<=box.right+1 &&
+      Math.abs(r.width-rects[0].width)<=1 && Math.abs(r.height-rects[0].height)<=1 &&
+      rects.every((other,j)=>i===j || other.right<=r.left+1 || r.right<=other.left+1 ||
+        r.bottom<=other.top+1 || other.bottom<=r.top+1));
+    return {rows,cols,cells:rects.length,regular:Number(regular)};
+  }
+  // 与 debug.py 的 locate 使用同一排序，不能以报告中的显示顺序推断控件序号。
+  const targets = new Map();
+  for (const [family,selector] of Object.entries(controls)) {
+    let index=0;
+    for (const node of document.querySelectorAll(selector)) {
+      const box=node.getBoundingClientRect();
+      if (!box.width || !box.height || getComputedStyle(node).visibility!=='visible') continue;
+      targets.set(node, family+':'+(++index));
+      if (index>=99) break;
+    }
+  }
+  const items = [];
+  function visit(el, parent, key, depth) {
+    if (depth>48 || items.length>=600 || el.matches('script,style,noscript,template,input[type=file],input[type=password]')) return;
+    const tag = depth===0 ? 'root' : tags.has(el.localName) ? el.localName : 'other';
+    const own = ref((parent || '') + ':' + key + ':' + tag);
+    const box = el.getBoundingClientRect();
+    const shown = visible(el);
+    const style = getComputedStyle(el);
+    const display = style.display.replace(/^inline-/, '');
+    const children = [...el.children];
+    const ratio = shown ? contrast(el) : undefined;
+    items.push({
+      tag, ref:own, depth, ...(parent && {parent}),
+      display: ['block','grid','flex','inline','contents','none'].includes(display) ? display : 'other',
+      visible:Number(shown), children:num(children.length),
+      x:num(box.x),y:num(box.y),width:num(box.width),height:num(box.height),
+      fontSize:num(parseFloat(style.fontSize)||0),
+      inView:shown ? Math.max(intersect(box,viewport) ? 1 : 0, percentage(intersect(box,viewport)/(box.width*box.height))) : 0,
+      ...(shown && readability(el,style)), ...(shown && occlusion(el,box,style)),
+      overflowX:num(Math.max(0, depth===0 ? document.documentElement.scrollWidth-innerWidth : el.scrollWidth-el.clientWidth)),
+      overflowY:num(Math.max(0, el.scrollHeight-el.clientHeight)),
+      ...(el.matches(':disabled') && {disabled:true}),
+      ...(shown && targets.has(el) && {target:targets.get(el)}),
+      ...(ratio !== undefined && {contrast:ratio}), ...(shown && layout(el,children))
+    });
+    if (tag==='svg') return;
+    for (let i=0;i<children.length && items.length<600;i++) {
+      visit(children[i], own, i+'/'+children.length, depth+1);
+    }
+  }
+  visit(root,null,0,0);
+  return items;
+}"""
+
+
+# 屏蔽普通表单、富文本、敏感标记以及凭据与联系信息。屏蔽发生在临时页面，不能降级到未遮蔽截图。
+PRIVATE = r"""text => /(?:-----BEGIN|(?:https?|file|blob|data):|(?:bearer|basic)\s+\S+|\b(?:sk-|ghp_|github_pat_)[\w-]{8,}|eyJ[\w-]+\.[\w.-]+|\b[\da-f]{32,}\b|(?:password|passwd|secret|cookie|authorization|token|api[_-]?key|密码|密钥|令牌|身份证|银行卡|手机号|地址|住址)\s*[:=：]\s*\S|[\w.+-]{1,80}@[\w.-]{1,100}\.[\w-]+|\b1[3-9]\d{9}\b|\d{14,19}[Xx]?|\+\d{1,3}[\s-][\d\s-]{7,})/i.test(text)"""
+MASK = "[data-atoms-visual-private]"
+
+
+def prepare_capture(page):
+    # 仅惰性标记含敏感绘制的画布。普通游戏画布应当保留其真实像素。
+    page.add_init_script("""(() => {
+      const sensitive = (""" + PRIVATE + """);
+      for (const method of ['fillText','strokeText']) {
+        const proto = CanvasRenderingContext2D.prototype, original = proto[method];
+        proto[method] = function(text,...args) {
+          if (typeof text==='string' && sensitive(text)) this.canvas.setAttribute('data-atoms-visual-private','');
+          return Reflect.apply(original,this,[text,...args]);
+        };
+      }
+    })()""")
+
+
+def mask_private(page):
+    # 手段限于本次隔离渲染的 DOM 和文字绘制，不对位图内容做 OCR。
+    page.evaluate("""() => {
+      const sensitive = (""" + PRIVATE + """);
+      for (const animation of document.getAnimations()) animation.pause();
+      const nodes = [...document.body.querySelectorAll('*')];
+      if (nodes.length>6000) throw Error();
+      const marked = new Set();
+      for (const el of nodes.reverse()) {
+        if (el.matches('script,style,template,noscript')) continue;
+        let redact = el.matches('input,textarea,select,[contenteditable],[role=textbox],[data-private],[data-sensitive],[data-mask],[data-atoms-visual-private],a[href^="tel:"],a[href^="mailto:"]');
+        for (const node of el.childNodes) {
+          if (node.nodeType===3 && (node.length>12000 || sensitive(node.nodeValue))) redact=true;
+        }
+        if (!redact) {
+          const children = [...el.children];
+          if (children.length>0 && children.length<16 && !children.some(c=>marked.has(c))) {
+            const text=el.textContent;
+            if (text.length<=256 && sensitive(text)) redact=true;
+          }
+          if (sensitive(el.getAttribute('alt')||'') || sensitive(getComputedStyle(el,'::before').content) ||
+              sensitive(getComputedStyle(el,'::after').content)) redact=true;
+        }
+        if (redact) {
+          el.setAttribute('data-atoms-visual-private','');
+          marked.add(el);
+        } else if ([...el.children].some(c=>marked.has(c))) marked.add(el);
+      }
+    }""")
+
+
+def measure(page, controls, capture=False):
+    if capture:
+        mask_private(page)
+    items = page.locator("#root").evaluate(MEASURE, controls)
+    result = {"elements": items}
+    try:
+        if capture:
+            image = page.screenshot(timeout=3000, type="png", scale="css", full_page=False,
+                                    mask=[page.locator(MASK)], mask_color="#64748b",
+                                    style=MASK + "," + MASK + " *{visibility:hidden!important}")
+            if len(image) <= 2_800_000:
+                result["image"] = "data:image/png;base64," + b64encode(image).decode("ascii")
+        else:
+            result["screenshotHash"] = sha256(page.screenshot(timeout=2000)).hexdigest()
+    except Error:
+        pass  # 像素采集失败不丢弃已取得的布局证据。
+    return result

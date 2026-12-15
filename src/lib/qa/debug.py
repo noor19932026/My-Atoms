@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from playwright.sync_api import sync_playwright, Error
 from arithmetic import controls, reference
-from debug_motion import point, restarted, settled_entry, trajectory
+from debug_motion import ambiguous_motion, point, restarted, settled_entry, trajectory
 from debug_probe import Probe, ReactErrors
 from debug_records import Sandbox, URL
 
@@ -17,9 +17,13 @@ ALIASES = {
     "@list": "ul,ol,table,[role=list],[role=grid]", "@row": "tbody tr,li,[role=listitem]",
     "@status": "[role=status],[aria-live],output",
 }
+CONTROL_SELECTORS = {
+    "@button": "button,[role=button],input[type=submit]",
+    "@input": "input:not([type=hidden],[type=password],[type=file],[type=submit],[type=button]),textarea,select",
+}
 NAMES = {"changed": "目标内容变化", "stable": "保持稳定", "progress": "连续变化至少两次",
          "equals": "精确匹配", "contains": "包含预期内容", "visible": "目标可见", "hidden": "目标隐藏",
-         "count": "数量匹配", "motion": "目标持续位移", "direction": "位移方向匹配", "restarted": "返回初始位置后重新运动",
+         "grid": "网格行列及尺寸", "count": "数量匹配", "motion": "目标持续位移", "direction": "位移方向匹配", "restarted": "返回初始位置后重新运动",
          "persisted": "页面与临时库均已读回", "absent": "已存值从页面与临时库移除", "noError": "没有运行异常"}
 NUM = re.compile(r"[-+]?\d{1,12}(?:\.\d{1,8})?")
 UNSURE = "无法唯一定位目标或证据不足"
@@ -33,7 +37,7 @@ def output(check, passed, actual, detail=""):
     status = "needs_review" if passed is None else "passed" if passed else "failed"
     expected = NAMES[check["assert"]]
     value = check.get("expected", "")
-    if (NUM.fullmatch(value) and len(value) < 10) or value in ("up", "down", "left", "right"):
+    if check["assert"] == "grid" or (NUM.fullmatch(value) and len(value) < 10) or value in ("up", "down", "left", "right"):
         expected += " " + value
     if value == "turn" and check["assert"] == "direction":
         expected = "根据操作前轨迹实际转向"
@@ -49,9 +53,7 @@ def locate(page, target):
         return loc
     if target.startswith(("@button:", "@input:")):
         base, index = target.split(":")
-        selector = ("button,[role=button],input[type=submit]" if base == "@button" else
-                    "input:not([type=hidden],[type=password],[type=file],[type=submit],[type=button]),textarea,select")
-        return page.locator(selector).filter(visible=True).nth(int(index)-1)
+        return page.locator(CONTROL_SELECTORS[base]).filter(visible=True).nth(int(index)-1)
     for item in (page.get_by_label(target, exact=True), page.get_by_placeholder(target, exact=True),
                  page.get_by_role("button", name=target, exact=True), page.get_by_role("link", name=target, exact=True),
                  page.get_by_role("status", name=target, exact=True), page.get_by_role("img", name=target, exact=True),
@@ -178,6 +180,57 @@ def timed(page, checks, duration, started, targets=(), scene_entry=False):
     return tasks
 
 
+def grid_geometry(page, expected):
+    shape, _, dimensions = expected.partition("@")
+    rows, cols = map(int, shape.split("x"))
+    size = list(map(int, dimensions.split("x"))) if dimensions else None
+    # 平台固定的只读探针。模型只提供期望数值，不能传入浏览器脚本或选择器。
+    measured = page.locator("#root").evaluate("""(root, count) => {
+        const visible = e => e.checkVisibility({opacityProperty:true,visibilityProperty:true})
+            && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0;
+        const candidates = [];
+        const nodes = root.querySelectorAll("*");
+        if (nodes.length > 5000) return [];
+        for (const container of nodes) {
+            if (!container.childElementCount || !visible(container)) continue;
+            const direct = [...container.children];
+            let cells = direct;
+            if (direct.length !== count && direct.length >= 2 && direct.every(e =>
+                e.childElementCount > 1 && e.childElementCount === direct[0].childElementCount)) {
+                cells = direct.flatMap(e => [...e.children]);
+            }
+            if (cells.length !== count || !cells.every(visible)) continue;
+            const box = container.getBoundingClientRect();
+            const rects = cells.map(e => e.getBoundingClientRect());
+            const axis = name => {
+                const points = rects.map(r => r[name]).sort((a,b)=>a-b);
+                return points.filter((p,i)=>!i || p-points[i-1]>1);
+            };
+            const xs = axis("left"), ys = axis("top");
+            const complete = ys.every(y => xs.every(x => rects.filter(r =>
+                Math.abs(r.top-y)<=1 && Math.abs(r.left-x)<=1).length===1));
+            const fits = rects.every(r => r.left >= box.left-1 && r.right <= box.right+1 &&
+                r.top >= box.top-1 && r.bottom <= box.bottom+1 &&
+                r.left >= -1 && r.right <= innerWidth+1 &&
+                Math.abs(r.width-rects[0].width)<=1 && Math.abs(r.height-rects[0].height)<=1);
+            const separate = xs.every((x,i)=>!i || x-xs[i-1]>=rects[0].width-1) &&
+                ys.every((y,i)=>!i || y-ys[i-1]>=rects[0].height-1);
+            candidates.push({rows:ys.length, cols:xs.length, w:Math.round(box.width),
+                h:Math.round(box.height), regular:complete && fits && separate});
+            if (candidates.length>1) return [];
+        }
+        return candidates;
+    }""", rows * cols)
+    if len(measured) != 1:
+        return None, "无法唯一定位完整网格，需核对页面结构"
+    grid = measured[0]
+    passed = grid["regular"] and (grid["rows"], grid["cols"]) == (rows, cols)
+    if size:
+        passed = passed and [grid["w"], grid["h"]] == size
+    actual = f'{grid["rows"]} 行 {grid["cols"]} 列，{grid["w"]}×{grid["h"]} px'
+    return passed, actual + ("" if grid["regular"] else "，存在异常尺寸、重叠或溢出")
+
+
 def evaluate(page, check, sandbox, saved, series, started, progressing, before_key, sent_turn, history):
     key, target = check["assert"], check["target"]
     expected = check.get("expected", "")
@@ -185,6 +238,8 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
     result = lambda passed, text, detail="": output(check, passed, text, detail)
     if key == "noError":
         return result(not sandbox.errors, "发现运行异常" if sandbox.errors else "未捕获异常", "页面异常、未处理拒绝与控制台错误")
+    if key == "grid":
+        return result(*grid_geometry(page, expected), "预期 " + expected + "，按实际可见元素位置核对")
     if key in ("persisted", "absent"):
         if not sandbox.payload.get("pid"):
             return result(None, "当前应用无数据运行时")
@@ -198,7 +253,8 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
         count = matches.evaluate_all("""els=>els.filter(el=>el.checkVisibility({opacityProperty:true,visibilityProperty:true})).length""")
         if key == "count":
             return result(count == int(expected), f"可见数量 {count}")
-        if count > 1 or (not count and key == "hidden" and not previous and target.startswith("@")):
+        if count > 1 or (not count and key == "hidden" and not previous and target.startswith("@")
+                         and not check.get("previously_visible")):
             return result(None, "目标不唯一或从未定位")
         return result(bool(count) == (key == "visible"), "可见" if count else "未显示")
     if previous and previous[0] != target:
@@ -215,7 +271,7 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
         observed = trajectory([previous[2], *points] if key == "stable" and previous else points,
                               startup=key in ("motion", "direction"))
         if not observed:
-            return result(None, "没有唯一可连续追踪的对象")
+            return result(None, ambiguous_motion(points), "采样不足以断定目标持续移动、静止或转向")
         movement, detail = observed
         if movement == "unchanged":
             if key == "stable" and target in started:
@@ -325,6 +381,9 @@ def run(browser, payload):
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     page.clock.install(time=start)
     page.clock.pause_at(start + timedelta(seconds=2))
+    if payload.get("capture"):
+        from debug_layout import prepare_capture
+        prepare_capture(page)
     probe = Probe(page) if payload.get("probe") else None
     react = ReactErrors(page)
 
@@ -339,16 +398,29 @@ def run(browser, payload):
                 evidence.extend(probe.read(step)[:80-len(evidence)])
             except Error:
                 pass
+    loaded = False
     try:
         page.goto(URL, wait_until="domcontentloaded", timeout=7000)
-        page.locator("#root > *:visible").first.wait_for()
+        loaded = True
+        if payload.get("inspect"):
+            # 观察时允许延迟挂载。原有交互计划仍从原时间点开始。
+            page.clock.run_for(250)
+            for _ in range(3):
+                if page.locator("#root > *:visible").count() or sandbox.errors:
+                    break
+                page.clock.run_for(500)
+        if not (payload.get("inspect") and page.locator("#root").evaluate(
+                "root => [...root.childNodes].some(e=>e.nodeType===3 && e.length)")):
+            page.locator("#root > *:visible").first.wait_for()
         page.wait_for_timeout(160)
     except Error:
         collect(0)
         context.close()
         rows = [
             output(c, False, "首屏渲染发生运行异常", "加载阶段已捕获浏览器或 React 异常")
-            if runtime_failed and c["assert"] == "noError" else output(c, None, "应用首屏未就绪")
+            if runtime_failed and c["assert"] == "noError"
+            else output(c, False, "首屏未显示内容", "预览文档已加载，等待后未观察到可见内容")
+            if payload.get("inspect") and loaded else output(c, None, "应用首屏未就绪")
             for c in payload["checks"]
         ]
         return {"checks": rows, "evidence": evidence}
@@ -357,12 +429,25 @@ def run(browser, payload):
     history = {}
     sent_turn = {}
     checks = payload["checks"]
+    prior_targets = set()
     for i, step in enumerate(payload["steps"], 1):
         step_number = i
         group = [c for c in checks if c["after"] == i]
         directions = {c["target"] for c in checks if c["assert"] == "direction" and c["after"] >= i}
         duration = step.get("ms", 0) if step["action"] == "wait" else 0
         try:
+            # 前一状态确实存在唯一的输出区时，返回或关闭后该输出区消失是有效的可观测变化。
+            for future in checks:
+                name = future["target"]
+                if future["assert"] != "hidden" or future["after"] < i or not name.startswith("@"):
+                    continue
+                try:
+                    unique(page, name)
+                    prior_targets.add(name)
+                except (ValueError, Error):
+                    pass
+                if future["after"] == i:
+                    future["previously_visible"] = name in prior_targets
             if step["action"] == "reload":
                 before_key.clear()
             if step["action"] in ("press", "tap", "click"):
@@ -399,6 +484,13 @@ def run(browser, payload):
             history.clear()
         history.update(series)
     page.wait_for_timeout(80)
+    layout = None
+    if payload.get("inspect"):
+        from debug_layout import measure
+        try:
+            layout = measure(page, CONTROL_SELECTORS, payload.get("capture", False))
+        except Error:
+            pass
     collect(step_number)
     if sandbox.errors:
         for check in checks:
@@ -413,7 +505,7 @@ def run(browser, payload):
         row = answers.get(c["id"], output(c, None, "操作未完成"))
         row["detail"] = f"第 {c['after']} 步 · " + row["detail"]
         rows.append(row)
-    return {"checks": rows, "evidence": evidence}
+    return {"checks": rows, "evidence": evidence, "layout": layout}
 
 
 if __name__ == "__main__":

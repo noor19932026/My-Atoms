@@ -88,7 +88,7 @@ function Question({ question, number, locked, answer = {}, change }: {
         <Icon name="plan" size={14}/>自己填写
       </button>
     </div>
-    {choice === "custom" && <textarea autoFocus rows={2} maxLength={4000} disabled={locked}
+    {choice === "custom" && <textarea autoFocus rows={2} disabled={locked}
       aria-label={`第 ${number} 题的回答`} placeholder="写下你对这道题的想法…" value={text ?? ""}
       onChange={event => change({ ...answer, text: event.target.value })}/>}
   </div>;

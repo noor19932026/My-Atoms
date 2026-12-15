@@ -13,14 +13,15 @@ export class DebugError extends Error {
 const stale = () => new DebugError(409, "调试所用草稿或问题已变化，请刷新后再试。");
 const leaseMs = 30_000;
 
-function bounded(key: string, max: number) {
+function bounded(key: string, max: number, fallback = max) {
   const n = Number(process.env[key]);
-  return Number.isSafeInteger(n) && n > 0 ? Math.min(n, max) : max;
+  return Number.isSafeInteger(n) && n > 0 ? Math.min(n, max) : fallback;
 }
 
 export function limits() {
-  return { total: bounded("ATOMS_DEBUG_TIMEOUT_MS", 300_000), check: bounded("ATOMS_DEBUG_CHECK_TIMEOUT_MS", 45_000),
-    repairs: process.env.ATOMS_DEBUG_REPRODUCE_ONLY === "1" ? 0 : bounded("ATOMS_DEBUG_MAX_REPAIRS", 2) };
+  const calls = bounded("ATOMS_DEBUG_MAX_CALLS", 20, 10);
+  return { calls, total: bounded("ATOMS_DEBUG_TIMEOUT_MS", 1_200_000, 600_000), check: bounded("ATOMS_DEBUG_CHECK_TIMEOUT_MS", 45_000),
+    repairs: process.env.ATOMS_DEBUG_REPRODUCE_ONLY === "1" ? 0 : bounded("ATOMS_DEBUG_MAX_REPAIRS", calls) };
 }
 
 function decode(row?: Record<string, unknown>): DebugJob | null {
@@ -145,7 +146,8 @@ export function currentDiagnosis(scope: Scope, baseVersionId: string, prompt: st
   });
 }
 
-export function enqueue(scope: Scope, cmd: Command, prompt: string, issueId?: string): { job: DebugJob; ticket?: Ticket } {
+export function enqueue(scope: Scope, cmd: Command, prompt: string, issueId?: string, intentCalls = 0,
+  task?: DebugJob["task"]): { job: DebugJob; ticket?: Ticket } {
   return core.debugTransaction((sql, acquire) => {
     const { pid, owner } = scope;
     const now = Date.now();
@@ -167,20 +169,20 @@ export function enqueue(scope: Scope, cmd: Command, prompt: string, issueId?: st
     if (!preparation) throw new DebugError(409, "正在处理其他任务，请稍后再试。");
     const revision = core.protection(pid).revision;
     const job: DebugJob = { id: core.uid("dbg_"), issueId: issueId ?? core.uid("issue_"),
-      prompt, baseVersionId: cmd.baseVersionId, attempts: [], startedAt: now, status: "queued", message: "已接收，等待排查。" };
+      prompt, task, modelCalls: intentCalls, callLimit: limits().calls, baseVersionId: cmd.baseVersionId, attempts: [], startedAt: now, status: "queued", message: "已接收，等待排查。" };
     // 已应用的记录与待确认凭据保留，其他历史只保留最近 20 条。
     sql.prepare(`DELETE FROM debug_jobs WHERE rowid IN (SELECT rowid FROM debug_jobs
       WHERE pid=? AND owner=? AND preparation IS NULL AND CASE WHEN json_valid(body)
       THEN json_extract(body,'$.status') NOT IN ('applied','pending_confirmation') END
       ORDER BY rowid DESC LIMIT -1 OFFSET 20)`).run(pid, owner);
-    sql.prepare(`INSERT INTO debug_jobs(id,pid,owner,request_key,signature,revision,preparation,deadline,body)
-      VALUES(?,?,?,?,?,?,?,?,?)`).run(job.id, pid, owner, cmd.requestId, signature(cmd), revision, preparation, deadline, JSON.stringify(job));
+    sql.prepare(`INSERT INTO debug_jobs(id,pid,owner,request_key,signature,revision,preparation,deadline,calls,body)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`).run(job.id, pid, owner, cmd.requestId, signature(cmd), revision, preparation, deadline, intentCalls, JSON.stringify(job));
     return { job, ticket: { ...scope, id: job.id, preparation, revision, deadline } };
   });
 }
 
 // 心跳、模型计数及进度均在同一个版本/授权/租约围栏内完成。
-export function checkpoint(ticket: Ticket, job?: DebugJob, call?: "plan" | "replan" | "diagnosis" | "repair") {
+export function checkpoint(ticket: Ticket, job?: DebugJob, call?: "product" | "plan" | "replan" | "diagnosis" | "repair" | "review") {
   const { owner, pid, id, preparation, deadline } = ticket;
   const saved = core.debugTransaction((sql, _, reserve) => {
     const now = Date.now();
@@ -190,12 +192,13 @@ export function checkpoint(ticket: Ticket, job?: DebugJob, call?: "plan" | "repl
     if (!row) return false;
     if (job && (job.id !== id || job.baseVersionId !== decode(row)?.baseVersionId)) return false;
     if (call) {
-      if (Number(row.calls) >= (call === "plan" ? 1 : 3 + limits().repairs) ||
+      if (Number(row.calls) >= limits().calls ||
           (call === "repair" && !limits().repairs))
         throw new DebugError(409, "已达到本次调试的调用预算。");
       const error = reserve(owner, true, preparation);
       if (error) throw new DebugError(429, error);
     }
+    if (job) job.modelCalls = Number(row.calls) + Number(!!call);
     if (job?.finishedAt) core.finishWebPreparation(preparation);
     else sql.prepare("UPDATE web_preparations SET expires=? WHERE id=? AND pid=?")
       .run(Math.min(now + leaseMs, deadline), preparation, pid);

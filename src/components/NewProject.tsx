@@ -3,7 +3,6 @@
 import { appPath } from "@/lib/app-path";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import { shouldPlan } from "@/lib/design/intent";
 import type { DesignSession } from "@/lib/design/types";
 import { designRequest, designRoot, rememberDiscussion, requestId } from "./design/client";
 import DiscussionHistory from "./design/DiscussionHistory";
@@ -54,7 +53,7 @@ export default function NewProject({ prompt, update, modelName, planning, change
     setLoading(true);
     setError("");
     try {
-      if (retryDiscussion || planning || shouldPlan(value)) {
+      if (retryDiscussion || planning) {
         await discuss(value);
         return;
       }
@@ -96,7 +95,7 @@ export default function NewProject({ prompt, update, modelName, planning, change
       <button className="plain-btn" onClick={() => setHistory(true)} disabled={loading}><Icon name="history" size={16}/>讨论历史</button>
     </div>
     <div className="composer-box">
-      <textarea ref={box} value={prompt} disabled={loading} maxLength={4000} aria-label="应用需求"
+      <textarea ref={box} value={prompt} disabled={loading} aria-label="应用需求"
         onChange={e => { update(e.target.value); setError(""); }}
         placeholder={planning ? "描述一个初步想法，我们一起明确功能、界面和验收方式…" : "描述你想做的游戏、网站、工具或数据应用…"}
         onKeyDown={e => {
@@ -108,12 +107,13 @@ export default function NewProject({ prompt, update, modelName, planning, change
       <div className="composer-foot">
         <button className="plain-btn" onClick={() => setPlan(true)} disabled={loading}><Icon name="plan" size={16}/>整理需求</button>
         <div className="spacer"/>
-        {prompt.length > 3500 && <small>{prompt.length}/4000</small>}
+        {prompt.length > 3500 && <small role="status">{prompt.length}/4000</small>}
         <button className="btn btn-primary launch-btn" disabled={!modelName || loading || prompt.trim().length < 2 || prompt.length > 4000} onClick={() => void create()} title="Ctrl / ⌘ + Enter">
           {loading ? <><i className="spinner"/>{discussing ? "开始讨论中…" : "正在创建…"}</> : planning ? "开始讨论" : "开始生成 →"}
         </button>
       </div>
     </div>
+    {prompt.length > 4000 && <p className="launch-error" role="alert">需求超过 4000 字，原文已保留。请缩短后再发送。</p>}
     {!modelName ? <p className="discussion-note offline-note" role="status">模型未配置，暂时无法讨论或生成应用。请配置服务端模型后刷新。</p> : (planning || discussing) && <p className="discussion-note" role="status">
       {discussing ? "正在准备讨论，请稍候。尚未创建项目。" : "需求讨论会调用已配置的 AI 模型。确认方案后才创建项目。"}
     </p>}

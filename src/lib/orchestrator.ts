@@ -1,8 +1,7 @@
 import { generateApp } from "./codegen";
 import { buildProject } from "./builder";
-import { DataPlanFailure, diffSummary, planWithLlm, reviseWithLlm } from "./revise";
-import { constrainRevision } from "./dialogue";
-import { projectContext } from "./context/project";
+import { DataPlanFailure, diffSummary } from "./revise";
+import { prepareData } from "./debug/data-delivery";
 import { describeChanges, type Candidate, type Proposal } from "./review";
 import { analyzeChange, keepProtected } from "./modules";
 import { verifyRepair } from "./modules/verification";
@@ -19,6 +18,7 @@ import { PatchIssue } from "./web/repair-patch";
 import type { WebKind } from "./web/types";
 import * as store from "./store";
 import type { Project, Run, Spec, Version } from "./types";
+import type { DebugJob } from "./debug/types";
 
 function host(project: Project, run?: Run) {
   return { projectId: project.id, baseVersionId: project.draftVersionId, requestId: run?.id ?? store.uid("req_"),
@@ -44,24 +44,27 @@ export function noChangeFeedback(next: Spec, pending: Spec | undefined, hasDraft
 }
 
 export async function propose(project: Project, prompt: string, owner: string, preparationId?: string,
-  discussion?: store.DiscussionGuard) {
+  discussion?: store.DiscussionGuard, task?: DebugJob["task"]) {
   const startedAt = Date.now();
   const before = project.spec!;
   const previous = store.pendingReview(project.id);
   if (previous?.debugJobId) throw new store.StaleReview();
   const { revision } = store.protection(project.id);
   // 连续补充需求时，沿用尚未确认的文件，最终仍然相对已提交的版本计算差异。
-  const supplement = (before.web || discussion) && previous?.source === "llm";
+  const supplement = previous?.source === "llm";
   const pending = supplement ? store.proposalEntry(project.id, previous.id) : null;
   if (supplement && (pending?.state !== "pending" || pending.candidate.spec.web?.kind !== before.web?.kind ||
       previous.baseVersionId !== project.draftVersionId)) throw new store.StaleReview();
   const current = pending?.candidate.spec ?? before;
-  const result = before.web
-    ? await prepareWeb(pending ? { ...project, spec: pending.candidate.spec } : project,
-      prompt, before.web.kind, owner, undefined, preparationId)
-    : await reviseWithLlm(current, prompt, projectContext(project, prompt));
-  const spec = before.web ? result.spec : constrainRevision(current, result.spec, prompt);
-  if (!spec) throw new DataPlanFailure("模型返回的变更超出指定范围或未包含目标字段，已保留原有内容，请重新描述需求");
+  const renew = preparationId && setInterval(() => {
+    try { store.renewPreparation(project.id, preparationId); } catch { /* 写入时重新核对 */ }
+  }, 20_000);
+  const result = await (before.web
+    ? prepareWeb(pending ? { ...project, spec: pending.candidate.spec } : project,
+      prompt, before.web.kind, owner, undefined, preparationId, task)
+    : prepareData(project, prompt, owner, preparationId!, current, task))
+    .finally(() => { if (renew) clearInterval(renew); });
+  const { spec, verification } = result;
   const diff = await reviewCandidate(project, spec, revision);
   // 追问得到明确指令时，同一次请求已先完成一次需求分析。
   const elapsed = (discussion?.answer?.durationMs ?? 0) + Math.max(0, Date.now() - startedAt);
@@ -75,9 +78,9 @@ export async function propose(project: Project, prompt: string, owner: string, p
   }
   const combined = pending && !prompt.startsWith(pending.candidate.prompt)
     ? pending.candidate.prompt + "\n补充：" + prompt : prompt;
-  const proposal = store.saveReview(project.id, { ...diff, spec, prompt: combined.slice(-4000), source: result.source,
+  const proposal = store.saveReview(project.id, { ...diff, spec, verification, prompt: combined, source: result.source,
     preparationMs: (pending?.candidate.preparationMs ?? 0) + elapsed,
-    model: llmModel(), baseVersionId: project.draftVersionId! }, previous?.id, preparationId, discussion);
+    model: llmModel("DEVELOPMENT"), baseVersionId: project.draftVersionId! }, previous?.id, preparationId, discussion);
   return { proposal };
 }
 
@@ -93,7 +96,8 @@ export async function reviseProposal(project: Project, candidate: Candidate, adj
   const preparationMs = candidate.preparationMs === undefined ? undefined
     : candidate.preparationMs + Math.max(0, Date.now() - startedAt);
   const repair = JSON.stringify(spec) === JSON.stringify(candidate.spec) ? candidate.repair : undefined;
-  return store.saveReview(project.id, { ...candidate, spec, repair, ...diff, preparationMs }, candidate.id);
+  return store.saveReview(project.id, { ...candidate, spec, repair, ...diff, preparationMs,
+    verification: adjust ? undefined : candidate.verification }, candidate.id);
 }
 
 // 状态前缀只来自服务端的复验记录，模型给出的操作建议不参与判定。
@@ -124,7 +128,7 @@ export async function startRun(project: Project, prompt: string, mode: Run["mode
     id: store.uid("run_"), projectId: project.id, prompt, mode, parentRunId,
     preparationMs: candidate?.preparationMs,
     baseVersionId: project.draftVersionId, status: "queued", phase: "queued",
-    proposalId: candidate?.id, model: restore ? "snapshot" : candidate?.model ?? llmModel(), costUsd: 0, credits: 0, repairRound: 0,
+    proposalId: candidate?.id, model: restore ? "snapshot" : candidate?.model ?? llmModel("DEVELOPMENT"), costUsd: 0, credits: 0, repairRound: 0,
     cancelRequested: false, startedAt: Date.now(), heartbeatAt: Date.now(),
   };
   if (candidate) {
@@ -150,9 +154,12 @@ export async function startRun(project: Project, prompt: string, mode: Run["mode
 async function execute(run: Run, project: Project, owner?: string, restore?: Version, candidate?: Candidate,
   approvedKind?: RunOptions["approvedKind"]) {
   async function checkRepair(build: store.VerifiedBuild) {
+    const report = candidate?.verification;
+    if (report && (report.outcome === "failed" || report.digest !== build.artifact.hash)) throw new store.StaleReview();
     if (!candidate?.debugJobId) return;
     const job = store.verifyDebug(project.id, candidate, build);
     if (!job) throw new store.StaleReview();
+    if (candidate.manualReview && job.manualReview === candidate.manualReview) return;
     await verifyRepair("beforeCommit", host(project, run), job, build.artifact.hash);
   }
   try {
@@ -182,11 +189,13 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
           await prepareWeb(project, run.prompt, kind, owner!, run);
         const { spec, source, artifact, files } = prepared;
         run.source = source;
-        run.summary = candidate?.debugJobId
+        run.summary = candidate?.manualReview ? "已按用户确认保存新草稿，请核对实际效果。" : candidate?.debugJobId
           ? "已将通过调试复测的候选保存为新草稿。请在预览中核对，线上版本保持不变。"
           : candidate?.repair
             ? repairSummary(candidate.repair)
             : webSummary(spec, run.prompt, !!candidate);
+        const delivery = prepared.verification;
+        if (delivery) run.summary += "\n" + delivery.message;
         await checkRepair({ files, artifact });
         await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
         store.commitVersion(run, candidate ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成",
@@ -196,27 +205,33 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
       }
       return;
     }
-    const { spec, source } = candidate ?? await planWithLlm(run.prompt);
+    const timer = !candidate && setInterval(() => {
+      try { store.renewRun(run.id); } catch { /* 写入版本时再次核对租约 */ }
+    }, 20_000);
+    const data = candidate ? undefined : await prepareData(project, run.prompt, owner!, run.id)
+      .finally(() => { if (timer) clearInterval(timer); });
+    const { spec, source, verification } = candidate ?? data!;
     run.source = source;
     if (project.spec) {
-      run.summary = diffSummary(project.spec, spec) + "。" + (project.publishedVersionId ? "线上版本保持不变。" : "");
+      run.summary = (candidate?.manualReview ? "用户已确认，实际效果待核对。" : "") + diffSummary(project.spec, spec) + "。" + (project.publishedVersionId ? "线上版本保持不变。" : "");
     } else {
       run.summary = "已生成「" + spec.appName + "」。\n" +
         spec.collections.map(c => c.label + " · " + c.fields.length + " 个字段").join("\n") +
         "\n在预览中新增一条记录，或继续描述修改。";
     }
+    if (verification) run.summary += "\n" + verification.message;
     store.progress(run.id, "scaffolding", "architect", [
       ["assistant.reply", { text: run.summary, source: run.source }],
       ["spec.ready", { spec }],
     ]);
     // 候选文件只属于本次任务。取消和失败都不触碰已提交的草稿。
-    const files = generateApp(spec);
+    const files = data?.files ?? generateApp(spec);
     store.progress(run.id, "implementing", "engineer", Object.keys(files).map(path =>
       ["file.updated", { path, action: "create" }]));
     store.progress(run.id, "verifying", "reviewer", [
       ["build.started", { files: Object.keys(files).length }],
     ]);
-    const artifact = await buildProject(files);
+    const artifact = data?.artifact ?? await buildProject(files);
     await checkRepair({ files, artifact });
     await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
     const label = run.mode === "iterate" ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成";
@@ -258,5 +273,5 @@ async function buildConfirmed(run: Run, candidate: Candidate) {
       throw new WebFailure("修复产物复验未通过。" + reason);
     }
   }
-  return { spec: candidate.spec, source: candidate.source, files, artifact };
+  return { spec: candidate.spec, source: candidate.source, verification: candidate.verification, files, artifact };
 }

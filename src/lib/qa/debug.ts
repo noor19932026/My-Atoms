@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline";
 import path from "node:path";
+import { z } from "zod";
 import { renderPreviewHtml, type BuildArtifact } from "../builder";
 import type { DebugEvidence, DebugPlan, Observation } from "../debug/types";
 import type { Spec } from "../types";
@@ -15,7 +16,7 @@ type Input = { plan: DebugPlan; spec: Spec; artifact: BuildArtifact; signal?: Ab
 
 const actions = new Set(["click", "fill", "press", "tap", "observe", "wait", "reload"]);
 const assertions = new Set(["changed", "stable", "progress", "equals", "contains", "visible", "hidden",
-  "count", "motion", "direction", "restarted", "persisted", "absent", "noError"]);
+  "count", "grid", "motion", "direction", "restarted", "persisted", "absent", "noError"]);
 function valid(plan: DebugPlan) {
   const short = (s: unknown, n: number) => typeof s === "string" && s.length <= n &&
     !/[\u0000-\u001f<>]|(?:https?|file|javascript|blob|data):|(?:document|window|globalThis|process)\s*\.|=>|(?:fetch|require|eval|exec|import)\s*\(|(?:password|token|api[_-]?key|密钥|密码)\s*[:=]/i.test(s);
@@ -60,6 +61,7 @@ function valid(plan: DebugPlan) {
         (c.from !== undefined && ((snapshots.get(c.from) ?? Infinity) >= c.after ||
           plan.steps[snapshots.get(c.from)! - 1]?.target !== c.target)) ||
         (c.expected !== undefined && !short(c.expected, 120)) ||
+        (c.assert === "grid" && (c.target !== "@page" || !/^(?:[1-9]|[12]\d|3[0-2])x(?:[1-9]|[12]\d|3[0-2])(?:@[1-9]\d{0,3}x[1-9]\d{0,3})?$/.test(c.expected ?? ""))) ||
         (c.assert === "count" && !/^\d{1,4}$/.test(c.expected ?? "")) ||
         (["equals", "contains", "count", "persisted", "absent", "direction"].includes(c.assert) && c.expected === undefined) ||
         (c.assert === "direction" && !["up","down","left","right","turn"].includes(c.expected!)) ||
@@ -73,7 +75,148 @@ function valid(plan: DebugPlan) {
   });
 }
 
-type Result = { checks: Observation[]; evidence: DebugEvidence[] };
+// 临时测试只读取本次浏览器测量的数值。模型不能传脚本、属性名、选择器或地址。
+const measures = ["width", "height", "x", "y", "fontSize", "contrast", "overflowX", "overflowY",
+  "visible", "rows", "cols", "children", "cells", "regular", "depth", "inView", "covered",
+  "fontWeight", "lineHeight", "lines", "overlap"] as const;
+const reference = z.string().regex(/^e[0-9a-f]{8}$/);
+const previewTests = z.array(z.object({
+  id: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/), ref: reference, metric: z.enum(measures),
+  op: z.enum(["<=", "=", ">="]), value: z.number().finite().min(-100000).max(100000),
+}).strict()).max(6).refine(items => new Set(items.map(row => row.id)).size === items.length);
+export type PreviewTest = z.infer<typeof previewTests>[number];
+export function validPreviewTests(tests: unknown): tests is PreviewTest[] {
+  return previewTests.safeParse(tests).success;
+}
+export const previewTestGuide = [
+  '首屏可选临时断言 tests:[{"id":"titleContrast","ref":"e12345678","metric":"contrast","op":">=","value":4.5}]。',
+  "最多 6 项，id 是唯一英文短标识，ref 只能抄本页 elements 中的引用，op 为 <=、= 或 >=，value 为数字。",
+  "metric 可选 " + measures.join(",") + "。尺寸和溢出量为像素，visible=1 为具有可见布局盒，contrast 为纯色文字对比度。",
+  "depth 是层级，inView 是视口内面积百分比，covered 是被其他元素挡住的命中测试点百分比，overlap 是与单个兄弟元素相交的最大面积百分比。重叠可能是设计选择。lines 为直接文本行数。",
+  "rows、cols 按子项的实际坐标计数，cells 是参与测量的数量，regular=1 表示网格完整且无重叠和越界。",
+  "仅检验与目标相关且可测的条件。不推断点击后状态，不用首屏几何代替交互或功能检查。",
+].join("");
+
+const distance = z.number().finite().min(-100000).max(100000);
+const element = z.object({
+  ref: reference, parent: reference.optional(),
+  tag: z.enum(["root","main","section","article","header","footer","nav","aside","div","form","label",
+    "h1","h2","h3","h4","h5","h6","p","span","button","a","input","textarea","select","canvas","img",
+    "output","ul","ol","li","table","tr","td","th","svg","dialog","other"]),
+  display: z.enum(["grid","flex","block","inline","contents","none","other"]),
+  visible: z.union([z.literal(0), z.literal(1)]),
+  x: distance, y: distance, width: distance, height: distance, children: distance, fontSize: distance,
+  overflowX: distance, overflowY: distance, contrast: z.number().min(1).max(21).optional(),
+  rows: distance.optional(), cols: distance.optional(), cells: distance.optional(), regular: distance.optional(),
+  depth: z.number().int().min(0).max(48), inView: z.number().min(0).max(100),
+  covered: z.number().min(0).max(100).optional(), overlap: z.number().min(0).max(100).optional(),
+  fontWeight: distance.optional(), lineHeight: distance.optional(), lines: distance.optional(),
+  disabled: z.boolean().optional(), target: z.string().regex(/^@(input|button):[1-9]\d?$/).optional(),
+});
+const layoutResult = z.object({
+  elements: z.array(element).max(600), screenshotHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  image: z.string().max(3_740_000).optional(),
+});
+export type PreviewElement = z.infer<typeof element>;
+export type PreviewInspection = {
+  ready: boolean; status: "ready" | "failed" | "unavailable";
+  summary: string; evidence: DebugEvidence[]; checks: Observation[]; elements: PreviewElement[]; screenshotHash?: string;
+};
+type Result = { checks: Observation[]; evidence: DebugEvidence[]; layout?: z.infer<typeof layoutResult> };
+
+function compareMeasure(test: PreviewTest, items: PreviewElement[]): Observation {
+  const matches = items.filter(item => item.ref === test.ref);
+  const actual = matches.length === 1 ? matches[0][test.metric] : undefined;
+  const expected = test.ref + " " + test.metric + " " + test.op + " " + test.value;
+  if (actual === undefined || (test.metric !== "visible" && !matches[0].visible)) {
+    return { id: test.id, status: "needs_review", expected, actual: "未取得对应测量值",
+      detail: "元素引用已失效、当前不可见或该属性不能可靠测量。" };
+  }
+  const ok = test.op === "=" ? actual === test.value : test.op === "<=" ? actual <= test.value : actual >= test.value;
+  return { id: test.id, status: ok ? "passed" : "failed", expected, actual: String(actual),
+    detail: "来自隔离浏览器当前首屏的实测值。" };
+}
+
+type InspectInput = Omit<Input, "plan"> & { viewport?: DebugPlan["viewport"]; tests?: unknown };
+export type CapturedPreview = {
+  width: number; height: number; image: string; elements: PreviewElement[]; summary: string;
+};
+
+function inspectionPlan(viewport: DebugPlan["viewport"]): DebugPlan {
+  return {
+    viewport, goal: "检查应用首屏", digest: "inspection", steps: [{ action: "wait", ms: 300 }],
+    checks: [{ id: "load", role: "regression", title: "首屏运行", target: "@page",
+      assert: "noError", required: true, after: 1 }],
+  };
+}
+
+function layoutSummary(all: PreviewElement[]) {
+  const overflow = all[0]?.overflowX;
+  const shown = all.filter(e => e.visible && e.inView > 0);
+  const contrasts = shown.flatMap(e => e.contrast === undefined ? [] : [e.contrast]);
+  const sizes = shown.filter(e => e.lines).map(e => e.fontSize);
+  const covered = shown.filter(e => e.target && (e.covered ?? 0) >= 50).length;
+  return "首屏已加载" + (overflow ? "，横向溢出 " + overflow + " px" : "") +
+    (contrasts.length ? "，可测文字最低对比度 " + Math.min(...contrasts) : "") +
+    (sizes.length ? "，文字 " + Math.min(...sizes) + "–" + Math.max(...sizes) + " px" : "") +
+    (covered ? "，" + covered + " 个控件至少一半采样点被遮挡" : "");
+}
+
+// 仅在显式请求视觉工具时回传一次性图片，不要将返回对象写入任务、日志或证据表。
+export async function capturePreview({ viewport = "desktop", ...input }: Omit<InspectInput, "tests">): Promise<CapturedPreview> {
+  const result = await run({ ...input, plan: inspectionPlan(viewport) }, true, "capture");
+  const { elements = [], image } = result.layout ?? {};
+  if (input.signal?.aborted) throw new Error("已取消预览截图。");
+  if (result.checks[0]?.status === "failed") throw new Error("首屏未能正常运行，未提供截图。");
+  if (result.checks[0]?.status !== "passed" || !elements.length || !image?.startsWith("data:image/png;base64,"))
+    throw new Error("未取得可用的脱敏预览截图。");
+  const header = Buffer.from(image.slice(22, 54), "base64");
+  if (header.length !== 24 || header.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a")
+    throw new Error("预览图像格式无效。");
+  const width = header.readUInt32BE(16), height = header.readUInt32BE(20);
+  if (width !== (viewport === "mobile" ? 390 : 1120) || height !== (viewport === "mobile" ? 844 : 800))
+    throw new Error("预览图像与布局坐标不一致。");
+  return { width, height, image, elements: elements.filter(e => e.visible && e.inView > 0),
+    summary: width + "×" + height + " " + layoutSummary(elements) + "。已遮蔽表单输入与识别出的敏感区域。" };
+}
+
+export async function inspectPreview({ viewport = "desktop", tests = [], ...input }: InspectInput): Promise<PreviewInspection> {
+  const parsed = previewTests.safeParse(tests);
+  const id = viewport === "mobile" ? "preview_mobile" : "preview_desktop";
+  const unavailable = (summary: string): PreviewInspection => ({
+    status: "unavailable", ready: false, summary, elements: [],
+    checks: parsed.success ? parsed.data.map(t => compareMeasure(t, [])) : [],
+    evidence: [{ id, code: "preview.unavailable", source: "browser", summary }],
+  });
+  if (!parsed.success) return unavailable("临时检查项无效，未执行。");
+  const result = await run({ ...input, plan: inspectionPlan(viewport) }, true, "inspect");
+  const load = result.checks[0];
+  if (load?.status !== "failed" && load?.status !== "passed") return unavailable(load?.detail || "未能读取预览。");
+  if (load.status === "passed" && !result.layout?.elements.length) return unavailable("未能读取首屏布局。");
+  const all = result.layout?.elements ?? [];
+  const status = load.status === "passed" ? "ready" : "failed";
+  const checks = parsed.data.map(test => compareMeasure(test, status === "ready" ? all : []));
+  const device = viewport === "mobile" ? "手机 390×844" : "桌面 1120×800";
+  const summary = device + " " + (status === "ready" ? layoutSummary(all) : load.actual + "。" + load.detail);
+  const evidence: DebugEvidence[] = [{ id, code: "preview." + status, source: "browser", summary }];
+  const groups = all.filter(e => e.visible && (e.cells ?? 0) >= 4 &&
+    (e.display === "grid" || e.display === "flex" || e.cells! > e.children));
+  for (const row of groups.sort((a,b) => b.cells! - a.cells!).slice(0, 3)) {
+    evidence.push({ id: id + "_" + row.ref, code: "preview.layout", source: "browser",
+      summary: device + " " + row.tag + " " + row.ref + " 实测 " + row.width + "×" + row.height + " px，" +
+        row.cells + " 项分布在 " + row.rows + " 个纵坐标、" + row.cols + " 个横坐标" });
+  }
+  // 仅发有限数量的结构和数值信息；优先本轮引用、异常位置及交互控件。
+  const priority = (e: PreviewElement) => {
+    if (e.tag === "root" || parsed.data.some(t => e.ref === t.ref)) return 4;
+    if (e.overflowX || (e.contrast ?? 21) < 3 || (e.cells ?? 0) >= 4 || (e.covered ?? 0) >= 50) return 3;
+    return /^(?:button|a|input|select|textarea|canvas|output|h[1-6])$/.test(e.tag) ? 2 : 1;
+  };
+  const elements = [...all].sort((a,b) => priority(b) - priority(a)).slice(0, 32);
+  evidence.push(...result.evidence.filter(e => e.code === "runtime").slice(0, 3)
+    .map(e => ({ ...e, id: id + "_" + e.id })));
+  return { status, ready: status === "ready", summary, evidence, checks, elements, screenshotHash: result.layout?.screenshotHash };
+}
 
 function sourceLocation(artifact: BuildArtifact, firstLine: number, line: number, column: number) {
   if (!firstLine) return;
@@ -99,7 +242,9 @@ export async function runDebugObservation(input: Input): Promise<Result> {
   return run(input, true);
 }
 
-async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, probe: boolean): Promise<Result> {
+async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, probe: boolean,
+  mode: "run" | "inspect" | "capture" = "run"): Promise<Result> {
+  const inspect = mode !== "run", capture = mode === "capture";
   if (!Array.isArray(plan?.checks)) return { checks: [], evidence: [] };
   const unknown = (detail: string): Result => ({ evidence: [], checks: plan.checks.map(c => ({
     id: c?.id, status: "needs_review", expected: "获得可核验证据", actual: "未可靠完成", detail,
@@ -115,7 +260,7 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancel: (() => void) | undefined;
   try {
-    const page = spec.web && webResponse({ artifact, title: spec.appName, accent: spec.accent }, true);
+    const page = spec.web && webResponse({ artifact, title: spec.appName, accent: spec.accent, diagnostics: inspect }, true);
     const html = await page?.text();
     if (!page) dir = await mkdtemp(path.join(tmpdir(), "atoms-debug-"));
     return await new Promise<Result>((resolve) => {
@@ -133,7 +278,7 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
         child.stdin.on("error", fail);
         child.stderr.resume();
         let bytes = 0;
-        child.stdout.on("data", chunk => { if ((bytes += chunk.length) > 4_000_000) fail(); });
+        child.stdout.on("data", chunk => { if ((bytes += chunk.length) > (capture ? 4_500_000 : 4_000_000)) fail(); });
         createInterface({ input: child.stdout }).on("line", line => {
           try { receive(line); } catch { fail(); }
         });
@@ -176,16 +321,20 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
         }
         // 汇总层还会限制证据数，优先保留异常，再按操作顺序展示其余计数。
         const runtime = evidence.filter(item => item.code === "runtime");
-        resolve({ checks: rows, evidence: [...runtime, ...evidence.filter(item => item.code !== "runtime")] });
+        const layout = inspect && layoutResult.safeParse(answer.layout);
+        resolve({ checks: rows, evidence: [...runtime, ...evidence.filter(item => item.code !== "runtime")],
+          ...(layout && layout.success && { layout: layout.data }) });
       });
       const send = (data: { html?: string; policy: string | null; [key: string]: unknown }) => {
         const normalized = data.html?.replace(/\r\n?/g, "\n") ?? "";
-        const marker = artifact.web ? "<script>try {\n" : '<script type="module">\n';
-        const offset = normalized.lastIndexOf(marker);
+        const marker = artifact.web ? "try {\n" : '<script type="module">\n';
+        // 开启诊断时沙箱会在 try 之前加入监控脚本。以真实产物前缀定位，避免匹配用户代码内同名块。
+        const offset = normalized.indexOf(marker + artifact.js.replace(/\r\n?/g, "\n")
+          .replace(/<\/script/gi, tag => "<\\/" + tag.slice(2)).slice(0, 64));
         if (probe && offset >= 0) firstLine = normalized.slice(0, offset + marker.length).split("\n").length;
         browser.stdin.write(JSON.stringify({ ...data, steps: plan.steps,
         checks: plan.checks.map(({ id, assert, target, from, expected, after }) =>
-          ({ id, assert, target, from, expected, after })), viewport: plan.viewport, probe }) + "\n");
+          ({ id, assert, target, from, expected, after })), viewport: plan.viewport, probe, inspect, capture }) + "\n");
       };
       if (page) send({ html, policy: page.headers.get("content-security-policy"),
         arithmetic: candidateCalculation(plan.goal) });

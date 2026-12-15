@@ -1,12 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { appPath } from "@/lib/app-path";
 import type { Proposal, Review, Comparison, FileChange } from "@/lib/review";
 import { ConflictList } from "./ProtectionPanel";
 import type { Protection } from "@/lib/protection-types";
 import type { Diagnostic } from "@/lib/types";
 import type { RuntimeFrame, RuntimeLog } from "@/lib/preview-log";
 import { MessageFooter } from "./MessageFooter";
+import { Icon } from "./StudioIcons";
+import StudioDialog from "./StudioDialog";
+import PreviewPane from "./PreviewPane";
 import { candidateState } from "./acceptance/repair";
 import RepairStatus from "./acceptance/RepairStatus";
 import RuntimeLogPanel, { type RepairControls } from "./RuntimeLogPanel";
@@ -19,11 +23,13 @@ function ProposalFooter({ proposal }: { proposal: Proposal }) {
   const text = [
     ...(state ? [state.label + " · 尚未应用", state.detail] : []),
     proposal.prompt,
+    proposal.manualReview,
+    proposal.verification?.message,
     ...(proposal.repair ? [proposal.repair.cause, proposal.repair.verification] : []),
     ...proposal.changes.map(item => item.area + " · " + item.label + "：" +
       (item.before ?? "无") + " → " + (item.after ?? "移除")),
     ...(proposal.conflicts?.map(conflict => conflict.message) ?? []),
-  ].join("\n");
+  ].filter(Boolean).join("\n");
   return <MessageFooter text={text} copyLabel="复制方案" finishedAt={proposal.createdAt}
     durationMs={proposal.preparationMs}/>;
 }
@@ -65,7 +71,8 @@ function Changes({ review, proposal }: { review: Review; proposal?: Proposal }) 
   </div>;
 }
 
-export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswers, recheck, onAction, onEdit, manage, protection, modelEnabled, web = false, currentVersionId, onSync }: {
+export function ProposalCard({ proposal, projectId, base, disabled: locked, waitingForAnswers, recheck, onAction, onEdit, manage, protection, modelEnabled, web = false, currentVersionId, onSync }: {
+  projectId: string;
   web?: boolean;
   currentVersionId?: string;
   onSync: () => void;
@@ -80,30 +87,38 @@ export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswe
   onAction: (action: ReviewAction) => void;
   onEdit: () => void;
 }) {
+  const [previewing, setPreviewing] = useState(false);
+  const [loadedProposal, setLoadedProposal] = useState<string>();
   const repair = proposal.repair && candidateState(proposal.repair);
-  if (repair && proposal.baseVersionId !== currentVersionId) return <section aria-label="历史方案" className="proposal-card">
-    <strong>修复候选已过期</strong>
+  if (proposal.baseVersionId !== currentVersionId) return <section aria-label="历史方案" className="proposal-card">
+    <strong>{repair ? "修复候选已过期" : "方案已过期"}</strong>
     <p>这份方案基于其他版本，不能应用到当前草稿。</p>
     <button className="btn btn-sm" disabled={locked} onClick={onSync}>重新同步</button>
   </section>;
-  if (!modelEnabled || proposal.source !== "llm") return <section aria-label="历史方案" className="proposal-card">
-    <strong>{!modelEnabled ? "模型未配置" : "旧版本的本地方案"}</strong>
+  if (proposal.source !== "llm") return <section aria-label="历史方案" className="proposal-card">
+    <strong>旧版本的本地方案</strong>
     {repair && <RepairStatus state={repair} scope="历史方案 · 尚未应用"/>}
-    <p>已保留当前草稿。{!modelEnabled ? "请配置模型后再继续修改。" : "请取消旧方案，重新向 AI 提交修改需求。"}</p>
+    <p>已保留当前草稿。请取消旧方案，重新向 AI 提交修改需求。</p>
     <button className="btn btn-sm" disabled={locked} onClick={() => onAction("cancel")}>取消方案</button>
     <ProposalFooter proposal={proposal}/>
   </section>;
   const hasRisk = proposal.changes.some(c => c.risk);
-  const disabled = locked || waitingForAnswers;
+  const disabled = locked || waitingForAnswers || !modelEnabled;
   const conflicts = proposal.conflicts ?? [];
   const blocked = conflicts.length > 0;
   const verified = protection?.rules.length && proposal.ruleRevision === protection.revision && !blocked;
+  const check = proposal.verification;
+  const canApply = !disabled && !blocked && !recheck && !!proposal.impacts && check?.outcome !== "failed";
+  const previewUrl = appPath("/api/projects/" + encodeURIComponent(projectId) + "/proposals/" +
+    encodeURIComponent(proposal.id) + "/preview?v=" + encodeURIComponent(proposal.id));
+  const closePreview = () => setPreviewing(false);
   return <section aria-label="待确认方案" className="proposal-card">
     <div className="proposal-title"><strong>{proposal.repair ? "AI 修复方案" : "待确认方案"}</strong><span>基于 V{base}</span></div>
     <div className="proposal-meta">
       {web ? "AI 生成 · " + proposal.model : proposal.model}
       {" · "}{proposal.changes.length} 项变化
     </div>
+    {!modelEnabled && <div className="risk">模型未配置。可以预览已有方案，配置后再继续修改或应用。</div>}
     {repair && <RepairStatus state={repair} scope="尚未应用"/>}
     {proposal.repair ? <>
       <p>{proposal.prompt}</p>
@@ -120,6 +135,12 @@ export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswe
         <button className="plain-btn" disabled={disabled} onClick={manage}>管理保护规则</button>
       </div>
     </div>}
+    {proposal.manualReview && <div className="risk">{proposal.manualReview}</div>}
+    {check?.message && <div role="status" data-verification={check.outcome}
+      className={check.outcome === "checked" ? "checked-rules" : "risk"}>
+      <strong>{check.outcome === "checked" ? "运行检查通过" : check.outcome === "partial" ? "部分效果未核实" : "检查未通过"}</strong>
+      <p>{check.message}</p>
+    </div>}
     <Changes review={proposal} proposal={proposal} />
     {proposal.repair && <>
       <CodeChanges file={proposal.repair.diff}/>
@@ -131,14 +152,37 @@ export function ProposalCard({ proposal, base, disabled: locked, waitingForAnswe
       <div className="review-note">应用后生成新草稿，线上保持不变。规划可能已消耗模型额度，确认时不再调用模型。</div>}
     {waitingForAnswers ? <div role="status" className="risk">还有问题待回答。请先完成讨论，或取消这份方案。</div> :
       recheck && <div role="alert" className="risk">统计已过期。请刷新分析后再次确认。</div>}
-    <button className={blocked ? "btn" : "btn btn-primary"} disabled={disabled || blocked || recheck || !proposal.impacts}
-      onClick={() => onAction("confirm")}>应用到草稿</button>
+    <div className="proposal-actions">
+      <button className={proposal.manualReview ? "btn btn-primary" : "btn"} disabled={locked}
+        aria-haspopup="dialog" onClick={() => setPreviewing(true)}><Icon name="eye" size={16}/>预览修改</button>
+      {!proposal.manualReview && <button className={blocked ? "btn" : "btn btn-primary"} disabled={!canApply}
+        onClick={() => onAction("confirm")}>应用到草稿</button>}
+    </div>
+    {proposal.debugJobId && modelEnabled && <div className="review-note">如需调整，请取消此方案后编辑原需求。已保存的草稿不会改变。</div>}
     <div className="review-buttons">
-      {!proposal.debugJobId && <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={onEdit}>调整方案</button>}
+      <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={onEdit}>
+        {proposal.debugJobId ? "取消并调整" : "调整方案"}
+      </button>
       {!web && hasRisk && <button className="btn btn-ghost btn-sm" disabled={disabled} onClick={() => onAction("refresh")}>刷新分析</button>}
       <button className="btn btn-ghost btn-sm" disabled={locked} onClick={() => onAction("cancel")}>取消</button>
     </div>
     <ProposalFooter proposal={proposal}/>
+    {previewing && <StudioDialog title={"修改预览 · 基于 V" + base} close={closePreview}>
+      <div className="history-viewer proposal-viewer">
+        <PreviewPane candidate url={previewUrl} webLabel={web ? "独立试用 · 未应用" : undefined} onLoaded={setLoadedProposal}/>
+        <footer>
+          <small>{web ? "试用不影响当前草稿和线上版本，关闭后试用状态会重置。" :
+            "仅预览页面结构，不读取或修改已有数据。"}</small>
+          <div className="chips">
+            <button className="btn" onClick={closePreview}>返回方案</button>
+            <button className="btn btn-primary" disabled={!canApply || loadedProposal !== proposal.id}
+              onClick={() => { closePreview(); onAction("confirm"); }}>
+              {proposal.manualReview ? "确认试用结果并应用" : "应用到草稿"}
+            </button>
+          </div>
+        </footer>
+      </div>
+    </StudioDialog>}
   </section>;
 }
 

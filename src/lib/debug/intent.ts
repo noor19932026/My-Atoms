@@ -62,3 +62,14 @@ export function repeatsPlan(prompt: string, original: string) {
   const head = original + "\n本轮补充：";
   return prompt.startsWith(head) && generic.test(prompt.slice(head.length).replace(/\s+/g, ""));
 }
+// 线上意图由模型理解。这道权限上限仅处理明确禁止整次写入的独立要求。
+// “先分析再修改”“不要修改配色，调整间距”等仍交由模型按完整语义理解。
+export function readOnlyIntent(prompt: string) {
+  return prompt.split(/[\n，,。；;！!？?]/).some(part => {
+    const clause = part.trim();
+    if (/^(?:do not (?:edit|change|write|fix)(?: (?:any |the )?code)?|read[- ]only)$/i.test(clause)) return true;
+    const text = clause.replace(/\s/g, "").replace(/^(?:请|本次|现在|这次|目前|先|暂时|暂|就|还|仅|这轮|本轮|你|帮我|都)+/, "")
+      .replace(/(?:就好|即可|啊|了|吧)$/, "");
+    return text === "只读" || /^(?:别|不要|不用|不必|无需|不允许|不可以|不)(?:再|直接|自动|进行|着急|急着|动手)*(?:改动|修改|改|动|修复|修|生成|开发|写|编辑|执行|提交)(?:任何|我的|当前|这个|项目|的)*(?:代码|源码|项目|文件|内容|应用|修改|操作|开发|变更|生成)?$/.test(text);
+  });
+}

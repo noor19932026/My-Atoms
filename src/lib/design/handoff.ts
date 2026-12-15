@@ -4,9 +4,10 @@ import { llmEnabled } from "../llm";
 import { startRun } from "../orchestrator";
 import { uid } from "../store";
 import type { Project, Run } from "../types";
-import { needsService, offlineHint, serviceHint, webIntent } from "../web/intent";
+import type { WebKind } from "../web/types";
+import { needsService, offlineHint, serviceHint } from "../web/intent";
 import type { DesignSession } from "./types";
-import { briefContent, capabilityProblem, taskKind } from "./consistency";
+import { briefContent, capabilityProblem } from "./consistency";
 
 function reject(message: string): never {
   throw Object.assign(new Error(message), { status: 422 });
@@ -16,6 +17,7 @@ function reject(message: string): never {
 export async function createInitial(
   owner: string, buildPrompt: string,
   approved?: { session: DesignSession; bind: (sql: DatabaseSync, project: Project, run: Run) => void },
+  directKind?: WebKind | "data",
 ): Promise<{ project: Project; run: Run }> {
   if (typeof buildPrompt !== "string" || buildPrompt.trim().length < 2 || buildPrompt.length > 4000)
     reject("需求需要包含 2 到 4000 个字符，请精简后再试。");
@@ -23,7 +25,8 @@ export async function createInitial(
   if (unsupported) reject(unsupported);
   if (!llmEnabled()) throw Object.assign(new Error(offlineHint), { status: 503 });
   const brief = approved?.session.brief;
-  const kind = brief?.kind ?? taskKind(buildPrompt) ?? webIntent(buildPrompt) ?? "data";
+  const kind = brief?.kind ?? directKind;
+  if (!kind) reject("请先完成应用类型分析或确认需求方案。");
   const issue = capabilityProblem(kind, brief ? briefContent(brief) : buildPrompt);
   if (issue) reject(issue);
   if (kind === "site" && /预约|报名|预订/.test(buildPrompt) && needsService(buildPrompt)) reject(serviceHint);

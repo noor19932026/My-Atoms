@@ -8,14 +8,17 @@ import { projectContext, currentDraft } from "../context/project";
 import { clean } from "../context/policy";
 import { reviewCandidate } from "../orchestrator";
 import { verifyRepair } from "../modules/verification";
-import { runChecks, runDebugObservation } from "../qa/debug";
+import { inspectPreview, runChecks, runDebugObservation } from "../qa/debug";
+import { workbench, viewFacts } from "./workbench";
 import { buildWeb, webFiles } from "../web/build";
 import { debugWeb, generationIssue, verifyCandidate } from "../web/engine";
-import { WebFailure } from "../web/model";
+import { preferredPatch, WebFailure } from "../web/model";
 import { buildPlan, validPlan } from "./plan";
 import { repeatsPlan } from "./intent";
 import { candidateDiff, failedAttempts, repairInstruction } from "./memory";
 import { baselineDiagnosis, boundedEvidence, refineDiagnosis } from "./diagnosis";
+import { reviewSourceFix } from "./source-review";
+import { productAgent, resolveDispute, ScopeError } from "../agents/team";
 import { sourceObservations } from "./source-observations";
 import { repairRange } from "./repair-scope";
 import { normalizeClockOrder } from "./clock-order";
@@ -43,10 +46,10 @@ export function constrainDebugRevision(before: Spec, after: Spec, prompt: string
 }
 
 async function proposeFix(project: Project, instruction: string, prompt: string, signal: AbortSignal,
-  working?: Spec, evidence: DebugEvidence[] = []) {
+  working?: Spec, evidence: DebugEvidence[] = [], format?: "literal" | "line") {
   const before = project.spec!;
   if (before.web) return debugWeb(project, instruction, prompt, signal, working?.web,
-    repairRange(working?.web?.tsx ?? before.web.tsx, evidence));
+    repairRange(working?.web?.tsx ?? before.web.tsx, evidence), format);
   const revision = await reviseWithLlm(before, instruction, projectContext(project, prompt));
   signal.throwIfAborted();
   return constrainDebugRevision(before, revision.spec, prompt);
@@ -97,6 +100,10 @@ export function assess(plan: DebugPlan, checks: Observation[], baseline: boolean
     // 不稳定、缺失、无法定位的其他观测仍阻断。候选连同暂停项全部重测。
     const prefix = "第 " + c.after + " 步 · ";
     const reason = row?.detail?.startsWith(prefix) ? row.detail.slice(prefix.length) : row?.detail;
+    // 页面和临时库都必须读回，未保存时列表行并不存在。候选仍须逐项通过两项检查。
+    if (baseline && c.assert === "contains" && c.target === "@row" && row?.actual === "未能读取目标" &&
+        required.some(p => p.assert === "persisted" && p.after === c.after && p.expected === c.expected &&
+          result(p.id)?.status === "failed")) return false;
     if (baseline && c.assert === "stable" && row?.status === "needs_review" &&
         ["停止前尚未证实目标在移动", "暂停前缺少变化证据或初始快照", "整帧静止，无法分辨独立对象"].includes(reason ?? "") &&
         required.some(p => p.target === c.target && p.after < c.after &&
@@ -140,11 +147,12 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
   };
   const timer = setTimeout(() => { controller.abort(); touch(); }, Math.max(1, deadline - Date.now()));
   const pulse = setInterval(touch, 5000);
-  function status(state: DebugJob["status"], message: string, call?: "plan" | "replan" | "diagnosis" | "repair") {
+  function status(state: DebugJob["status"], message: string, call?: "product" | "plan" | "replan" | "diagnosis" | "repair" | "review") {
     signal.throwIfAborted();
     Object.assign(job, { status: state, message });
     checkpoint(ticket, job, call);
   }
+  const remaining = () => limits().calls - (job.modelCalls ?? 0);
   function finish(state: DebugJob["status"], message: string) {
     Object.assign(job, { status: state, message: clean(message).slice(0, 280), finishedAt: Date.now() });
     checkpoint(ticket, job);
@@ -180,15 +188,39 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     if (!base || !!base.web !== !!version.spec.web || base.hash !== core.digest(JSON.stringify(version.files)) ||
         JSON.stringify(project.spec) !== JSON.stringify(version.spec))
       return finish("needs_review", "基准版本与实际产物无法核对，请重新加载草稿。");
-    const projectFacts = tools.evidence?.(project, owner, version.id) ?? [];
+    const isolated = tools === engine && llmEnabled();
+    const input = { spec: version.spec, artifact: base, signal, timeoutMs: limits().check };
+    const bench = isolated ? workbench(input, version.files) : undefined;
+    if (bench) status("reproducing", "正在打开当前版本，核对首屏、布局与运行记录。");
+    const first = bench && await inspectPreview(input);
+    const context = bench && { tools: bench, task: job.task, preview: first && viewFacts(first), reserve() {
+      if (remaining() <= 3) return false;
+      status("planning", "已取得新的项目证据，正在选择下一步检查。", "replan");
+      return true;
+    } };
+    const projectFacts = [...(first?.evidence ?? []), ...(tools.evidence?.(project, owner, version.id) ?? [])];
     job.diagnosis = baselineDiagnosis(job.prompt, projectFacts, "unverified");
     const reuse = previous?.baseVersionId === version.id && previous.plan && validPlan(previous.plan) &&
       repeatsPlan(job.prompt, previous.prompt);
+    if (isolated && !reuse && context && mode === "repair" && remaining() >= 5) {
+      status("planning", "产品经理正在整理实际目标和需要保留的行为。", "product");
+      try {
+        job.task = context.task = await productAgent({ prompt:job.prompt, task:job.task, prior:previous?.prompt,
+          kind:version.spec.web?.kind ?? "data", signal });
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof ScopeError) {
+          job.diagnosis.next = error.message;
+          return finish("needs_review", error.message + "没有生成修改。");
+        }
+        return finish("needs_review", "未能核实本轮需求，未修改草稿。");
+      }
+    }
     status("planning", "正在核对项目证据、复现步骤与保留项。", reuse || (tools === engine && !llmEnabled()) ? undefined : "plan");
     let plan: DebugPlan | undefined;
     let planError = "";
     let replanned = false;
-    try { plan = await tools.plan(project, job.prompt, previous, signal, job.diagnosis.evidence); }
+    try { plan = await tools.plan(project, job.prompt, previous, signal, job.diagnosis.evidence, undefined, context); }
     catch (err) {
       signal.throwIfAborted();
       planError = err instanceof Error ? err.message : "请补充操作与预期结果。";
@@ -197,12 +229,12 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       plan = undefined;
       planError = "计划缺少有效的操作或断言。";
     }
-    if (!plan && tools === engine && llmEnabled() && mode === "repair" && deadline - Date.now() > 65000 &&
+    if (!plan && tools === engine && llmEnabled() && mode === "repair" && remaining() > 3 && deadline - Date.now() > 65000 &&
         /^无法安全复测/.test(planError)) {
       replanned = true;
       status("planning", "首份计划未通过校验，正在重新确定真实可执行的步骤。", "replan");
       try {
-        const revised = await tools.plan(project, job.prompt, previous, signal, projectFacts, { reason: planError });
+        const revised = await tools.plan(project, job.prompt, previous, signal, projectFacts, { reason: planError }, context);
         if (validPlan(revised)) { plan = revised; planError = ""; }
       } catch (err) {
         signal.throwIfAborted();
@@ -218,21 +250,23 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       job.baseline = result.checks;
       observed = result.evidence;
       initial = assess(plan, job.baseline, true);
-      if (!replanned && tools === engine && llmEnabled() && mode === "repair" && initial === "failed" && deadline - Date.now() > 65000 &&
-          job.baseline.some(row => plan!.checks.some(c => c.id === row.id && c.required && c.role === "regression") &&
-            row.status === "needs_review" && row.actual === "操作未完成")) {
+      if (!replanned && isolated && mode === "repair" && initial !== "passed" && remaining() > 3 && deadline - Date.now() > 65000 &&
+          job.baseline.some(row => row.status === "needs_review" && row.actual === "操作未完成")) {
         status("planning", "原计划有操作缺少前置条件，正在修正并重新运行原版。", "replan");
         try {
           const revised = await tools.plan(project, job.prompt, previous, signal, [...projectFacts, ...observed],
-            { plan, baseline: job.baseline });
+            { plan, baseline: job.baseline, reason: "有控件未能定位。请核对已提供的实际控件，使用可见原文，避免跨页面的序号。" }, context);
           // 只重置未执行的步骤。原先可测的故障断言必须保留，并在新计划里重新证实。
-          const originalGoals = plan.checks.filter(c => c.required && c.role === "goal");
+          const originalGoals = plan.checks.filter(c => c.required &&
+            (c.role === "goal" || job.baseline?.some(b => b.id === c.id && b.status === "passed")) &&
+            (initial !== "unknown" || job.baseline?.some(b => b.id === c.id && ["failed", "passed"].includes(b.status))));
           if (validPlan(revised) && revised.digest !== plan.digest &&
-              originalGoals.every(c => revised.checks.some(r => r.required && r.role === "goal" &&
+              originalGoals.every(c => revised.checks.some(r => r.required && r.role === c.role &&
                 r.assert === c.assert && r.target === c.target && r.expected === c.expected))) {
             const retried = await observe(revised, version.spec, base);
             const gaps = (rows: Observation[]) => rows.filter(row => row.status === "needs_review").length;
             if (assess(revised, retried.checks, true) === "failed" && gaps(retried.checks) < gaps(job.baseline)) {
+              initial = "failed";
               plan = job.plan = revised;
               job.baseline = retried.checks;
               observed = retried.evidence;
@@ -248,40 +282,71 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     const recordBefore = alternate?.checks.some(row => row.status === "failed") && tools.recordReplay
       ? await tools.recordReplay(version.spec, base, alternate.field, signal) : null;
     signal.throwIfAborted();
-    const sourceFacts = initial === "failed" ? sourceObservations(version.files, observed) : [];
+    const sourceFacts = (initial === "failed" || isolated) ? sourceObservations(version.files, observed) : [];
+    const investigation = { task: job.task, preview: context?.preview, toolResults: bench?.history,
+      previousRequest: previous && clean(previous.prompt), priorAttempts: previous && failedAttempts(previous) };
     job.diagnosis = baselineDiagnosis(job.prompt,
       [...sourceFacts, ...projectFacts, ...(alternate?.evidence ?? []), ...(recordBefore?.evidence ?? []), ...observed],
-      reproduction, plan, job.baseline, planError || undefined);
-    const canDiagnose = tools.diagnose && llmEnabled() && (initial === "failed" || projectFacts.some(e => e.code !== "build.passed") ||
-      alternate?.evidence.length || /报错|异常|卡住|没反应|没有反应|不动|静止|失败|无法|超时/.test(job.prompt));
-    if (canDiagnose && tools.diagnose) {
+      reproduction, plan, job.baseline, planError ? "自动检查未覆盖目标，继续核对源码和运行记录。" : undefined);
+    if (tools.diagnose && llmEnabled() && remaining() > 0) {
       status("reproducing", "正在结合运行记录和对应版本源码定位故障。", "diagnosis");
       try {
         job.diagnosis = await tools.diagnose(job.diagnosis, version.files, job.prompt, signal,
-          previous ? failedAttempts(previous) : undefined);
+          investigation);
       } catch { signal.throwIfAborted(); }
     }
     const alternateFailed = (tools.recordReplay ? recordBefore : alternate)?.checks.some(row => row.status === "failed");
-    if (!plan && !alternateFailed) return finish("needs_review", planError || "无法确定有效的运行验收条件。");
-    if (initial === "passed" && !alternateFailed)
-      return finish("not_reproduced", "隔离浏览器本次未复现。请查看诊断证据和建议的核对步骤。");
-    if (initial === "unknown" && !alternateFailed)
-      return finish("needs_review", "浏览器未取得可靠观测。请查看诊断证据和仍需核对的条件。");
+    const sourceOnly = initial !== "failed" && (!alternateFailed || isolated);
+    const missing = !plan ? "当前目标没有可执行的自动检查" :
+      initial === "passed" ? "本次浏览器操作未复现反馈" : "浏览器未能可靠测量目标";
+    let anchored = job.diagnosis.findings.some(f => f.evidenceIds.some(id =>
+      job.diagnosis?.evidence.some(e => e.id === id && e.source === "source" && e.location)));
+    if (sourceOnly && (!anchored || job.diagnosis.scope !== "project") && job.diagnosis.scope !== "external" &&
+        mode === "repair" && tools.diagnose && llmEnabled() && remaining() >= 3) {
+      status("reproducing", "正在重新核对反馈与源码中的直接证据。", "diagnosis");
+      try {
+        job.diagnosis = await tools.diagnose(job.diagnosis, version.files, job.prompt, signal, {
+          reason: "前一轮未能核对源码位置。若源码能解释偏差，请引用真实的短片段，无法定位则说明具体缺少的信息。",
+          ...investigation, planError, observations: job.baseline,
+        });
+      } catch { signal.throwIfAborted(); }
+      anchored = job.diagnosis.findings.some(f => f.evidenceIds.some(id =>
+        job.diagnosis?.evidence.some(e => e.id === id && e.source === "source" && e.location)));
+    }
+    if (job.diagnosis.scope === "external")
+      return finish("needs_review", "最终效果依赖项目以外的设备或服务。当前只能调整应用内部行为，未生成修改。");
+    if (sourceOnly && isolated && job.diagnosis.scope !== "project")
+      return finish("needs_review", "还不能确认项目内的修改能解决这个问题，保留了原草稿。");
+    if (sourceOnly && (mode === "reproduce" || !limits().repairs || !anchored)) {
+      const next = job.diagnosis.next && job.diagnosis.next !== planError
+        && !planError ? job.diagnosis.next : "如果问题只在特定页面或设备出现，可以告诉我你当时看到的内容。";
+      job.diagnosis.next = next;
+      return finish(initial === "passed" ? "not_reproduced" : "needs_review",
+        missing + (anchored ? "。仅完成源码分析，未生成修改。" : "，源码证据不足，未生成修改。"));
+    }
     if (mode === "reproduce" || !limits().repairs)
-      return finish("needs_review", alternateFailed ? "独立检查已复现部分故障，请核对报告中的范围。" : "已复现目标故障。本次仅复现，未生成修改。");
+      return finish("needs_review", alternateFailed ? "独立检查已复现部分故障。仅复现模式未修改草稿。" : "已复现目标故障。本次仅复现，未生成修改。");
+    if (sourceOnly) job.diagnosis.next = "已定位到相关源码，正在结合反馈检查修改。";
     const seen = new Set(previous?.attempts.map(a => a.digest).filter(Boolean));
-    const cause = plan && job.baseline ? summary(plan, job.baseline) : "独立检查发现目标异常";
+    const cause = sourceOnly ? missing : plan && job.baseline ? summary(plan, job.baseline) : "独立检查发现目标异常";
     let working: Spec | undefined;
+    const locations = job.diagnosis.evidence.flatMap(e => e.source === "source" && e.location ? [e.location.file] : []);
+    let format: "literal" | "line" | undefined = project.spec.web?.tsx.includes("\n") && locations.length &&
+      locations.every(f => f.endsWith(".tsx")) && !repairRange(project.spec.web.tsx, sourceFacts) ? "line" : undefined;
+    let repeated = 0;
     for (let round = 1; round <= limits().repairs; round++) {
+      if (remaining() < (sourceOnly ? 2 : 1))
+        return finish("needs_review", "已达到本次模型调用预算，尚未生成可确认的方案。可继续描述问题。");
       const last = job.attempts.at(-1);
-      const instruction = repairInstruction({ ...job, attempts: [...(previous?.attempts ?? []), ...job.attempts] }, !!working);
+      const instruction = repairInstruction({ ...job, attempts: [...(previous?.attempts ?? []), ...job.attempts] }, !!working) +
+        (previous ? "\n同一问题的前次反馈（与本轮冲突时以本轮为准）：" + clean(previous.prompt) : "");
       const attempt: DebugAttempt = { round, cause: last ? "根据上一轮结果重新定位：" + last.result :
-        "原版未满足：" + cause, change: "尚未生成候选", result: "正在生成", checks: [] };
+        sourceOnly ? missing : "原版未满足：" + cause, change: "尚未生成候选", result: "正在生成", checks: [] };
       job.attempts.push(attempt);
       status("repairing", "正在依据原稿和实测证据生成第 " + round + " 轮候选。", "repair");
       try {
         let spec = await tools.revise(project, instruction, job.prompt, signal, working,
-          working ? (last?.evidence ?? []) : sourceFacts);
+          working ? (last?.evidence ?? []) : sourceFacts, format);
         signal.throwIfAborted();
         checkpoint(ticket);
         if (!!spec.web !== !!project.spec.web || spec.web?.kind !== project.spec.web?.kind)
@@ -311,13 +376,21 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         attempt.diff = candidateDiff(version.files, files);
         if (!attempt.change || hash === base.hash || seen.has(hash)) {
           attempt.result = hash === base.hash || !attempt.change ? "没有代码差异" : "候选与已有尝试重复";
+          if (isolated && ++repeated < 2 && remaining() > 2 && round < limits().repairs) {
+            working = undefined;
+            attempt.result += "。请换一个方向检查触发逻辑、组件层级和样式。";
+            checkpoint(ticket, job);
+            continue;
+          }
           return finish("failed", attempt.result + "，已停止重试，草稿保持不变。");
         }
+        repeated = 0;
         seen.add(hash);
-        status("checking", "正在编译候选并按原计划检查目标和保留项。");
+        status("checking", sourceOnly ? "正在编译候选并复核源码差异。" : "正在编译候选并按原计划检查目标和保留项。");
         const artifact = await (spec.web ? buildWeb(files) : buildProject(files));
         signal.throwIfAborted();
         checkpoint(ticket);
+        if (artifact.hash !== hash) throw new core.StaleReview();
         if (artifact.js === base.js && artifact.css === base.css && spec.accent === version.spec.accent) {
           attempt.result = "可运行产物没有变化";
           return finish("failed", attempt.result + "，保留原稿。");
@@ -325,6 +398,75 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         const diff = await reviewCandidate(project, spec, revision);
         if (!diff.changes.length || diff.conflicts?.length)
           throw new DebugError(409, "候选没有有效差异或与保护规则冲突，已保留原稿。");
+        const previewInput = { ...input, artifact, spec };
+        const current = bench && await inspectPreview(previewInput);
+        signal.throwIfAborted();
+        const measured = bench && await bench.recheck(previewInput);
+        const runtime = current?.evidence ?? [];
+        if (current?.status === "failed" || measured?.checks.some(c => c.status === "failed")) {
+          attempt.evidence = boundedEvidence([...runtime, ...(measured?.evidence ?? [])]);
+          attempt.checks = measured?.checks ?? [];
+          attempt.result = current?.status === "failed" ? "当前候选运行异常：" + current.summary :
+            "首屏测量未达标：" + attempt.checks.filter(c => c.status === "failed")
+              .map(c => c.expected + " 实际 " + c.actual).join("、");
+          checkpoint(ticket, job);
+          continue;
+        }
+        if (sourceOnly) {
+          let extra: DebugEvidence[] = [];
+          if (alternateFailed) {
+            const shape = await tools.alternate?.({ ...alternateInput, after: spec, candidateFiles: files });
+            const outcome = tools.recordReplay && shape?.checks.every(row => row.status === "passed")
+              ? await tools.recordReplay(spec, artifact, shape.field, signal) : shape;
+            attempt.checks = outcome?.checks ?? [];
+            extra = outcome?.evidence ?? [];
+            if (!outcome || !outcome.checks.length || outcome.checks.some(row => row.status !== "passed")) {
+              attempt.result = "数据规则与隔离记录读回未通过";
+              checkpoint(ticket, job);
+              continue;
+            }
+          }
+          attempt.checks.push(...(measured?.checks ?? []));
+          attempt.evidence = boundedEvidence([...extra, ...runtime, ...(measured?.evidence ?? [])]);
+          if (plan) {
+            const checked = await observe(plan, spec, artifact);
+            attempt.checks.push(...checked.checks);
+            attempt.evidence = boundedEvidence([...attempt.evidence, ...checked.evidence]);
+            if (checked.checks.some(c => c.status === "failed")) {
+              attempt.result = "候选存在实测失败：" + summary(plan, attempt.checks);
+              checkpoint(ticket, job);
+              continue;
+            }
+          }
+          status("checking", "正在复核原始需求与候选实现，检查是否遗漏相关改动。", "review");
+          let review = await reviewSourceFix(job, files, signal, current && viewFacts(current));
+          signal.throwIfAborted();
+          if (!review.accept && remaining() >= 2 && !attempt.checks.some(c => c.status === "failed")) {
+            status("checking", "产品经理正在对照原始要求复核测试异议。", "product");
+            const decision = await resolveDispute(job,review.feedback,signal);
+            if (decision.required) review.feedback = decision.reason + "。" + review.feedback;
+            else {
+              status("checking", "测试人员正在按已确认的范围重新检查。", "review");
+              review = await reviewSourceFix(job, files, signal, current && viewFacts(current),
+                "产品复核发现额外要求：" + decision.reason + "。原异议：" + review.feedback);
+            }
+            signal.throwIfAborted();
+          }
+          if (!review.accept) {
+            attempt.result = review.feedback;
+            checkpoint(ticket, job);
+            continue;
+          }
+          job.manualReview = "自动检查尚未覆盖全部反馈。已通过构建和源码复核" + (current?.ready ? "，已加载最新预览" : "，运行效果未核实") + "。请试用后决定是否应用。";
+          job.diagnosis.next = review.feedback;
+          attempt.result = "已生成试用候选，实际效果待你确认";
+          status("checking", job.manualReview);
+          core.saveReview(pid, { ...diff, spec, debugJobId: job.id, manualReview: job.manualReview,
+            baseVersionId: version.id, model: llmModel("REPAIR"), source: "llm", prompt: job.prompt,
+            preparationMs: Date.now() - job.startedAt }, undefined, ticket.preparation, undefined,
+            { owner, job, files, artifact });
+          return;
+        }
         if (alternateFailed) {
           const shape = await tools.alternate?.({ ...alternateInput, after: spec, candidateFiles: files });
           const replay = tools.recordReplay && shape?.checks.every(row => row.status === "passed")
@@ -349,7 +491,8 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         const result = assess(plan, attempt.checks, false);
         const candidateFacts = result === "passed" ? [] : sourceObservations(files, resultRows.evidence)
           .map(row => ({ ...row, id: "candidate_" + row.id }));
-        attempt.evidence = boundedEvidence([...candidateFacts, ...normalized, ...resultRows.evidence]);
+        attempt.evidence = boundedEvidence([...candidateFacts, ...normalized, ...resultRows.evidence, ...runtime,
+          ...(measured?.evidence ?? [])]);
         if (spec.web && result !== "passed" && usefulCandidate(plan, job.baseline ?? [], attempt.checks,
             [...sourceFacts, ...observed], attempt.evidence)) working = spec;
         else if (working && result !== "passed") working = undefined;
@@ -365,15 +508,42 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
             continue;
           }
           attempt.result = "必检项无法核对：" + summary(plan, attempt.checks);
+          if (isolated && remaining() >= 2 && round < limits().repairs && current?.ready &&
+              !last?.result.startsWith("必检项无法核对")) {
+            // 原版已有故障证据。保留原计划，重新检查差异，避免未测到就直接交付或要求用户重复描述。
+            status("repairing", "正在对照原始行为和候选差异，重新检查未能测量的目标。", "diagnosis");
+            try {
+              job.diagnosis = await refineDiagnosis(job.diagnosis, version.files, job.prompt, signal, {
+                ...investigation, attempts: failedAttempts(job), diff: attempt.diff,
+                hint: "上轮测量不确定。仅修改可证明的断点，保持原来的组件结构和时序，避免扩大重写范围。",
+              });
+            } catch { signal.throwIfAborted(); }
+            checkpoint(ticket, job);
+            continue;
+          }
           return finish("needs_review", attempt.result);
         }
         if (result === "passed") {
+          if (measured?.checks.some(c => c.status !== "passed")) {
+            attempt.result = "修改后无法核对原先的页面元素，未签发通过记录。";
+            return finish("needs_review", attempt.result);
+          }
+          if (job.task && job.task.goals.length > 1 && isolated) {
+            if (!remaining()) return finish("needs_review", "预算用尽，未能核对所有目标。");
+            status("checking", "正在逐项核对本次要求与保留功能。", "review");
+            const review = await reviewSourceFix(job, files, signal, current && viewFacts(current));
+            if (!review.accept) {
+              attempt.result = review.feedback;
+              checkpoint(ticket, job);
+              continue;
+            }
+          }
           await verifyRepair("afterBuild", { projectId: pid, baseVersionId: version.id, requestId: job.id,
             deadlineAt: deadline, signal }, job, artifact.hash);
           if (spec.web) await verifyCandidate(version.spec.web!, spec.web, job.prompt, artifact, project.prompt);
           attempt.result = "目标与全部必检项均已通过";
           status("checking", "正在核对提案基线与通过证据。");
-          core.saveReview(pid, { ...diff, spec, debugJobId: job.id, baseVersionId: version.id, model: llmModel(),
+          core.saveReview(pid, { ...diff, spec, debugJobId: job.id, baseVersionId: version.id, model: llmModel("REPAIR"),
             source: "llm", prompt: job.prompt, preparationMs: Date.now() - job.startedAt },
             undefined, ticket.preparation, undefined, { owner, job, files, artifact });
           return;
@@ -385,8 +555,25 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         if (!issue) throw err;
         attempt.result = clean(issue.message).slice(0, 180);
         if (issue.code === "compiler" || issue.code === "timeout") return finish("needs_review", attempt.result);
+        if (isolated && project.spec.web && (issue.code === "patch" || issue.code === "syntax")) {
+          // 编辑定位或语法失败不能证明原诊断错误。保留有效版本，换用另一种受校验的局部编辑。
+          const currentFormat: string = format ?? (repairRange(project.spec.web.tsx, sourceFacts)
+            ? "section" : preferredPatch(working?.web ?? project.spec.web));
+          format = currentFormat === "literal" ? "line" : "literal";
+          attempt.result += format === "literal" ? "。下一轮请精确替换原文片段。" : "。下一轮请改用带编号的完整行。";
+          checkpoint(ticket, job);
+          continue;
+        }
       }
       checkpoint(ticket, job);
+      if (round < limits().repairs && remaining() > 2 && tools.diagnose && llmEnabled()) {
+        status("repairing", "正在根据上轮差异和复测结果重新分析。", "diagnosis");
+        try {
+          job.diagnosis = await tools.diagnose(job.diagnosis, version.files, job.prompt, signal, {
+            ...investigation, attempts: failedAttempts(job), diff: attempt.diff,
+          });
+        } catch { signal.throwIfAborted(); }
+      }
     }
     finish("failed", "候选未通过复测，已停止自动修复。未产生新版本。");
   } catch (err) {

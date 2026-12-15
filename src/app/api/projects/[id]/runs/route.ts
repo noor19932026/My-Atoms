@@ -1,11 +1,11 @@
 import { accessProjectScope } from "@/lib/session";
-import { capabilityLimit, decide } from "@/lib/dialogue";
+import { decide } from "@/lib/dialogue";
+import { creationIntent } from "@/lib/agent-intent";
 import { answerDebugDiagnosis, answerQuestion } from "@/lib/chat/answer";
 import { capabilityReply } from "@/lib/chat/capabilities";
-import { llmEnabled, llmModel } from "@/lib/llm";
+import { llmEnabled } from "@/lib/llm";
 import { discussChange } from "@/lib/design/iteration";
 import { projectContext } from "@/lib/context/project";
-import { shouldPlan } from "@/lib/design/intent";
 import type { Exchange, Project, Run } from "@/lib/types";
 import { NextRequest } from "next/server";
 import * as store from "@/lib/store";
@@ -28,9 +28,7 @@ async function discussEdit(project: Project, owner: string, prompt: string, last
   if (replyTo && parent?.id !== replyTo) {
     return Response.json({ error: "追问已过期，请刷新后核对最新问题。" }, { status: 409 });
   }
-  if (!llmEnabled()) return Response.json({ error: offlineHint }, { status: 503 });
-  const unsupported = capabilityLimit(prompt);
-  if (unsupported) return Response.json({ error: unsupported }, { status: 422 });
+  if (!llmEnabled("ITERATION")) return Response.json({ error: offlineHint }, { status: 503 });
   const pending = store.pendingReview(id);
   const guard: store.DiscussionGuard = { baseVersionId: draftVersionId, lastExchangeId: notes.at(-1)?.id,
     lastRunId: last?.id, pendingId: pending?.id };
@@ -41,30 +39,24 @@ async function discussEdit(project: Project, owner: string, prompt: string, last
     const start = Date.now();
     const limit = store.reserveRequest(owner, true, preparation);
     if (limit) return Response.json({ error: limit }, { status: 429 });
-    // 旧数据项目的单选若直接命中模块，保留原需求，省去一次多余的模型分析。
-    const selected = !spec.web && parent?.choices?.find(c => c === prompt && spec.collections.some(g => g.label === c));
-    let instruction: string;
-    if (selected && parent) {
-      instruction = "给「" + selected + "」" + parent.prompt;
-    } else {
-      const current = pending?.source === "llm" ? store.proposalEntry(id, pending.id)?.candidate.spec : undefined;
-      const result = await discussChange(current ?? spec, prompt, notes, parent, projectContext(project, prompt));
-      const note: Exchange = { id: store.uid("msg_"), ts: Date.now(), durationMs: Date.now() - start,
-        prompt, text: result.reply, kind: result.questions ? "clarify" : "answer",
-        questions: result.questions, model: llmModel(), replyTo, baseVersionId: draftVersionId,
-        basedOnProposal: pending?.id ?? null, basedOnRun: last?.id ?? null };
-      if (result.questions) {
-        store.saveDiscussion(id, note, preparation, guard);
-        return Response.json({ exchange: note });
-      }
-      // 只有代码及变更审查成功后才与方案一同保存回答。失败可重试原问题。
-      instruction = result.instruction;
-      guard.answer = note;
-      store.checkDiscussion(id, preparation, guard);
-      const nextLimit = store.reserveRequest(owner, true, preparation);
-      if (nextLimit) return Response.json({ error: nextLimit }, { status: 429 });
+    const current = pending?.source === "llm" ? store.proposalEntry(id, pending.id)?.candidate.spec : undefined;
+    const result = await discussChange(current ?? spec, prompt, notes, parent, projectContext(project, prompt));
+    const note: Exchange = { id: store.uid("msg_"), ts: Date.now(), durationMs: Date.now() - start,
+      prompt, text: result.reply, kind: result.questions ? "clarify" : "answer",
+      questions: result.questions, model: result.model, replyTo, baseVersionId: draftVersionId,
+      basedOnProposal: pending?.id ?? null, basedOnRun: last?.id ?? null };
+    if (!result.instruction) {
+      store.saveDiscussion(id, note, preparation, guard);
+      return Response.json({ exchange: note });
     }
-    return Response.json(await propose(project, instruction, owner, preparation, guard));
+    if (pending?.debugJobId) return Response.json({ error: "请先确认或取消待确认的修复方案，再提出修改。" }, { status: 409 });
+    if (!llmEnabled("DEVELOPMENT")) return Response.json({ error: offlineHint }, { status: 503 });
+    // 只有代码及变更审查成功后才与方案一同保存回答。失败可重试原问题。
+    guard.answer = note;
+    store.checkDiscussion(id, preparation, guard);
+    const nextLimit = store.reserveRequest(owner, true, preparation);
+    if (nextLimit) return Response.json({ error: nextLimit }, { status: 429 });
+    return Response.json(await propose(project, result.instruction, owner, preparation, guard));
   } finally {
     store.finishWebPreparation(preparation);
   }
@@ -79,7 +71,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   const body = await req.json().catch(() => ({}));
   const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
-  if (prompt.length < 1 || prompt.length > 4000) return Response.json({ error: "请输入修改需求" }, { status: 400 });
+  if (!prompt || prompt.length > 4000) return Response.json({ error: "请输入 1 到 4000 字的需求，超长内容可分次补充。" }, { status: 400 });
   const { discuss, replyTo } = body;
   if ((body.debug !== undefined && typeof body.debug !== "boolean") ||
       (discuss !== undefined && typeof discuss !== "boolean") ||
@@ -95,26 +87,33 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     }
     if (last && !last.finishedAt) store.expireRun(last.id);
     if (discuss || replyTo) return await discussEdit(project, owner, prompt, last, replyTo);
-    const capability = capabilityReply(prompt, project.spec ? project.spec.web?.kind ?? "data" : undefined);
-    if (project.spec && !capability) {
+    const pending = store.pendingReview(id);
+    // 与取消按钮等价的独立控制命令不会启动新任务。带补充要求的文本仍由模型处理。
+    const control = /^(取消|算了|不改了|不用了)$/.test(prompt);
+    const creating = !project.spec && llmEnabled() ? await creationIntent(owner, prompt, last?.prompt ?? project.prompt) : undefined;
+    if (creating?.discuss && !creating.retry)
+      return Response.json({ error: "尚未生成首版。请补充完整的创建要求，或在首页选择需求讨论。未启动开发。" }, { status: 422 });
+    const routed = project.spec && !control && (body.debug || llmEnabled())
+      ? await detectDebug(project, owner, body, prompt) : null;
+    if (routed instanceof Response) return routed;
+    const route = routed?.route;
+    if (route === "discuss") return await discussEdit(project, owner, prompt, last, replyTo);
+    const capability = !route || route === "capability" || route === "question"
+      ? capabilityReply(prompt, project.spec ? project.spec.web?.kind ?? "data" : undefined) : null;
+    if (project.spec && !capability && (!route || route === "question")) {
       const diagnosis = answerDebugDiagnosis(project, prompt, owner);
       if (diagnosis) return diagnosis;
     }
-    if (body.debug && project.spec && !capability) {
-      const result = await detectDebug(project, owner, body, prompt);
-      if (result) return result;
-    }
-    if (!capability && project.spec && discuss !== false && shouldPlan(prompt)) {
-      return await discussEdit(project, owner, prompt, last, replyTo);
-    }
-    const protection = !capability && proposeRules(project, prompt);
+    const protection = (!route || route === "protect") && !capability && proposeRules(project, prompt);
     if (protection) return Response.json({ protection });
-    const decision = decide(project, prompt, capability);
+    if (route === "protect") return Response.json({ error: "请明确需要保护的模块、字段和约束。" }, { status: 422 });
+    const decision = decide(project, prompt, capability, route === "capability" ? "question"
+      : route === "change" || route === "question" || route === "versions" ? route : undefined, creating?.retry);
     if ("exchange" in decision) return Response.json({ exchange: decision.exchange });
     if ("question" in decision) return await answerQuestion(project, prompt, owner);
-    if (store.pendingReview(id)?.debugJobId)
-      return Response.json({ error: "请先确认或取消已复测的修复方案。" }, { status: 409 });
-    if (!llmEnabled()) return Response.json({ error: offlineHint }, { status: 503 });
+    if (pending?.debugJobId)
+      return Response.json({ error: "请先确认或取消待确认的修复方案，再提出修改。" }, { status: 409 });
+    if (!llmEnabled() || !llmEnabled("DEVELOPMENT")) return Response.json({ error: offlineHint }, { status: 503 });
     const approved = !project.spec && decision.retry && decision.prompt === project.prompt
       ? getFrozenPrompt(owner, id) : undefined;
     const preparation = project.spec ? store.beginWebPreparation(id, project.draftVersionId!) : undefined;
@@ -122,9 +121,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     try {
       const limit = store.reserveRequest(owner, true, preparation);
       if (limit) return Response.json({ error: limit }, { status: 429 });
-      if (project.spec) return Response.json(await propose(project, decision.prompt, owner, preparation));
+      if (project.spec) return Response.json(await propose(project, decision.prompt, owner, preparation, undefined, routed?.task));
       const run = await startRun(project, decision.prompt, "create", { parentRunId: last?.id, requester: owner,
-        buildPrompt: approved?.prompt, approvedKind: approved?.kind });
+        buildPrompt: approved?.prompt, approvedKind: approved?.kind ?? creating?.kind });
       return Response.json({ run });
     } finally {
       if (preparation) store.finishWebPreparation(preparation);
@@ -133,6 +132,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     if (error instanceof WebFailure || error instanceof DataPlanFailure)
       return Response.json({ error: error.message }, { status: 422 });
     if (error instanceof store.ProtectionError) return ruleResponse(error);
+    if (error instanceof Error && "status" in error && (error.status === 429 || error.status === 503))
+      return Response.json({ error: error.message }, { status: error.status });
     return Response.json({ error: "项目忙或草稿已变化，请刷新后再试" }, { status: 409 });
   }
 }

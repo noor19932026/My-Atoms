@@ -241,10 +241,10 @@ type 只能取 text / textarea / number / date / select / boolean。`;
 
 /** 数据应用只接受模型返回并通过结构检查的结果。 */
 export async function planWithLlm(prompt: string): Promise<PlanResult> {
-  if (!llmEnabled()) throw new DataPlanFailure(offlineHint);
+  if (!llmEnabled("DEVELOPMENT")) throw new DataPlanFailure(offlineHint);
   let raw: unknown;
   try {
-    raw = await chatJson({ system: SYSTEM_PLAN, user: `需求：${prompt}` });
+    raw = await chatJson({ system: SYSTEM_PLAN, user: `需求：${prompt}`, stage: "DEVELOPMENT" });
   } catch {
     throw new DataPlanFailure("未能取得模型的应用结构，请检查服务配置或稍后重试");
   }
@@ -259,10 +259,11 @@ export async function planWithLlm(prompt: string): Promise<PlanResult> {
 
 /** 结构和项目记忆用于理解指代，不发送业务记录。 */
 export async function reviseWithLlm(current: Spec, instruction: string, memory: ProjectContext): Promise<PlanResult> {
-  if (!llmEnabled()) throw new DataPlanFailure(offlineHint);
+  if (!llmEnabled("DEVELOPMENT")) throw new DataPlanFailure(offlineHint);
   let raw: unknown;
   try {
     raw = await chatJson({
+      stage: "DEVELOPMENT",
       system: SYSTEM_REVISE + "\n" + memoryPolicy,
       user: `当前 Spec：\n${JSON.stringify(
         {

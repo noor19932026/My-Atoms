@@ -56,8 +56,9 @@ export function UserMessage({ text, className = "bubble" }: { text: string; clas
   </div>;
 }
 
-export function MessageFooter({ text, task, finishedAt, durationMs, copyLabel = "复制回复" }: {
+export function MessageFooter({ text, task, finishedAt, durationMs, copyLabel = "复制回复", statusLabel }: {
   text: string; task?: Run; finishedAt?: number; durationMs?: number; copyLabel?: string;
+  statusLabel?: string;
 }) {
   const end = task?.finishedAt ?? finishedAt;
   const timestamp = end !== undefined ? completionTime(end) : undefined;
@@ -74,7 +75,7 @@ export function MessageFooter({ text, task, finishedAt, durationMs, copyLabel = 
         </svg>
         {partial ? "构建耗时" : "总耗时"} {formatDuration(duration)}
       </span>}
-    {timestamp && end !== undefined && <time dateTime={new Date(end).toISOString()} title="北京时间">{timestamp} {status}</time>}
+    {timestamp && end !== undefined && <time dateTime={new Date(end).toISOString()} title="北京时间">{timestamp} {statusLabel ?? status}</time>}
     <CopyMessage text={text} label={copyLabel}/>
   </div>;
 }

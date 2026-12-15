@@ -11,7 +11,7 @@ for (const name of Object.keys(process.env)) {
 Object.assign(process.env, {
   ATOMS_DATA_DIR: await mkdtemp(join(tmpdir(), "atoms-web-model-")),
   ATOMS_LLM_DISABLED: "0", ATOMS_CONCURRENCY: "4",
-  ATOMS_REQUESTS_PER_MINUTE: "30",
+  ATOMS_REQUESTS_PER_MINUTE: "30", ATOMS_DEBUG_MAX_CALLS: "3",
   LLM_BASE_URL: "https://mock.invalid/v1", LLM_MODEL: "offline-fixture", LLM_API_KEY: "test-only",
 });
 
@@ -69,13 +69,14 @@ function mock(...responses) {
   queue = responses;
 }
 
-function checkCalls(count) {
+function checkCalls(count, patchRetry = false) {
   assert.equal(calls.length, count);
   assert.equal(queue.length, 0);
-  for (const { endpoint, authorized, body } of calls) {
+  for (const [index, { endpoint, authorized, body }] of calls.entries()) {
     assert.ok(endpoint && authorized, "仅可使用模拟配置");
     assert.equal(body.model, "offline-fixture");
-    assert.equal(body.response_format, undefined, "源码请求不能强制单一 JSON 回包");
+    assert.deepEqual(body.response_format, patchRetry && index ? { type:"json_object" } : undefined,
+      "首版返回源码，已有文件上的修正使用 JSON 补丁");
     assert.ok(body.messages.some(m => m.role === "user" && m.content.includes(prompt)));
   }
 }
@@ -119,23 +120,31 @@ assert.equal(calls.length, 1);
 mock(JSON.stringify({ ...metadata, title: "仅改元信息", edits: [] }), block("json", JSON.stringify(metadata)));
 await assert.rejects(prepareWeb(iteration, "增加重置按钮", "tool", owner), WebFailure);
 assert.equal(calls.length, 2);
-mock(JSON.stringify({ ...metadata, edits: [...edits, ...edits] }), valid);
-checkResult(await prepareWeb(iteration, "修改计数", "tool", owner));
+const linePatch = JSON.stringify({ summary: "加九", edits: [{ file: "tsx", startLine: 4, endLine: 4,
+  lines: [good.split("\n")[3].replace("n + 7", "n + 9")] }] });
+mock(JSON.stringify({ ...metadata, edits: [...edits, ...edits] }), linePatch);
+const retried = await prepareWeb(iteration, "修改计数", "tool", owner);
+assert.equal(retried.files["src/App.tsx"], good.replace("n + 7", "n + 9"));
+assert.equal(retried.files["src/styles.css"], css);
+assert.match(calls[1].body.messages[0].content, /startLine/);
 assert.equal(calls.length, 2);
 assert.deepEqual(calls[0].body.response_format, { type: "json_object" });
 console.log("PASS 定位补丁只改目标，保留样式与旧版，重叠补丁触发重新校验");
 
-mock(foreign, valid);
+const fixImport = JSON.stringify({ summary: "移除未知依赖", edits: [
+  { file: "tsx", find: 'import "unexpected-package";\n', replace: "" },
+] });
+mock(foreign, fixImport);
 checkResult(await prepare());
-checkCalls(2);
+checkCalls(2, true);
 const repair = calls[1].body.messages.find(m => m.role === "user").content;
 assert.match(repair, /修复|校验/);
 assert.match(repair, /仅允许|导入|import/i);
 console.log("PASS 非 React 依赖触发一次修复，第二份源码通过受限构建");
 
-mock(network, network);
+mock(network, JSON.stringify({ summary:"仍有网络调用", edits:[{ file:"tsx", find:"/data", replace:"/other" }] }));
 await assert.rejects(prepare(), error => error instanceof WebFailure && /校验|构建/.test(error.message));
-checkCalls(2);
+checkCalls(2, true);
 assert.equal(store.ownedProject(owner, project.id).spec, null);
 assert.equal(store.listVersions(project.id).length, 0);
 checkResult(first);
@@ -152,7 +161,7 @@ console.log("PASS 模型不可用时明确失败，不泄露服务响应、不�
 // 历史部署可能仍有旧配置，模型的自动修复也不应被旧计数或频率阻断。
 process.env.ATOMS_MODEL_CALLS_PER_DAY = "0";
 process.env.ATOMS_REQUESTS_PER_MINUTE = "0";
-mock(foreign, valid);
+mock(foreign, fixImport);
 checkResult(await prepare());
-checkCalls(2);
+checkCalls(2, true);
 console.log("PASS 已废弃的每日额度与非模型频率设置均不影响模型修复");

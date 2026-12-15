@@ -119,6 +119,21 @@ def track(points):
     return points if points and all(valid_point(p) for p in points) else None
 
 
+def ambiguous_motion(points):
+    """解释缺失证据；指纹变化不证明目标运动，输出不含像素或指纹值。"""
+    missing = sum(p is None for p in points)
+    blank = sum(p is BLANK for p in points)
+    if missing or blank:
+        return f"{len(points)} 次采样，{missing} 次未能读取，{blank} 次画布均色，无法确认连续位移"
+    frames = [p for p in points if isinstance(p, dict)]
+    if frames and len(frames) == len(points):
+        changes = sum(a["frame"] != b["frame"] for a, b in zip(frames, frames[1:]))
+        count = max(len(p.get("objects", [])) for p in frames)
+        detail = f"同时检测到最多 {count} 个对象" if count else "没有独立的紧凑目标"
+        return f"{len(frames)} 次画布采样，帧内容变化 {changes} 次，{detail}，无法锁定唯一运动轨迹"
+    return f"{len(points)} 次采样，目标大小、位置或数量变化，无法锁定唯一运动轨迹"
+
+
 def settled_entry(points):
     """忽略点击后一次性的场景换挡，要求旧场景短暂静止且新场景随后的轨迹连续。"""
     if len(points) < 7 or not isinstance(points[0], dict) or not points[0].get("objects"):

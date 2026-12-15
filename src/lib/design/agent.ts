@@ -7,7 +7,7 @@ import { discussion as tool } from "../web/directions/tool";
 import { discussion as general } from "../web/directions/general";
 import { discussion as data } from "../web/directions/data";
 import { briefContent, consistencyIssue, decisions, delegatedDefaults, priorities, resolveDefaults,
-  singleChoiceText, taskKind, unnecessaryQuestion } from "./consistency";
+  singleChoiceText, unnecessaryQuestion } from "./consistency";
 import type { DesignBrief, DesignInput, DesignResult } from "./types";
 
 const item = z.string().trim().min(1).max(300);
@@ -83,15 +83,14 @@ async function productManager(input: DesignInput): Promise<DesignResult> {
   const history = active ? [...(input.history ?? [])] : [];
   if (!plan) history.push({ message: prompt, questions: active?.questions ?? [] });
   const facts = decisions(history);
-  const preferred = taskKind(facts.filter(f => f.status === "explicit").map(f => f.answer).join("\n"));
   const context = {
     plan: plan || delegatedDefaults(facts), message: plan ? null : prompt,
-    decisions: facts, preferredKind: preferred,
+    decisions: facts,
     // 旧规则卡不可作为事实；仅允许基于用户原话重新梳理。
     brief: active?.source === "llm" ? active.brief : undefined,
     questions: active?.source === "llm" ? active.questions : undefined,
     previousUserMessages: active?.source === "rules" ? active.messages
-      .filter(m => m.role === "user" && m.text !== "整理开发方案").slice(-8).map(m => m.text.slice(0, 1200)) : undefined,
+      .filter(m => m.role === "user" && m.text !== "整理开发方案").slice(-8).map(m => m.text) : undefined,
     replace, priority: replace ? "从当前消息独立整理全新产品，丢弃已被否定的旧内容" : undefined,
   };
   async function request(correction?: string) {
@@ -155,7 +154,7 @@ export async function discuss(input: DesignInput): Promise<DesignResult> {
   if (!input.model || !llmEnabled()) throw new Error(offlineHint);
   try {
     const result = await productManager(input);
-    return { ...result, model: llmModel() };
+    return { ...result, model: llmModel("PLAN") };
   } catch (error) {
     if (error instanceof Error && "status" in error && (error.status === 429 || error.status === 422)) throw error;
     throw new Error("本轮方案讨论暂时无法完成，请稍后重试。");

@@ -8,7 +8,8 @@ import type { ChatLine, Exchange, Project, Run, Spec } from "./types";
 
 export const capabilityLimit = limitRequest;
 
-export function decide(project: Project, input: string, capability?: { kind: "answer" | "unsupported"; text: string } | null) {
+export function decide(project: Project, input: string, capability?: { kind: "answer" | "unsupported"; text: string } | null,
+  intent?: "question" | "change" | "versions", retry?: boolean) {
   const startedAt = Date.now();
   const spec = project.spec;
   const log = store.listExchanges(project.id);
@@ -24,16 +25,16 @@ export function decide(project: Project, input: string, capability?: { kind: "an
     return { exchange, prompt };
   };
   if (capability) return reply(capability.kind, capability.text);
-  const limit = capabilityLimit(input);
+  const limit = intent === "question" || intent === "versions" ? null : capabilityLimit(input);
   if (limit) return reply("unsupported", limit);
   if (!spec) {
-    if (/^(?:重试|重新生成|再试一次|再来一次|继续生成)[！!。]?$/.test(input)) {
+    if (retry ?? /^(?:重试|重新生成|再试一次|再来一次|继续生成)[！!。]?$/.test(input)) {
       prompt = store.listRuns(project.id).at(-1)?.prompt ?? project.prompt;
       return { prompt, retry: true };
     }
     return { prompt };
   }
-  if (/诊断|失败|报错|异常|出错|保存不了|无法保存/.test(input) && !/新增|加一个|字段改/.test(input)
+  if (!intent && /诊断|失败|报错|异常|出错|保存不了|无法保存/.test(input) && !/新增|加一个|字段改/.test(input)
       && (!spec?.web || /^(?:查看诊断|诊断|为什么|为何|怎么|请问)/.test(input))) {
     if (!features().diagnostics) return reply("answer", "当前未启用附加诊断。");
     const item = store.diagnostics(project.id)[0];
@@ -42,7 +43,7 @@ export function decide(project: Project, input: string, capability?: { kind: "an
     return reply("answer", [prefix + item.title, caution, item.evidence, "建议先检查以下内容。", item.action].filter(Boolean).join("\n"));
   }
   const answer = input.replace(/^(?:就用|选择|选|放在|加在)/, "").replace(/(?:模块|里面|里|吧|。)$/, "");
-  if (!spec.web && last?.kind === "clarify" && last.choices?.includes(answer)) {
+  if (!intent && !spec.web && last?.kind === "clarify" && last.choices?.includes(answer)) {
     if (!store.currentClarification(project, last, store.listRuns(project.id).at(-1)))
       return reply("unchanged", "草稿已经变化，请重新描述希望修改的模块和字段。");
     prompt = "给「" + answer + "」" + last.prompt;
@@ -51,13 +52,14 @@ export function decide(project: Project, input: string, capability?: { kind: "an
     if (pending) return { exchange: store.cancelReview(project.id, pending.id), prompt };
     return reply("answer", "已取消，当前草稿保持不变。");
   }
-  if (isAppQuestion(prompt) || /^(?:版本号|版本历史)$/.test(prompt) || (!spec.web && /^展示一下/.test(prompt))) {
+  if (intent === "versions" || intent === "question" || (!intent && (isAppQuestion(prompt) ||
+      /^(?:版本号|版本历史)$/.test(prompt) || (!spec.web && /^展示一下/.test(prompt))))) {
     const versionQuestion = /^(?:版本|版本号|版本历史)$|(?:版本|草稿).{0,5}(?:是多少|是什么|第几|哪一|有几个)|(?:多少|几个|哪个|第几).{0,3}版本/.test(prompt);
-    if (/上线|线上|发布/.test(prompt) || versionQuestion) {
+    if (intent === "versions" || (!intent && /上线|线上|发布/.test(prompt)) || versionQuestion) {
       const versions = store.listVersions(project.id);
       const live = versions.findIndex(v => v.id === project.publishedVersionId);
       return reply("answer", "当前草稿 V" + versions.length + (live < 0 ? "，还没有发布。" : "，线上 V" + (versions.length - live) + "。")
-        + "修改与恢复只影响草稿，点击「发布草稿」后访客才能看到更新。");
+        + "可从「版本」菜单恢复草稿，点击「发布草稿」后访客才能看到更新。");
     }
     if (spec.web && /持久化|访客|谁能看|(?:刷新|关闭|重开).{0,10}(?:保存|保留|还在|丢失)|(?:数据|项目|源码|记录).{0,5}保存|保存.{0,3}(?:数据|在哪|到哪)/.test(prompt)) {
       return reply("answer", "项目源码和版本会保存。Web 应用的交互状态仅在当前页面中有效，刷新后重置。发布后持有链接的访客可打开已发布版本。");
@@ -99,10 +101,10 @@ export function decide(project: Project, input: string, capability?: { kind: "an
     return reply("answer", spec.appName + "包含总览和 " + spec.collections.length + " 个模块，可新增、搜索、编辑和删除记录。\n\n"
       + fields.join("\n\n") + "\n\n* 为必填字段。", undefined, true);
   }
-  if (/^(?:发布|上线|恢复|回滚|回退|撤销)/.test(prompt)) {
+  if (!intent && /^(?:发布|上线|恢复|回滚|回退|撤销)/.test(prompt)) {
     return reply("answer", "请在顶部「版本」菜单选择目标版本，再选择恢复草稿或发布。这里不会自动改变线上内容。");
   }
-  if (spec.web) return { prompt };
+  if (spec.web || intent === "change") return { prompt };
   const named = targets(prompt, spec);
   const adding = requestedField(prompt);
   if (adding && !/模块|集合/.test(adding)) {
@@ -165,10 +167,13 @@ export function constrainRevision(before: Spec, after: Spec, input: string): Spe
     const target = named[0] || before.collections[0];
     const candidate = after.collections.find(c => c.name === target.name);
     const additions = candidate?.fields.filter(f => !target.fields.some(old => old.name === f.name || old.label === f.label));
-    const field = additions?.find(f => f.label === simpleAdd);
-    if (!field || target.fields.length >= 8) return null;
+    // 一条消息可能同时要求多个新增字段。只保留明确指定的新增项，原字段沿用原有约束。
+    const requested = additions?.filter(f => input.includes(f.label)) ?? [];
+    if (!candidate || !requested.some(f => simpleAdd.includes(f.label)) ||
+        target.fields.length + requested.length > 8) return null;
     const safe = structuredClone(before);
-    safe.collections.find(c => c.name === target.name)!.fields.push(field);
+    const group = safe.collections.find(c => c.name === target.name)!;
+    group.fields.push(...requested);
     if (/主题|主色|配色/.test(input)) safe.accent = after.accent;
     return safe;
   }

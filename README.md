@@ -9,7 +9,7 @@ Atoms Mini 是一个对话式应用工作台。你可以直接描述需求，也
 [在线 Demo](https://polanking.com/atoms-mini) · [作品资源库](https://polanking.com/atoms-mini/resources) · [笔试答卷公开版](docs/challenge-submission.md)
 
 1. 从首页选「需求讨论」，让模型澄清一款应用的关键操作，确认方案后开发。需求明确时可直接开发。
-2. 在工作台操作预览，再提出一项修改，核对提案后应用到草稿。遇到可复现的故障时，可选择「复现并修复」查看原版证据和候选复测结果。
+2. 在工作台操作预览，再提出一项修改，核对提案后应用到草稿。遇到故障时直接描述看到了什么，工作台会显示诊断进度和结果。
 3. 发布草稿后，在独立浏览器会话打开访客链接。也可先试玩 [《潮汐配对》](https://polanking.com/atoms-mini/p/c3d072e4c9d54410)，再从资源库 Remix 一个副本继续修改。
 
 在线首页的「共享工作区」弹框提供 [GitHub 源码入口](https://github.com/noor19932026/My-Atoms)。
@@ -73,6 +73,10 @@ Web 项目保存会话、源码、草稿、发布版本。游戏分数和计算�
 
 ## 运行草稿验收
 
+在工作台点击「视觉检查」，可以点选首屏控件、拖动框选区域或上传参考图。先检查截图里的内容，点击「分析」才会调用已配置的视觉模型。没有配置视觉模型时，平台保留本地结构和对比度测量。选择「用于修改」把建议写入对话框，编辑后再发送。详见[视觉检查、角色协作与项目服务](docs/agent-tools.md)。
+
+「活动 → 草稿运行环境」可以为当前项目单独启动、重启或停止预览服务。服务只处理当前草稿。普通预览、已发布版本和其他项目不会随它停止。
+
 完成 `npm run setup` 后，工作台验收、配置检查与 M1 浏览器测试共用项目虚拟环境。单独执行 Python 脚本时，Windows 使用 `.\.venv\Scripts\python.exe`，macOS 和 Linux 使用 `.venv/bin/python`。部署时保留 [runner.py](src/lib/qa/runner.py)、[arithmetic.py](src/lib/qa/arithmetic.py) 和 [replay.py](src/lib/web/replay.py)，从项目根目录启动平台。
 
 若 Linux 缺少 `venv` 或浏览器依赖，请按系统提示安装对应软件包。需要系统库时，由有权限的管理员运行 `.venv/bin/python -m playwright install-deps chromium`，再重试安装。自定义浏览器目录时，安装与运行必须使用同一个 `PLAYWRIGHT_BROWSERS_PATH`。
@@ -99,6 +103,10 @@ Web 项目保存会话、源码、草稿、发布版本。游戏分数和计算�
 | `LLM_PROVIDER` | 选 `DASHSCOPE`、`OPENAI`、`DEEPSEEK` 或自建组名。每组使用同一前缀的 `_MODEL`、`_BASE_URL`、`_API_KEY`。已配置过单个预设密钥的旧环境也要补组名、地址和模型 |
 | `LLM_PROVIDER=CUSTOM` | 使用 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL` 三项。兼容旧版无组名的自定义配置。地址保留版本路径，平台追加 `/chat/completions`。服务须支持 Bearer 鉴权和 JSON 对象输出 |
 | `LLM_TEMPERATURE`、`LLM_MAX_TOKENS`、`LLM_TIMEOUT_MS` | 分别控制采样温度、单次输出上限和超时毫秒数。按阶段配置的输出上限和超时优先，留空则继承全局值 |
+| `LLM_TASK_MAX_TOKENS`、`LLM_TASK_TIMEOUT_MS` | 对话入口整理本轮意图、多个目标和保留项。模板为 1200 tokens 和 30 秒，旧环境未配置时继承全局值 |
+| `LLM_<角色>_PROVIDER`、`LLM_<角色>_MODEL` | 按意图、规划、开发、诊断、测试、视觉分别指定配置组与模型。文字角色可继承默认组。视觉需要明确填写 `LLM_VISION_PROVIDER` 和 `LLM_VISION_MODEL` |
+| `ATOMS_PROJECT_SERVICES`、`ATOMS_PROJECT_SERVICE_LIMIT` | 独立草稿进程按需启动，也可设为 `auto` 或 `off`。单个 Next.js 进程默认最多 4 个项目进程，范围 1 到 16 |
+| `ATOMS_TEST_RUNNER`、`ATOMS_TEST_IMAGE` | 临时 JS 测试默认用 `wasm`，也可设为 `off` 或 `docker`。容器模式需要运行 Docker 并预装指定的 Node 镜像 |
 | `ATOMS_HOST`、`PORT` | 模板默认只监听 `127.0.0.1:3000`。开发和生产命令都可用 `-- -H 127.0.0.1 -p 3100` 临时覆盖 |
 | `ATOMS_LLM_DISABLED=1` | 关闭模型，禁止讨论与新生成，仅用于兼容性回归 |
 | `ATOMS_DATA_DIR` | 持久化目录，默认 `.data`。部署时使用独立的持久可写目录 |
@@ -110,18 +118,19 @@ Web 项目保存会话、源码、草稿、发布版本。游戏分数和计算�
 | `ATOMS_DISABLE_DEBUG=1` | 停止新调试任务与修复提案确认，保留旧报告 |
 | `ATOMS_DEBUG_REPRODUCE_ONLY=1` | 只允许复现，禁止生成和确认调试候选。新计划仍可能调用模型 |
 | `ATOMS_DEBUG_MAX_STEPS`、`ATOMS_DEBUG_MAX_CHECKS` | 默认最多 12 步、6 项必检（含运行异常），可下调至 2 |
-| `ATOMS_DEBUG_MAX_REPAIRS` | 默认最多两轮修复，可下调为 1。另有最多一次模型规划 |
-| `ATOMS_DEBUG_CHECK_TIMEOUT_MS`、`ATOMS_DEBUG_TIMEOUT_MS` | 默认单次浏览器检查 45 秒，任务总计 300 秒，单位毫秒 |
+| `ATOMS_DEBUG_MAX_CALLS` | 单次自动开发或修复的模型预算，默认 10，最高 20。新一轮用户对话独立计数。运行浏览器和本地构建不消耗模型调用 |
+| `ATOMS_DEBUG_MAX_REPAIRS` | 可选的调试补丁轮数上限。旧环境若仍设置为 2，则仍会限制到两轮，移除该项即可沿用总预算 |
+| `ATOMS_DEBUG_CHECK_TIMEOUT_MS`、`ATOMS_DEBUG_TIMEOUT_MS` | 调试单次浏览器检查默认 45 秒，任务总计默认 600 秒，最高 1200 秒，均为毫秒配置 |
 | `ATOMS_BASE_URL` | 本机测试脚本的目标服务，默认 http://localhost:3000 |
 | `PLAYWRIGHT_BROWSERS_PATH` | 自定义 Chromium 安装目录。安装时和启动平台时使用同一绝对路径 |
 
-服务端根据环境选择模型。Web 创建由模型生成 TSX 和 CSS，后续结合当前源码和近期要求提交补丁。语法或文件校验失败时允许一次修复。数据应用由模型生成结构化方案，平台对结构和修改范围进行校验。模型服务不可用时保留原草稿和最新输入。
+服务端根据环境选择模型。Web 创建由模型生成 TSX 和 CSS，后续结合当前源码和近期要求提交补丁。数据应用由模型生成结构化方案，平台检查结构、修改范围和记录保护。两类应用会在隔离环境加载新产物。出现可定位的失败时，Agent 可根据观测结果继续调整，直至通过、重复无进展或耗尽预算。
 
 ## 调试已有应用
 
-打开已有草稿，在工作台输入出现问题的操作和期望结果。默认“自动识别”，也可以选“仅复现”或“复现并修复”。只询问原因时不生成补丁。已有待确认方案时，先确认或取消该方案，再检查保存的草稿。
+在工作台直接描述现象，例如“标题跟背景糊在一起，看不清，底色别变”。模型会结合当前版本和最近的讨论分析。需要解释时可以说“只分析，不修改”。打开「先讨论」可先澄清需求。普通待确认方案可以继续补充要求，已经绑定复测证据的调试候选需要先确认或取消。
 
-平台在隔离浏览器中运行原版，复现后才对候选执行相同计划。展开报告可查看复现步骤、原版与候选的观测值和每轮结果。存在多种解释、目标无法唯一定位、检查未完成或无法访问外部设备时，报告保留待核对项。通过复测也要由作者确认才保存新草稿，发布另行操作。
+平台在隔离浏览器中对照原版和候选。没有可靠复现时仍可查阅项目源码、样式、预览和构建记录。若源码有可核对的位置且修改可以在项目内完成，可生成经过构建和独立复核的试用方案。点击「预览修改」查看，再决定是否应用。数据候选仅展示空数据下的结构。已知失败、无实际修改、需要控制外部设备等情况不会标记成修复成功。确认才保存新草稿，发布另行操作。详见 [P0-5 执行与验收](docs/p0-5-agent.md)。
 
 新建调试任务使用现有模型配置和 Python、Playwright、Chromium 环境。部署包需包含 `src/lib/qa/debug*.py`、`src/lib/qa/debug-data.ts` 及其导入的项目源文件。SQLite 启动时增量创建调试任务表，更新前请备份持久化目录。详见[验收与限制](docs/p0-3-debugging.md#8-本轮实施与验收记录)。
 
@@ -132,7 +141,7 @@ Web 项目保存会话、源码、草稿、发布版本。游戏分数和计算�
 - `src/lib/extensions/` 提供静态注册、执行顺序、授权校验和异常处理。`src/lib/modules/` 已接入修改影响分析和数据应用的需求保护。版本对比和诊断仍直接调用各自实现。
 - `src/lib/diagnosis.ts` 按预览状态码和构建阶段生成本地诊断。配置模型后，在诊断面板可手动请求 AI 分析。
 - `src/lib/orchestrator.ts` 编排规划、生成、构建和版本提交。规划、工程和校验是执行阶段。事件流展示真实工具动作。
-- `src/lib/web/intent.ts` 识别需求。`design/agent.ts` 负责多轮需求分析与切换，`web/directions/` 提供各方向的专业指引，`model.ts` 和 `engine.ts` 负责模型代码生成与一次修复。`build.ts` 限制入口、文件、依赖和资源。`render.ts` 为 Web 产物提供无数据令牌的沙箱页面。
+- `src/lib/agent-intent.ts` 理解输入，`design/agent.ts` 负责多轮讨论，`web/directions/` 提供各方向的专业指引。`web/model.ts` 和 `web/engine.ts` 负责源码生成与纠正，`debug/workbench.ts` 提供版本内的读取和观察工具，`debug/delivery.ts` 复核交付结果。
 - `src/lib/revise.ts` 归一化数据应用的结构，每个数据项目最多 4 个模块，每模块最多 8 个字段。`codegen.ts`、`platform.ts` 和 `builder.ts` 基于模型返回的结构生成可运行文件，沿用数据 SDK。
 - `src/lib/store.ts` 保存项目、会话关联、消息、任务、版本、发布记录与产物。编译成功才提交版本，失败保留原草稿。每个应用的预览与线上数据分别使用 SQLite 文件。
 - 工作台地址 `/w/<slug>` 只对作者开放。访客使用 `/p/<slug>`。应用页在沙箱中运行，数据应用的短期授权约束项目、环境、主体和当前版本。

@@ -126,14 +126,18 @@ try {
   const beforeRestart = await verifySavedPages();
   await verifyCompare(true);
   for (const file of [
-    "test-config.mjs", "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
+    "test-config.mjs", "test-agent-routing.mjs", "test-project-service.mjs", "test-agent-team.mjs",
+    "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
     "test-project-context.mjs", "test-app-questions.mjs", "test-answer-evidence.mjs",
-    "test-debug-plan.mjs", "test-debug-service.mjs", "test-debug-evidence.mjs",
+    "test-debug-plan.mjs", "test-debug-service.mjs", "test-debug-evidence.mjs", "test-agent-entry.mjs",
+    ...(process.argv.includes("--browser") ? ["test-agent-loop.mjs", "test-agent-observe.mjs", "test-agent-workbench.mjs"] : []),
+    ...(process.argv.includes("--browser") ? ["test-visual-agent.mjs", "test-visual-probe.mjs", "test-agent-sandbox.mjs",
+      "test-visual-server.mjs"] : []),
     "test-debug-diagnosis-chat.mjs", "test-debug-record-replay.mjs", "test-debug-repair-scope.mjs",
     ...(process.argv.includes("--browser") ? ["test-debug-runner.mjs", "test-debug-matrix.mjs"] : []),
     "test-acceptance-ui-replay.mjs", "test-acceptance-service-lifecycle.mjs",
-    "test-generation-repair-format.mjs", "test-generation-repair-build.mjs", "test-generation-intent.mjs",
+    "test-generation-repair-format.mjs", "test-generation-repair-build.mjs", "test-generation-intent.mjs", "test-web-model.mjs",
     ...(process.argv.includes("--browser") ? ["test-generation-repair-replay.mjs", "test-generation-delivery.mjs"] : []),
     "test-design-store.mjs", "test-design-agent.mjs", "test-design-handoff.mjs", "test-design-api.mjs",
   ]) {
@@ -145,6 +149,8 @@ try {
   if (process.argv.includes("--browser")) {
     await browserCheck("test-design-browser.py");
     await browserCheck("test-debug-ui-browser.py");
+    await browserCheck("test-agent-ui.py");
+    await browserCheck("test-visual-ui.py");
     await browserCheck("test-debug-ui-offline.py");
     await browserCheck("test-debug-diagnosis-ui.py");
     await browserCheck("test-message-footer.py");

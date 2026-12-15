@@ -101,14 +101,14 @@ export async function answerQuestion(project: Project, prompt: string, owner: st
   const diagnosis = answerDebugDiagnosis(project, prompt, owner);
   if (diagnosis) return diagnosis;
   if (!store.ownedProject(owner, project.id)) return Response.json({ error: "项目不存在" }, { status: 404 });
-  if (!llmEnabled()) return Response.json({ error: "模型未配置或已停用，暂时无法回答应用问题。草稿与待确认方案保持不变。" }, { status: 503 });
+  if (!llmEnabled("QUESTION")) return Response.json({ error: "模型未配置或已停用，暂时无法回答应用问题。草稿与待确认方案保持不变。" }, { status: 503 });
   const started = Date.now();
   const { context, guard } = questionContext(project, prompt);
   const limit = store.reserveRequest(owner, true);
   if (limit) return Response.json({ error: limit }, { status: 429 });
   let result: ReturnType<typeof assessAnswer>;
   try {
-    const raw = await chatJson({ system, user: JSON.stringify(context) });
+    const raw = await chatJson({ system, user: JSON.stringify(context), stage: "QUESTION" });
     result = assessAnswer(raw, context);
     // No raw questions, code, model output, user identifiers or provider errors in logs.
     console.info("[app-answer] evidence", result.stats);
@@ -117,7 +117,7 @@ export async function answerQuestion(project: Project, prompt: string, owner: st
     return Response.json({ error: "本次应用答疑未获得有效回复，请稍后重试。草稿与待确认方案保持不变。" }, { status: 503 });
   }
   const ts = Date.now();
-  const exchange: Exchange = { id: store.uid("qa_"), kind: "answer", prompt, text: result.text, model: llmModel(),
+  const exchange: Exchange = { id: store.uid("qa_"), kind: "answer", prompt, text: result.text, model: llmModel("QUESTION"),
     memoryEligible: result.memoryEligible,
     ts, durationMs: Math.max(0, ts - started), baseVersionId: guard.baseVersionId };
   store.saveAppAnswer(project.id, exchange, guard);

@@ -121,7 +121,7 @@ export async function proposeRepair(project: Project, owner: string, body: unkno
   }
   log.message = redactLog(log.message);
   if (!log.message) throw new RepairFailure(400, "缺少可用的错误信息。");
-  if (!llmEnabled()) throw new RepairFailure(503, "模型未配置，暂时无法生成修复方案。");
+  if (!llmEnabled("REPAIR")) throw new RepairFailure(503, "开发模型未配置，暂时无法生成修复方案。");
 
   const last = store.listRuns(id).at(-1);
   const note = store.listExchanges(id).at(-1);
@@ -150,7 +150,7 @@ export async function proposeRepair(project: Project, owner: string, body: unkno
     const prompt = "修复预览运行异常" + (where ? " · " + app + " 第 " + where.line + " 行" : "");
     return store.saveReview(id, {
       ...review, spec, repair: result.repair, prompt, baseVersionId: versionId,
-      source: "llm", model: llmModel(), preparationMs: Date.now() - started,
+      source: "llm", model: llmModel("REPAIR"), preparationMs: Date.now() - started,
     }, undefined, preparation, guard);
   } finally {
     store.finishWebPreparation(preparation);

@@ -122,7 +122,7 @@ export default function DesignDesk({ modelName }: { modelName: string | null }) 
             </div>}
             {mustResend && !waitingForAnswer && <p className="pending-reply">上次修改尚未完成，请核对后重新发送。</p>}
             <form onSubmit={e => { e.preventDefault(); send(); }}>
-              <textarea ref={input} aria-label="讨论回复" value={reply} maxLength={4000} readOnly={locked}
+              <textarea ref={input} aria-label="讨论回复" value={reply} readOnly={locked}
                 placeholder={questions.length ? "可以逐题选择，也可以在这里写下你的想法…" :
                   ready ? "想修改哪些功能、界面或验收要求？" : "写下你的回答，或补充使用场景…"}
                 onChange={e => setReply(e.target.value)} onKeyDown={e => {

@@ -49,7 +49,7 @@ export function historyPage(project: Project, subject: string, versionId: string
   }), true);
 }
 
-function serveApp(html: string, embeddable: boolean) {
+export function serveApp(html: string, embeddable: boolean) {
   return new Response(html, {
     headers: {
       "content-type": "text/html; charset=utf-8",

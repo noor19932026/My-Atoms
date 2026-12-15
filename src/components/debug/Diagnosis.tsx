@@ -38,8 +38,9 @@ export function EvidenceList({ evidence, locate, canLocate }: {
   </ul>;
 }
 
-export function Diagnosis({ diagnosis, locate, canLocate, ask, disabled }: {
+export function Diagnosis({ diagnosis, locate, canLocate, ask, disabled, showNext = true }: {
   diagnosis: DebugDiagnosis;
+  showNext?: boolean;
   locate?: (location: Location) => void;
   canLocate?: (location: Location) => boolean;
   ask?: () => void;
@@ -60,12 +61,11 @@ export function Diagnosis({ diagnosis, locate, canLocate, ask, disabled }: {
         </li>;
       })}
     </ul>}
-    {!diagnosis.findings.length && <p>还没有可展示的原因结论。</p>}
     {!!diagnosis.evidence.length && <details>
       <summary>诊断证据 · {diagnosis.evidence.length} 条</summary>
       <EvidenceList evidence={diagnosis.evidence} locate={locate} canLocate={canLocate}/>
     </details>}
-    {diagnosis.next && <p><b>下一步</b>　{diagnosis.next}</p>}
+    {showNext && diagnosis.next && <p><b>下一步</b>　{diagnosis.next}</p>}
     {ask && <button type="button" onClick={ask} disabled={disabled}>在对话中询问原因</button>}
   </div>;
 }

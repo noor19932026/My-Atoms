@@ -373,6 +373,13 @@ export function beginWebPreparation(pid: string, base: string) {
   return transaction(() => acquirePreparation(pid, base, Date.now() + 400_000));
 }
 
+// 多轮候选生成的耗时可能超过初始租约。只续当前未过期、仍属于相同项目的任务。
+export function renewPreparation(pid: string, preparation: string) {
+  const now = Date.now();
+  return db().prepare("UPDATE web_preparations SET expires=? WHERE pid=? AND id=? AND expires>?")
+    .run(now + leaseMs, pid, preparation, now).changes === 1;
+}
+
 function acquirePreparation(pid: string, base: string, expires: number) {
   const now = Date.now();
   db().prepare("DELETE FROM web_preparations WHERE expires<=?").run(now);
@@ -633,7 +640,8 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
       if (!entry || entry.run !== run.id || JSON.stringify(entry.candidate.spec) !== JSON.stringify(spec)) throw new StaleReview();
       verifyDebug(pid, entry.candidate, { files, artifact });
       verifyImpact(pid, entry.candidate);
-      closeDebug(pid, current.proposalId, "applied", "已保存通过复测的草稿，线上版本保持不变。", summary.id);
+      closeDebug(pid, current.proposalId, "applied", entry.candidate.manualReview
+        ? "已按用户确认保存草稿，实际效果由用户核对。" : "已保存通过复测的草稿，线上版本保持不变。", summary.id);
     }
     replacePending(pid);
     db().prepare("UPDATE protections SET pending=NULL WHERE pid=?").run(pid);
@@ -947,15 +955,22 @@ function debugBuildDigest({ files, artifact }: VerifiedBuild) {
 function bindDebug(pid: string, candidate: Candidate, prep: string | undefined, verified: VerifiedRepair) {
   const { job, owner } = verified;
   if (!prep || job.id !== candidate.debugJobId || job.baseVersionId !== candidate.baseVersionId ||
-      !job.plan || job.status !== "checking" || !job.attempts.length || candidate.conflicts?.length) throw new StaleReview();
-  const required = job.plan.checks.filter(c => c.required);
+      job.status !== "checking" || !job.attempts.length || candidate.conflicts?.length) throw new StaleReview();
   const attempt = job.attempts.at(-1)!;
-  if (attempt.digest !== verified.artifact.hash ||
-      !required.some(c => c.role === "goal" && job.baseline?.find(o => o.id === c.id)?.status === "failed") ||
-      !required.every(c => attempt.checks.filter(o => o.id === c.id).length === 1 &&
-        attempt.checks.some(o => o.id === c.id && o.status === "passed"))) throw new StaleReview();
+  if (attempt.digest !== verified.artifact.hash || job.manualReview !== candidate.manualReview) throw new StaleReview();
+  if (candidate.manualReview) {
+    if (!job.diagnosis?.evidence.some(e => e.source === "source" && e.location) ||
+        job.diagnosis.reproduction === "reproduced" || attempt.checks.some(c => c.status === "failed"))
+      throw new StaleReview();
+  } else {
+    if (!job.plan) throw new StaleReview();
+    const required = job.plan.checks.filter(c => c.required);
+    if (!required.some(c => c.role === "goal" && job.baseline?.find(o => o.id === c.id)?.status === "failed") ||
+        !required.every(c => attempt.checks.filter(o => o.id === c.id).length === 1 &&
+          attempt.checks.some(o => o.id === c.id && o.status === "passed"))) throw new StaleReview();
+  }
   const next: DebugJob = { ...job, status: "pending_confirmation", proposalId: candidate.id, finishedAt: Date.now(),
-    message: "候选已通过原故障和必检项复测，等待确认。草稿和线上版本保持不变。" };
+    message: job.manualReview || "候选已通过原故障和必检项复测，等待确认。草稿和线上版本保持不变。" };
   const body = JSON.stringify(next);
   const binding = debugBuildDigest(verified);
   const proof = binding + ":" + debugProof(pid, owner, candidate, body, binding);
@@ -1046,7 +1061,7 @@ export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt
       db().prepare("SELECT id FROM runs WHERE pid=? AND active=1").get(pid)) throw new StaleReview();
     assertRevision(pid, draft.ruleRevision);
     if (previousId && proposalEntry(pid, previousId)?.candidate.debugJobId) throw new StaleReview();
-    if (!!draft.debugJobId !== !!verified) throw new StaleReview();
+    if (!!draft.debugJobId !== !!verified || (draft.manualReview && !verified)) throw new StaleReview();
     const candidate: Candidate = { ...draft, ...impact(pid, draft.changes), id: uid("prop_"), createdAt: Date.now() };
     replacePending(pid);
     db().prepare("INSERT INTO proposals(id,pid,state,body) VALUES(?,?,'pending',?)")
