@@ -118,7 +118,8 @@ function activeHistory(sql: DatabaseSync, session: Pick<DesignSession, "id" | "r
 }
 const sessionQuery = `SELECT s.id,s.revision,s.status,s.created,s.updated,s.pid,s.slug,s.run,s.approved_revision,
     v.body,v.build_prompt,e.message AS pending_message FROM design_sessions s JOIN requirement_versions v
-    ON v.sid=s.id AND v.revision=s.revision LEFT JOIN design_pending_edits e ON e.sid=s.id WHERE s.owner=?`;
+    ON v.sid=s.id AND v.revision=s.revision LEFT JOIN design_pending_edits e ON e.sid=s.id`;
+const ownedSessionQuery = sessionQuery + " WHERE s.owner=?";
 
 type Row = Record<string, unknown>;
 function decode(sql: DatabaseSync, row: Row): DesignSession {
@@ -139,7 +140,7 @@ function decode(sql: DatabaseSync, row: Row): DesignSession {
 }
 
 function lookup(sql: DatabaseSync, owner: string, id: string) {
-  const row = sql.prepare(sessionQuery + " AND s.id=?").get(owner, id);
+  const row = sql.prepare(ownedSessionQuery + " AND s.id=?").get(owner, id);
   if (!row) throw missing();
   return row;
 }
@@ -149,8 +150,13 @@ export function getSession(owner: string, id: string) {
   return decode(sql, lookup(sql, owner, id));
 }
 
+export function getSessionOwner(id: string) {
+  const row = db().prepare("SELECT owner FROM design_sessions WHERE id=?").get(id);
+  return typeof row?.owner === "string" ? row.owner : null;
+}
+
 export function getFrozenPrompt(owner: string, projectId: string) {
-  const row = db().prepare(sessionQuery + " AND s.pid=? AND s.status='handed_off' AND s.revision=s.approved_revision")
+  const row = db().prepare(ownedSessionQuery + " AND s.pid=? AND s.status='handed_off' AND s.revision=s.approved_revision")
     .get(owner, projectId);
   if (!row?.build_prompt) return;
   const version = versionSchema.parse(JSON.parse(String(row.body)));
@@ -177,9 +183,10 @@ export function approvedDiscussion(projectId: string) {
   }
 }
 
-export function listSessions(owner: string) {
+export function listSessions(owner: string, shared = false) {
   const sql = db();
-  const rows = sql.prepare(sessionQuery + " ORDER BY s.updated DESC,s.rowid DESC LIMIT 50").all(owner);
+  const order = " ORDER BY s.updated DESC,s.rowid DESC";
+  const rows = shared ? sql.prepare(sessionQuery + order).all() : sql.prepare(ownedSessionQuery + order + " LIMIT 50").all(owner);
   const sessions: DesignSession[] = [];
   for (const row of rows) {
     try {

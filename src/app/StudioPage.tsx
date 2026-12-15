@@ -6,6 +6,6 @@ import type { StudioView } from "@/components/Studio";
 
 export default async function StudioPage({ view }: { view: StudioView }) {
   const owner = await author();
-  return <Studio view={view} projects={listProjects(owner)} modelName={llmEnabled() ? llmModel() : null}
+  return <Studio view={view} projects={listProjects(owner, sharedDemo())} modelName={llmEnabled() ? llmModel() : null}
     sharedWorkspace={sharedDemo()}/>;
 }

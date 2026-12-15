@@ -1,5 +1,5 @@
-import { allowedWrite, author, missing } from "@/lib/session";
-import { changeShare, ownedProject, projectResource } from "@/lib/store";
+import { accessProjectScope, missing } from "@/lib/session";
+import { changeShare, projectResource } from "@/lib/store";
 import { communityJson, communityResponse, readBody, shareCommand } from "@/lib/community";
 
 export const runtime = "nodejs";
@@ -10,16 +10,17 @@ type Context = { params: Promise<{ id: string }> };
 export async function GET(_request: Request, ctx: Context) {
   return communityResponse(async () => {
     const { id } = await ctx.params;
-    return communityJson({ resource: projectResource(id, await author()) });
+    const scope = await accessProjectScope(id);
+    return scope ? communityJson({ resource: projectResource(id, scope.owner) }) : missing();
   });
 }
 
 export async function POST(req: Request, ctx: Context) {
   return communityResponse(async () => {
     const { id } = await ctx.params;
-    const owner = await author();
-    if (!allowedWrite(req) || !ownedProject(owner, id)) return missing();
+    const scope = await accessProjectScope(id, req);
+    if (!scope) return missing();
     const command = shareCommand(await readBody(req));
-    return communityJson({ resource: changeShare(id, owner, command) });
+    return communityJson({ resource: changeShare(id, scope.owner, command) });
   });
 }

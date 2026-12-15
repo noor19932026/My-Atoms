@@ -1,4 +1,4 @@
-import { author } from "@/lib/session";
+import { accessProjectScope } from "@/lib/session";
 import { features } from "@/lib/features";
 import { conversation } from "@/lib/dialogue";
 import * as store from "@/lib/store";
@@ -8,9 +8,9 @@ export const dynamic = "force-dynamic";
 
 export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
-  const owner = await author();
-  const project = store.ownedProject(owner, id);
-  if (!project) return Response.json({ error: "项目不存在" }, { status: 404 });
+  const scope = await accessProjectScope(id);
+  if (!scope) return Response.json({ error: "项目不存在" }, { status: 404 });
+  const { project, owner } = scope;
 
   const [files, versions, runs] = await Promise.all([
     store.getFiles(project),

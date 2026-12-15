@@ -11,6 +11,7 @@ import type { Conflict, Protection, Rule } from "./protection-types";
 const root = process.env.ATOMS_DATA_DIR || path.join(process.cwd(), ".data");
 export const uid = (prefix: string) => prefix + randomUUID().replaceAll("-", "");
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+export const sharedDemo = () => process.env.ATOMS_SHARED_DEMO === "1";
 
 let connection: DatabaseSync | undefined;
 function db() {
@@ -196,13 +197,21 @@ function readProject(row?: Row) {
   return p;
 }
 
-export function listProjects(owner: string) {
-  return db().prepare("SELECT id,slug,body FROM projects WHERE owner=?").all(owner)
-    .map(readProject).filter(present).sort((a, b) => b.updatedAt - a.updatedAt);
+export function listProjects(owner: string, shared = false) {
+  const select = "SELECT id,slug,body FROM projects";
+  const rows = shared ? db().prepare(select).all() : db().prepare(select + " WHERE owner=?").all(owner);
+  return rows.map(readProject).filter(present).sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
 export function ownedProject(owner: string, id: string) {
   return readProject(db().prepare("SELECT id,slug,body FROM projects WHERE owner=? AND id=?").get(owner, id));
+}
+
+export function projectScope(id: string, owner: string | null) {
+  const select = "SELECT id,slug,body,owner FROM projects WHERE id=?";
+  const row = owner === null ? db().prepare(select).get(id) : db().prepare(select + " AND owner=?").get(id, owner);
+  const project = readProject(row);
+  return project && typeof row?.owner === "string" ? { project, owner: row.owner } : null;
 }
 
 export function getProjectBySlug(slug: string) {
@@ -677,9 +686,10 @@ export type Environment = "preview" | "live";
 
 export function issueGrant(pid: string, subject: string, env: Environment | "community" | "history", binding: string) {
   const token = randomBytes(32).toString("hex");
+  const grantEnv = sharedDemo() && (env === "preview" || env === "history") ? env + "-shared" : env;
   db().prepare("DELETE FROM grants WHERE expires<=?").run(Date.now());
   db().prepare("INSERT INTO grants VALUES(?,?,?,?,?,?)")
-    .run(digest(token), pid, subject, env, binding, Date.now() + (env === "history" ? 900_000 : 3600_000));
+    .run(digest(token), pid, subject, grantEnv, binding, Date.now() + (env === "history" ? 900_000 : 3600_000));
   return token;
 }
 
@@ -693,8 +703,13 @@ export function withRecords(pid: string, token: string, collection: string,
     const grant = db().prepare("SELECT subject,env,binding FROM grants WHERE hash=? AND pid=? AND expires>?")
       .get(digest(token), pid, Date.now());
     if (!grant) return 401;
+    let env = grant.env;
+    if (env === "preview-shared" || env === "history-shared") {
+      if (!sharedDemo()) return 401;
+      env = env === "preview-shared" ? "preview" : "history";
+    }
     // 历史授权只允许按旧结构读取作者当前预览记录，不把连接交给通用写处理器。
-    if (grant.env === "history") {
+    if (env === "history") {
       if (!history) return 403;
       if (!ownedProject(String(grant.subject), pid)) return 401;
       const version = getVersion(pid, String(grant.binding));
@@ -715,7 +730,7 @@ export function withRecords(pid: string, token: string, collection: string,
     let row: Row | undefined;
     let dir: string;
     let filename: string;
-    if (grant.env === "community") {
+    if (env === "community") {
       // 此处的 pid 是公开资源 ID，授权只指向本次公开修订。旧授权不能回退读取线上版本。
       row = db().prepare(`SELECT s.spec FROM community_resources r JOIN community_snapshots s ON s.rid=r.id
         WHERE r.id=? AND r.revision=?`).get(pid, grant.binding);
@@ -723,10 +738,10 @@ export function withRecords(pid: string, token: string, collection: string,
       dir = path.join(root, "community", pid);
       filename = String(grant.binding) + ".sqlite";
     } else {
-      if (grant.env !== "preview" && grant.env !== "live") return 401;
+      if (env !== "preview" && env !== "live") return 401;
       const project = projectById(pid);
       if (!project) return 409;
-      const preview = grant.env === "preview";
+      const preview = env === "preview";
       const version = preview ? project.draftVersionId : project.publishedVersionId;
       if (!version || grant.binding !== (preview ? version : getDeployment(project)?.id)) return 409;
       row = db().prepare("SELECT spec FROM versions WHERE pid=? AND id=?").get(pid, version);

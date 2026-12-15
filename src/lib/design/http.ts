@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { allowedWrite, author, missing } from "../session";
+import { allowedWrite, author, missing, sharedDemo } from "../session";
 import { applyCommand } from "./service";
-import { DesignError, getSession, listSessions, type DesignCommand } from "./store";
+import { DesignError, getSession, getSessionOwner, listSessions, type DesignCommand } from "./store";
 
 const headers = { "cache-control": "private, no-store" };
 const json = (value: unknown, status = 200) => Response.json(value, { status, headers });
@@ -25,9 +25,12 @@ function failure(error: unknown) {
 
 export async function readSessions(id?: string) {
   try {
+    if (id) {
+      const owner = sharedDemo() ? getSessionOwner(id) : await author();
+      return owner ? json({ session: getSession(owner, id) }) : missing();
+    }
     const owner = await author();
-    if (id) return owner ? json({ session: getSession(owner, id) }) : missing();
-    return json({ sessions: owner ? listSessions(owner) : [] });
+    return json({ sessions: owner ? listSessions(owner, sharedDemo()) : [] });
   } catch (error) {
     return failure(error);
   }
@@ -50,8 +53,9 @@ export async function writeSession(request: Request, action: DesignCommand["acti
       const owner = await author(true);
       return json(await applyCommand({ action, owner, ...data.data }));
     }
-    const owner = await author();
-    if (!owner || !id) return missing();
+    if (!id) return missing();
+    const owner = sharedDemo() ? getSessionOwner(id) : await author();
+    if (!owner) return missing();
     const data = (action === "messages" ? message : edit).safeParse(body);
     if (!data.success) return json({ error: "请检查消息内容、需求修订号和请求编号" }, 400);
     const { expectedRevision, requestId } = data.data;

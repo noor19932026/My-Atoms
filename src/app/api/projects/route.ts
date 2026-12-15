@@ -1,4 +1,4 @@
-import { author, allowedWrite, missing } from "@/lib/session";
+import { author, allowedWrite, missing, sharedDemo } from "@/lib/session";
 import { NextRequest } from "next/server";
 import * as store from "@/lib/store";
 import { createInitial } from "@/lib/design/handoff";
@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   const owner = await author();
-  const projects = store.listProjects(owner);
+  const projects = store.listProjects(owner, sharedDemo());
   return Response.json({ projects, balance: store.getBalance(owner) });
 }
 

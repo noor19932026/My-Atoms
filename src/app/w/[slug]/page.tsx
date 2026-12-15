@@ -3,16 +3,15 @@ import { features } from "@/lib/features";
 import { conversation } from "@/lib/dialogue";
 import Workspace from "@/components/Workspace";
 import * as store from "@/lib/store";
-import { author } from "@/lib/session";
+import { accessProject } from "@/lib/session";
 import { llmEnabled } from "@/lib/llm";
 
 export const dynamic = "force-dynamic";
 
 export default async function Page({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const owner = await author();
   const entry = store.getProjectBySlug(slug);
-  const project = entry && store.ownedProject(owner, entry.id);
+  const project = entry && await accessProject(entry.id);
   if (!project) notFound();
 
   const [files, versions, runs] = await Promise.all([

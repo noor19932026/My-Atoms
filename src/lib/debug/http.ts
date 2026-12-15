@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { accessProject, author, missing } from "../session";
+import { accessProjectScope, missing } from "../session";
 import { llmEnabled } from "../llm";
 import { capabilityLimit, decide } from "../dialogue";
 import { answerQuestion } from "../chat/answer";
@@ -78,9 +78,8 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   return response({ debugJob: visibleJob(job) });
 }
 
-export async function detectDebug(project: Project, raw: Record<string, unknown>, prompt: string) {
+export async function detectDebug(project: Project, owner: string, raw: Record<string, unknown>, prompt: string) {
   try {
-    const owner = await author();
     const input = { requestId: raw.requestId, baseVersionId: raw.baseVersionId, prompt, mode: "repair" };
     return await dispatch(project, owner, input, true);
   } catch (error) { return failure(error); }
@@ -90,9 +89,10 @@ type Context = { params: Promise<{ id: string; jobId?: string }> };
 export async function debugRoute(req: Request, ctx: Context, action: "list" | "start" | "get" | "cancel") {
   try {
     const { id, jobId } = await ctx.params;
-    const project = await accessProject(id, action === "start" || action === "cancel" ? req : undefined);
-    if (!project) return missing();
-    const scope = { pid: id, owner: await author() };
+    const access = await accessProjectScope(id, action === "start" || action === "cancel" ? req : undefined);
+    if (!access) return missing();
+    const { project, owner } = access;
+    const scope = { pid: id, owner };
     if (action === "start") return (await dispatch(project, scope.owner, await req.json().catch(() => null)))!;
     if (action === "list") return response({ debugJob: visibleJob(getJob(scope)) });
     if (!jobId || !key.safeParse(jobId).success) return missing();

@@ -1,4 +1,4 @@
-import { accessProject, author } from "@/lib/session";
+import { accessProjectScope } from "@/lib/session";
 import { capabilityLimit, decide } from "@/lib/dialogue";
 import { answerDebugDiagnosis, answerQuestion } from "@/lib/chat/answer";
 import { capabilityReply } from "@/lib/chat/capabilities";
@@ -20,7 +20,7 @@ import { detectDebug } from "@/lib/debug/http";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-async function discussEdit(project: Project, prompt: string, last?: Run, replyTo?: string) {
+async function discussEdit(project: Project, owner: string, prompt: string, last?: Run, replyTo?: string) {
   const { id, draftVersionId, spec } = project;
   if (!draftVersionId || !spec) return Response.json({ error: "请在生成首版后讨论修改。" }, { status: 409 });
   const notes = store.listExchanges(id);
@@ -34,7 +34,6 @@ async function discussEdit(project: Project, prompt: string, last?: Run, replyTo
   const pending = store.pendingReview(id);
   const guard: store.DiscussionGuard = { baseVersionId: draftVersionId, lastExchangeId: notes.at(-1)?.id,
     lastRunId: last?.id, pendingId: pending?.id };
-  const owner = await author();
   const preparation = store.beginWebPreparation(id, draftVersionId);
   if (!preparation) throw new store.StaleReview();
   try {
@@ -74,8 +73,9 @@ async function discussEdit(project: Project, prompt: string, last?: Run, replyTo
 /** 已有草稿只返回回复或待确认方案。无草稿时允许重试首次生成。 */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
-  const project = await accessProject(id, req);
-  if (!project) return Response.json({ error: "项目不存在" }, { status: 404 });
+  const scope = await accessProjectScope(id, req);
+  if (!scope) return Response.json({ error: "项目不存在" }, { status: 404 });
+  const { project, owner } = scope;
 
   const body = await req.json().catch(() => ({}));
   const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
@@ -94,28 +94,27 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       return Response.json({ error: "请等待当前任务完成" }, { status: 409 });
     }
     if (last && !last.finishedAt) store.expireRun(last.id);
-    if (discuss || replyTo) return await discussEdit(project, prompt, last, replyTo);
+    if (discuss || replyTo) return await discussEdit(project, owner, prompt, last, replyTo);
     const capability = capabilityReply(prompt, project.spec ? project.spec.web?.kind ?? "data" : undefined);
     if (project.spec && !capability) {
-      const diagnosis = answerDebugDiagnosis(project, prompt, await author());
+      const diagnosis = answerDebugDiagnosis(project, prompt, owner);
       if (diagnosis) return diagnosis;
     }
     if (body.debug && project.spec && !capability) {
-      const result = await detectDebug(project, body, prompt);
+      const result = await detectDebug(project, owner, body, prompt);
       if (result) return result;
     }
     if (!capability && project.spec && discuss !== false && shouldPlan(prompt)) {
-      return await discussEdit(project, prompt, last, replyTo);
+      return await discussEdit(project, owner, prompt, last, replyTo);
     }
     const protection = !capability && proposeRules(project, prompt);
     if (protection) return Response.json({ protection });
     const decision = decide(project, prompt, capability);
     if ("exchange" in decision) return Response.json({ exchange: decision.exchange });
-    if ("question" in decision) return await answerQuestion(project, prompt, await author());
+    if ("question" in decision) return await answerQuestion(project, prompt, owner);
     if (store.pendingReview(id)?.debugJobId)
       return Response.json({ error: "请先确认或取消已复测的修复方案。" }, { status: 409 });
     if (!llmEnabled()) return Response.json({ error: offlineHint }, { status: 503 });
-    const owner = await author();
     const approved = !project.spec && decision.retry && decision.prompt === project.prompt
       ? getFrozenPrompt(owner, id) : undefined;
     const preparation = project.spec ? store.beginWebPreparation(id, project.draftVersionId!) : undefined;

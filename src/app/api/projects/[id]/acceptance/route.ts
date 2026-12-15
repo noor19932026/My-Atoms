@@ -1,4 +1,4 @@
-import { accessProject, author, missing } from "@/lib/session";
+import { accessProjectScope, missing } from "@/lib/session";
 import { acceptance } from "@/lib/qa/service";
 import { debugBrowserBusy } from "@/lib/debug/store";
 
@@ -12,12 +12,12 @@ async function handle(req: Request, ctx: Context, start: boolean) {
     Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
   try {
     const { id } = await ctx.params;
-    const project = await accessProject(id, start ? req : undefined);
-    if (!project) return missing();
+    const scope = await accessProjectScope(id, start ? req : undefined);
+    if (!scope) return missing();
     const input = start ? await req.json().catch(() => null) : undefined;
     if (start && (typeof input?.expectedVersionId !== "string" || !input.expectedVersionId ||
       Object.keys(input).length !== 1)) return respond({ error: "请仅指定要验收的草稿版本" }, 400);
-    const owner = await author();
+    const { owner } = scope;
     if (start && debugBrowserBusy()) {
       // 调试与草稿验收共享浏览器资源，已开始的本版本检查仍允许合并查询。
       const current = acceptance(owner, id);

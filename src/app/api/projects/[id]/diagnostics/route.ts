@@ -1,4 +1,4 @@
-import { accessProject, author, missing } from "@/lib/session";
+import { accessProjectScope, missing } from "@/lib/session";
 import { diagnostics, getVersion, ownedProject, ProtectionError, recordDiagnostic, reserveRequest, saveExchange, StaleReview, uid } from "@/lib/store";
 import { previewFinding, previewRuntimeFinding } from "@/lib/diagnosis";
 import { projectEvidence } from "@/lib/debug/evidence";
@@ -11,19 +11,21 @@ export const runtime = "nodejs";
 
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
-  const project = await accessProject(id);
-  if (!project || !features().diagnostics) return missing();
+  const scope = await accessProjectScope(id);
+  if (!scope || !features().diagnostics) return missing();
+  const { project, owner } = scope;
   const version = new URL(req.url).searchParams.get("versionId");
   if (!version) return Response.json({ error: "请指定草稿版本" }, { status: 400 });
   if (version !== project.draftVersionId) return Response.json({ error: "预览版本已变化" }, { status: 409 });
-  return Response.json({ evidence: projectEvidence(project, await author(), version) },
+  return Response.json({ evidence: projectEvidence(project, owner, version) },
     { headers: { "cache-control": "private, no-store" } });
 }
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
-  const project = await accessProject(id, req);
-  if (!project || !features().diagnostics) return missing();
+  const scope = await accessProjectScope(id, req);
+  if (!scope || !features().diagnostics) return missing();
+  const { project, owner } = scope;
   const raw = await req.text();
   if (Buffer.byteLength(raw) > 16_384) return Response.json({ error: "诊断请求过长" }, { status: 413 });
   let body;
@@ -31,7 +33,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   catch { return Response.json({ error: "诊断请求格式无效" }, { status: 400 }); }
   if (body?.action === "repair") {
     try {
-      const proposal = await proposeRepair(project, await author(), body);
+      const proposal = await proposeRepair(project, owner, body);
       return Response.json({ proposal }, { headers: { "cache-control": "private, no-store" } });
     } catch (error) {
       if (error instanceof RepairFailure) return Response.json({ error: error.message }, { status: error.status });
@@ -47,7 +49,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     if (body.action === "report" && (!Number.isInteger(body.status) || ![-1, 0, 400, 401, 404, 409, 413, 429, 500, 502, 503, 504].includes(body.status))) {
       return Response.json({ error: "未知诊断类别" }, { status: 400 });
     }
-    const owner = await author();
     if (ownedProject(owner, id)?.draftVersionId !== body.versionId)
       return Response.json({ error: "预览版本已变化" }, { status: 409 });
     const item = body.action === "runtime-report"
@@ -73,7 +74,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (body.action !== "explain") return missing();
   const local = { text: contextualize(item.action), source: "本地诊断" };
   if (!llmEnabled()) return Response.json(local);
-  const limit = reserveRequest(await author(), true);
+  const limit = reserveRequest(owner, true);
   if (limit) return Response.json({ error: limit }, { status: 429 });
   try {
     // 只发服务端生成的分类和脱敏证据，不接受客户端提供的提示词。

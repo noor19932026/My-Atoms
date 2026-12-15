@@ -1,7 +1,7 @@
 import { basePath } from "./app-path";
 import { randomBytes } from "node:crypto";
 import { cookies, headers } from "next/headers";
-import { digest, getRun, ownedProject } from "./store";
+import { digest, getRun, projectScope, sharedDemo } from "./store";
 
 async function session(name: string, create: boolean) {
   const jar = await cookies();
@@ -18,7 +18,7 @@ async function session(name: string, create: boolean) {
 }
 
 export const visitor = () => session("atoms_visitor", true);
-export const sharedDemo = () => process.env.ATOMS_SHARED_DEMO === "1";
+export { sharedDemo };
 const demoOwner = digest("atoms_workspace:shared_demo:v1");
 
 export const author = async (create = false) => sharedDemo() ? demoOwner : session("atoms_author", create);
@@ -37,9 +37,13 @@ export function allowedWrite(request: Request) {
   }
 }
 
-export async function accessProject(id: string, request?: Request) {
+export async function accessProjectScope(id: string, request?: Request) {
   if (request && !allowedWrite(request)) return null;
-  return ownedProject(await author(), id);
+  return projectScope(id, sharedDemo() ? null : await author());
+}
+
+export async function accessProject(id: string, request?: Request) {
+  return (await accessProjectScope(id, request))?.project ?? null;
 }
 
 export async function accessRun(id: string, request?: Request) {
