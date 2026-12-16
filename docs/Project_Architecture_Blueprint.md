@@ -1,4 +1,32 @@
-# My-Atoms A0.5 核心扩展机制与模块化架构
+# Atoms Mini 架构与关键模块
+
+## 一轮对话如何变成可发布的版本
+
+```mermaid
+flowchart LR
+  A[用户消息和近期对话] --> B[验证编辑资格与项目权限]
+  B --> C[主 Agent 判断意图]
+  C --> D[查已有证据并回答]
+  C --> E[讨论或澄清]
+  C --> F[按需读取源码或预览]
+  F --> G[生成候选并构建]
+  G --> H[浏览器验证和回归]
+  H --> I[作者试用与确认]
+  I --> J[草稿版本]
+  J --> K[作者发布]
+```
+
+| 模块 | 处理方案 | 关键代码 |
+|---|---|---|
+| 入口与权限 | 共享模式决定可见范围。邀请码单独控制开发操作。作者与访客的运行数据使用不同授权。 | [会话](../src/lib/session.ts) · [邀请码](../src/lib/invite.ts) |
+| 语义与取证 | 首轮模型判断指代、意图与下一步动作。只查状态时不加载整份源码。讨论换题后隔离旧目标，确认后的开发直接接收结构化方案。 | [意图](../src/lib/agent-intent.ts) · [工作台](../src/lib/agents/workspace.ts) · [交接](../src/lib/design/handoff.ts) |
+| 生成与验收 | Web 应用生成 React 和样式，数据应用从结构描述生成。将用户原话、选区、基准和可测目标绑定，使用同一操作序列复核，无法验证时明确标为待试用。 | [目标](../src/lib/agents/goals.ts) · [交付](../src/lib/debug/delivery.ts) |
+| 并发与版本 | 开发与浏览器使用独立名额。活动修订使旧写入资格失效。确认时核对基准、规则与产物，重复确认返回原运行。 | [活动](../src/lib/agents/activity.ts) · [存储](../src/lib/store.ts) |
+| 用量与反馈 | 异步上下文把每次 HTTP 模型调用归到本轮。按实际返回汇总输入和输出 Token，区分缺失和真实零值。 | [调用](../src/lib/llm.ts) · [关联](../src/lib/usage.ts) · [明细](../src/components/MessageFooter.tsx) |
+
+[主 Agent 设计](p0-6-agent.md) · [实测与限制](p0-6-delivery.md) · [部署权限](invites.md)
+
+## A0.5 核心扩展机制与模块化架构
 
 当前 Web 生成工作依照[三小时交付计划](web-sprint.md)，长期方向见[通用引擎设计](universal-app-engine.md)。下文记录数据应用扩展机制，继续保留宿主授权和事务复核。
 

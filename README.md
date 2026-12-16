@@ -1,16 +1,37 @@
-# My-Atoms
+# Atoms Mini · 用对话创建、验证和迭代 Web 应用
 
-Atoms Mini 是一个对话式应用工作台。用日常语言描述想法，就能创建 H5 单机游戏、网站、交互工具、数据管理应用或其他前端应用。已有项目可以接着提问、修改功能，或圈出看不清的区域，让 Agent 结合当前版本排查。
+从一句话开始，生成能在浏览器里实际操作的应用。你可以圈出画面中的问题、追问上次失败的原因，试用改好的版本，再决定是否发布。支持 **H5 单机游戏、网站、交互工具、数据管理和通用前端**。
 
-**第一次使用**　[在线体验](https://polanking.com/atoms-mini) · [Agent 如何完成任务](#agent-如何完成任务) · [视觉检查与 VL 模型](#视觉检查与-vl-模型) · [看懂调试结果](#调试已有应用) · [本地启动](#本地启动)
+**[打开在线工作台](https://polanking.com/atoms-mini)** · [浏览作品](https://polanking.com/atoms-mini/resources) · [本地启动](#本地启动) · [核心架构](docs/Project_Architecture_Blueprint.md) · [真实验收记录](docs/p0-6-delivery.md)
 
-**项目文档**　[功能现状与延展能力](docs/feature-status.md) · [产品需求](docs/requirements.md) · [模块化架构](docs/Project_Architecture_Blueprint.md) · [开发计划与验收](docs/development-plan.md) · [P0](docs/p0.md) · [P1](docs/p1.md)
+> 在线演示可直接查看项目、源码和预览。创建和修改需要[邀请码](docs/invites.md)。自行部署默认不启用邀请码。
 
-## 线上挑战体验路径
+| 想试什么 | 点开就能操作 |
+|---|---|
+| 体验生成的作品 | [翻牌配对并重开](https://polanking.com/atoms-mini/p/c3d072e4c9d54410) · [按类别看作品](https://polanking.com/atoms-mini/p/209192818bdb4123) · [换算印刷尺寸](https://polanking.com/atoms-mini/p/48c81fedd7924bb6) · [预演提词卡](https://polanking.com/atoms-mini/p/5b4abfe0cf764879) · [查询藏书](https://polanking.com/atoms-mini/p/082b8fa533c24bb4) |
+| 查看一次真实修改 | 下图中，作者给书目应用增加了书架字段。左侧可以核对版本与模型用量，右侧可以直接试用新版。 |
+
+![书目登记工作台。增加书架字段后展开用量，任务判断、应用开发、验收各请求一次](docs/images/workspace-usage.png)
+
+## 三个值得试的操作
+
+| 用户说的话 | 平台如何处理 | 已验证的结果 |
+|---|---|---|
+| “刚才为什么没改好？” | 主 Agent 先读本轮消息和少量近期记录，决定是否需要查任务、代码或页面。仅查询失败原因时直接引用已有证据。 | [只读追问对照](docs/p0-6-s1-acceptance.md)每个问题仅用一次模型判断，没有创建新版本。 |
+| “这块太小了，放大两倍，按钮别动。” | 把选区绑定到草稿版本，按实际尺寸计算目标。隔离浏览器测量宽高和溢出，复测原操作。 | [画布案例](docs/p0-6-delivery.md#s3-候选目标与验证)从 216×216 变为 432×432，点击计数保留，候选生成共 4 次请求。 |
+| “改成深蓝色，刚才说的橙色不要了。” | 在生成期间修订目标，旧结果失去提交权限。只有能独立验证的部分才允许拆出重建。 | [在途协作实测](docs/p0-6-delivery.md#s4-在途协作与阶段成果)验证旧候选无法应用。 |
+
+**你决定何时交付。** 候选可先试用，确认才写入草稿，主动发布才更新访客版。失败时保留原稿。点击回复时间旁的「LLM N 次」可核对输入、输出 Token 和各阶段请求数。上述数字来自单次实测，实际调用量随任务变化。
+
+**技术栈**　Next.js 15 · React 19 · TypeScript · Node.js 24 · SQLite · esbuild · Python / Playwright
+
+**项目文档**　[功能现状与延展能力](docs/feature-status.md) · [产品需求](docs/requirements.md) · [模块化架构](docs/Project_Architecture_Blueprint.md) · [开发计划与验收](docs/development-plan.md) · [邀请码配置](docs/invites.md) · [P0](docs/p0.md) · [P1](docs/p1.md)
+
+## 从想法到发布
 
 [在线 Demo](https://polanking.com/atoms-mini) · [作品资源库](https://polanking.com/atoms-mini/resources) · [笔试答卷公开版](docs/challenge-submission.md)
 
-1. 从首页选「需求讨论」，让模型澄清一款应用的关键操作，确认方案后开发。需求明确时可直接开发。
+1. 在线验证邀请码，或在本地配置好模型。从首页选「需求讨论」，让模型澄清一款应用的关键操作，确认方案后开发。需求明确时可直接开发。
 2. 在工作台操作预览，再提出一项修改，核对提案后应用到草稿。遇到故障时直接描述看到了什么，工作台会显示诊断进度和结果。
 3. 发布草稿后，在独立浏览器会话打开访客链接。也可先试玩 [《潮汐配对》](https://polanking.com/atoms-mini/p/c3d072e4c9d54410)，再从资源库 Remix 一个副本继续修改。
 
@@ -18,7 +39,7 @@ Atoms Mini 是一个对话式应用工作台。用日常语言描述想法，就
 
 ## 共享演示工作区
 
-在线 Demo 开启 `ATOMS_SHARED_DEMO=1`。任意浏览器均可查看和继续编辑工作区内的新建和历史项目，包括对话、源码、版本及草稿预览记录。第二个浏览器刷新页面即可查看最新内容。请使用示例信息。输入框草稿、星标和最近访问顺序由浏览器各自保留。
+在线 Demo 开启 `ATOMS_SHARED_DEMO=1`。任意浏览器均可查看工作区中的项目、对话、源码、版本及草稿预览。通过邀请码验证的浏览器可编辑共享项目。第二个浏览器刷新页面即可查看最新内容。请使用示例信息。输入框草稿、星标和最近访问顺序由浏览器各自保留。
 
 共享模式直接读取原项目及记录，保持原始归属。已公开的作品仍可从资源库或访客链接打开。数据应用的访客记录按访客会话保存。退出演示模式时，将配置改回 `ATOMS_SHARED_DEMO=0` 并重启，可用原浏览器会话访问自己的项目和讨论。
 
@@ -155,6 +176,8 @@ Web 项目保存会话、源码、草稿、发布版本。游戏分数和计算�
 
 ## 环境配置
 
+托管演示的编辑权限由服务端配置控制。设置 `ATOMS_INVITE_REQUIRED=1` 和 `ATOMS_INVITE_CODES` 后重启服务。生成、分发和撤销方法见[邀请码配置](docs/invites.md)。
+
 ### 启用视觉模型
 
 本地模板默认关闭视觉模型。若已使用百炼的 `qwen-plus`，保留已有的 `DASHSCOPE_BASE_URL` 和 `DASHSCOPE_API_KEY`，确保同一账号也能调用视觉模型。在根目录 `.env` 中找到并修改以下两项，不要在文件末尾重复追加。
@@ -226,7 +249,7 @@ LLM_VISION_MODEL=qwen3-vl-plus
 - `src/lib/agent-intent.ts` 理解输入，`design/agent.ts` 负责多轮讨论，`web/directions/` 提供各方向的专业指引。`web/model.ts` 和 `web/engine.ts` 负责源码生成与纠正，`debug/workbench.ts` 提供版本内的读取和观察工具，`debug/delivery.ts` 复核交付结果。
 - `src/lib/revise.ts` 归一化数据应用的结构，每个数据项目最多 4 个模块，每模块最多 8 个字段。`codegen.ts`、`platform.ts` 和 `builder.ts` 基于模型返回的结构生成可运行文件，沿用数据 SDK。
 - `src/lib/store.ts` 保存项目、会话关联、消息、任务、版本、发布记录与产物。编译成功才提交版本，失败保留原草稿。每个应用的预览与线上数据分别使用 SQLite 文件。
-- 工作台地址 `/w/<slug>` 默认只对作者开放，开启[共享演示工作区](#共享演示工作区)后可跨浏览器编辑。访客使用 `/p/<slug>`。应用页在沙箱中运行，数据应用的短期授权约束项目、环境、主体和当前版本。
+- 工作台地址 `/w/<slug>` 默认只对作者开放，开启[共享演示工作区](#共享演示工作区)后可跨浏览器浏览，托管站点编辑需验证邀请码。访客使用 `/p/<slug>`。应用页在沙箱中运行，数据应用的短期授权约束项目、环境、主体和当前版本。
 
 ## 在工作台查看模型用量
 
