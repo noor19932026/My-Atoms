@@ -175,6 +175,24 @@ assert.equal((await run([], [results()], "reproduce")).status, "needs_review");
 assertUnchanged();
 console.log("PASS 只复现、未复现、无差异、重复补丁、连续失败、回归失败、必检缺失均不生成提案或扣构建积分");
 
+{
+  const { job, ticket } = begin();
+  const suspect = validatePlan({goal:prompt, viewport:plan.viewport, steps:plan.steps,
+    checks:[plan.checks[0], {...plan.checks[1], target:"@page", assert:"contains", expected:"未要求的提示"}]});
+  let revisions = 0;
+  await runDebug(ticket,job,"repair",undefined,{
+    plan:async () => suspect,
+    check:async () => results(revisions ? "passed" : "failed", "failed"),
+    revise:async () => spec(1,++revisions),
+  });
+  const saved = debug.getJob(scope,job.id);
+  assert.equal(revisions,2);
+  assert.equal(saved.status,"needs_review");
+  assert.match(saved.message,/缺少可靠依据/);
+  assertUnchanged();
+  console.log("PASS 重复失败复核原稿不存在的推测条件，不签发通过或归咎应用");
+}
+
 // 同一候选在错误的计数计划下曾被拒绝。新计划必须重新执行，不能沿用旧结论或直接签发通过。
 {
   const { job, ticket } = begin();

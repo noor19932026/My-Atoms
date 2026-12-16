@@ -11,7 +11,7 @@ export type Check = {
   id: string;
   title: string;
   assert: "changed" | "stable" | "progress" | "equals" | "contains" | "visible" | "hidden" |
-    "count" | "grid" | "motion" | "direction" | "restarted" | "persisted" | "absent" | "noError";
+    "count" | "grid" | "layout" | "motion" | "direction" | "restarted" | "persisted" | "absent" | "noError";
   target: string;
   from?: string;
   expected?: string;

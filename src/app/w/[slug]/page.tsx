@@ -24,6 +24,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   const lastRun = runs.length ? runs[runs.length - 1] : null;
 
   const capabilities = features();
+  const readOnlyAgent = process.env.ATOMS_AGENT_READONLY === "1";
   const history = conversation(project, runs, versions);
   const events = lastRun ? store.getEvents(lastRun.id) : [];
 
@@ -46,6 +47,8 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
       capabilities={capabilities}
       initialDiagnostics={capabilities.diagnostics ? store.diagnostics(project.id) : []}
       modelEnabled={llmEnabled()}
+      readOnlyAgent={readOnlyAgent}
+      allowReproduction={readOnlyAgent && process.env.ATOMS_DISABLE_DEBUG !== "1" && llmEnabled("TASK")}
       initialEvents={events}
       initialPreviewUrl={latest ? `/api/preview/${project.id}?v=${latest.id}` : null}
     />

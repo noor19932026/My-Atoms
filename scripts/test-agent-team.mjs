@@ -18,6 +18,22 @@ const agreement = team.groundedTask(assignment,{scope:"project",items:[
 ]});
 assert.deepEqual(agreement.goals,["改成蓝色"]);
 assert.deepEqual(agreement.preserve,["文字内容保留"]);
+const resize = "界面太小，设置成现在的两倍大小";
+const prompt = [resize, "请结合以下视觉检查建议调整界面，以我的要求为准。",
+  "草稿 V6 桌面首屏 1120 × 800 px · 画布 · 216 × 216 px，左上角 (452, 94)",
+  "观察 · 操作区被遮挡", "建议 · 统一按钮颜色"].join("\n");
+const visual = team.groundedTask({ prompt, kind:"game", task:{preserve:["操作区被遮挡"]} },
+  {scope:"project",items:[{quote:resize,type:"goal"},{quote:"操作区被遮挡",type:"preserve"},
+    {quote:"统一按钮颜色",type:"goal"}]});
+assert.deepEqual(visual.goals,[resize]);
+assert.deepEqual(visual.preserve,[]);
+const previous = {kind:"game",tsx:"export default function App(){return <canvas/>}",css:"canvas{width:100%}"};
+const resizeRequest = {kind:"game",previous,prompt:"调试",diagnosticRepair:true,feedback:prompt};
+assert.equal(model.webPrompt(resizeRequest).styleOnly,true);
+assert.equal(model.webPrompt({...resizeRequest, feedback:prompt.replace(resize,
+  resize+"，桌面画布水平居中。页面无滚动条，高度适配首屏。")}).styleOnly,true);
+assert.equal(model.webPrompt({...resizeRequest,feedback:prompt.replace(resize,resize+"，增加键盘控制")}).styleOnly,false);
+console.log("PASS 截图观察和设计建议不成为额外硬性条件");
 assert.ok(!JSON.stringify(agreement).includes("入口显示蓝色"),"不采纳模型对用户原话的额外扩写");
 for(const scope of ["decision","external"])
   assert.throws(()=>team.groundedTask(assignment,{scope,items:[]}),team.ScopeError);

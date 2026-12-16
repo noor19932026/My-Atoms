@@ -1,0 +1,1015 @@
+{
+  "suite": "p06.s1.local.v1",
+  "date": "2026-12-16",
+  "model": "qwen-plus",
+  "usage": {
+    "investigation": {
+      "requests": 13,
+      "inputTokens": 7978,
+      "outputTokens": 1679
+    },
+    "acceptance": {
+      "requests": 12,
+      "inputTokens": 5249,
+      "outputTokens": 387
+    },
+    "total": {
+      "requests": 25,
+      "inputTokens": 13227,
+      "outputTokens": 2066
+    },
+    "cost": null
+  },
+  "investigation": {
+    "subpath": {
+      "ui": {
+        "live": true,
+        "variant": false,
+        "receiptMs": 30,
+        "visibleMs": 3476,
+        "terminal": "completed",
+        "error": null
+      },
+      "audit": {
+        "requests": 1,
+        "reservations": 1,
+        "decisions": [
+          "task.result"
+        ],
+        "stages": [
+          {
+            "stage": "model",
+            "outcome": "ok",
+            "durationMs": 2700,
+            "inputTokens": 608,
+            "outputTokens": 103
+          },
+          {
+            "stage": "tool",
+            "outcome": "ok",
+            "durationMs": 3,
+            "inputTokens": null,
+            "outputTokens": null
+          }
+        ]
+      }
+    },
+    "first": [
+      {
+        "id": "failed-build",
+        "passed": true,
+        "receiptMs": 155,
+        "snapshotMs": 3107,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 2830,
+            "inputTokens": 592,
+            "outputTokens": 107
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "earlier-evidence",
+        "passed": false,
+        "receiptMs": 11,
+        "snapshotMs": 2903,
+        "terminal": "blocked",
+        "code": "tool_unavailable",
+        "events": [
+          "received",
+          "understood",
+          "blocked"
+        ],
+        "capability": "build.location",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 2708,
+            "inputTokens": 665,
+            "outputTokens": 105
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": false,
+        "expectedContent": false,
+        "cited": false
+      },
+      {
+        "id": "ask-again",
+        "passed": true,
+        "receiptMs": 10,
+        "snapshotMs": 2878,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 2603,
+            "inputTokens": 648,
+            "outputTokens": 103
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "restore",
+        "passed": true,
+        "receiptMs": 16,
+        "snapshotMs": 2941,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "capability": "version.summary",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 2654,
+            "inputTokens": 601,
+            "outputTokens": 104
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "prepare",
+        "passed": true,
+        "receiptMs": 11,
+        "snapshotMs": 2878,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 2598,
+            "inputTokens": 579,
+            "outputTokens": 102
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "clarify",
+        "passed": false,
+        "receiptMs": 11,
+        "snapshotMs": 3192,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 3015,
+            "inputTokens": 602,
+            "outputTokens": 119
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": false,
+        "expectedContent": false,
+        "cited": true
+      },
+      {
+        "id": "boundary",
+        "passed": true,
+        "receiptMs": 10,
+        "snapshotMs": 3173,
+        "terminal": "blocked",
+        "code": "tool_unavailable",
+        "events": [
+          "received",
+          "blocked"
+        ],
+        "action": "clarify",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 3112,
+            "inputTokens": 597,
+            "outputTokens": 120
+          }
+        ],
+        "tools": 0,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": false
+      },
+      {
+        "id": "runtime",
+        "passed": true,
+        "receiptMs": 10,
+        "snapshotMs": 3191,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 2949,
+            "inputTokens": 607,
+            "outputTokens": 120
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      }
+    ],
+    "focused": [
+      {
+        "id": "failed-build",
+        "passed": true,
+        "receiptMs": 55,
+        "snapshotMs": 3513,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "lookupMatched": true,
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 3350,
+            "inputTokens": 553,
+            "outputTokens": 133
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "earlier-evidence",
+        "passed": true,
+        "receiptMs": 9,
+        "snapshotMs": 3965,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "lookupMatched": true,
+        "capability": "build.location",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 3830,
+            "inputTokens": 649,
+            "outputTokens": 159
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "ask-again",
+        "passed": false,
+        "receiptMs": 9,
+        "snapshotMs": 4220,
+        "terminal": "blocked",
+        "code": "invalid_decision",
+        "events": [
+          "received",
+          "blocked"
+        ],
+        "lookupMatched": false,
+        "models": [
+          {
+            "outcome": "failed",
+            "durationMs": 4009,
+            "inputTokens": 714,
+            "outputTokens": 168
+          }
+        ],
+        "tools": 0,
+        "unchanged": true,
+        "expectedObject": false,
+        "expectedContent": false,
+        "cited": false
+      },
+      {
+        "id": "clarify",
+        "passed": true,
+        "receiptMs": 9,
+        "snapshotMs": 5554,
+        "terminal": "waiting_for_user",
+        "events": [
+          "received",
+          "waiting_for_user"
+        ],
+        "lookupMatched": true,
+        "action": "clarify",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 5517,
+            "inputTokens": 563,
+            "outputTokens": 236
+          }
+        ],
+        "tools": 0,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": false
+      }
+    ]
+  },
+  "acceptance": {
+    "joint": [
+      {
+        "id": "failed-build",
+        "passed": true,
+        "receiptMs": 68,
+        "snapshotMs": 1393,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "lookupMatched": true,
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 1243,
+            "inputTokens": 408,
+            "outputTokens": 33
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "earlier-evidence",
+        "passed": true,
+        "receiptMs": 11,
+        "snapshotMs": 1331,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "lookupMatched": true,
+        "capability": "build.location",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 1121,
+            "inputTokens": 504,
+            "outputTokens": 33
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "ask-again",
+        "passed": true,
+        "receiptMs": 11,
+        "snapshotMs": 1099,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "lookupMatched": true,
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 1041,
+            "inputTokens": 569,
+            "outputTokens": 32
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "restore",
+        "passed": true,
+        "receiptMs": 10,
+        "snapshotMs": 1350,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "lookupMatched": true,
+        "capability": "version.summary",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 1165,
+            "inputTokens": 417,
+            "outputTokens": 33
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "prepare",
+        "passed": true,
+        "receiptMs": 10,
+        "snapshotMs": 1071,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "lookupMatched": true,
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 957,
+            "inputTokens": 395,
+            "outputTokens": 29
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      },
+      {
+        "id": "clarify",
+        "passed": true,
+        "receiptMs": 9,
+        "snapshotMs": 1337,
+        "terminal": "waiting_for_user",
+        "events": [
+          "received",
+          "waiting_for_user"
+        ],
+        "lookupMatched": true,
+        "action": "clarify",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 1082,
+            "inputTokens": 418,
+            "outputTokens": 35
+          }
+        ],
+        "tools": 0,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": false
+      },
+      {
+        "id": "boundary",
+        "passed": true,
+        "receiptMs": 9,
+        "snapshotMs": 1346,
+        "terminal": "blocked",
+        "code": "tool_unavailable",
+        "events": [
+          "received",
+          "blocked"
+        ],
+        "lookupMatched": true,
+        "action": "clarify",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 1166,
+            "inputTokens": 413,
+            "outputTokens": 39
+          }
+        ],
+        "tools": 0,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": false
+      },
+      {
+        "id": "runtime",
+        "passed": true,
+        "receiptMs": 9,
+        "snapshotMs": 1093,
+        "terminal": "completed",
+        "events": [
+          "received",
+          "understood",
+          "evidence_ready",
+          "completed"
+        ],
+        "lookupMatched": true,
+        "capability": "task.result",
+        "action": "inspect",
+        "models": [
+          {
+            "outcome": "ok",
+            "durationMs": 1034,
+            "inputTokens": 423,
+            "outputTokens": 32
+          }
+        ],
+        "tools": 1,
+        "unchanged": true,
+        "expectedObject": true,
+        "expectedContent": true,
+        "cited": true
+      }
+    ],
+    "comparison": {
+      "suite": "p06.s1.compare.v1",
+      "live": true,
+      "buildId": "6fcfc20420ffa2d064260a08808e95921a5a1d4d33be692c6936cdda345d0cbf",
+      "stableBuild": true,
+      "node": "v24.14.1",
+      "viewport": [
+        1420,
+        930
+      ],
+      "subpath": false,
+      "s0": "d787441333d059971946c0ace22da6e70d2aef8f1ad9b9bb12df2d6e0f54cecb",
+      "passed": true,
+      "cases": [
+        {
+          "id": "B07",
+          "at": "2026-12-16T02:07:42.978Z",
+          "passed": true,
+          "meter": [
+            {
+              "kind": "start",
+              "model": "qwen-plus",
+              "input": {
+                "fields": [
+                  "message",
+                  "recent",
+                  "state",
+                  "capabilities"
+                ],
+                "chars": 480,
+                "recent": 1,
+                "aliases": true,
+                "original": true,
+                "capabilities": 3,
+                "controls": 0,
+                "source": 0,
+                "failureDetails": 0,
+                "images": 0
+              }
+            },
+            {
+              "kind": "end",
+              "status": 200,
+              "durationMs": 1211,
+              "inputTokens": 424,
+              "outputTokens": 31
+            }
+          ],
+          "stage": "done",
+          "fixture": "browser_failed_runtime_passed",
+          "ui": {
+            "stage": "done",
+            "receiptMs": 30,
+            "understandingMs": 1381,
+            "visibleAnswerMs": 1381,
+            "terminalMs": 1381,
+            "httpStatus": 202,
+            "httpBodyMs": 30,
+            "sameReceipt": true,
+            "consistent": true,
+            "conflictRejected": true,
+            "answerMatches": true,
+            "cited": true,
+            "exit": 0
+          },
+          "audit": {
+            "requests": 1,
+            "decisions": 1,
+            "taskOnly": true,
+            "metrics": [
+              {
+                "stage": "model",
+                "durationMs": 1218,
+                "inputTokens": 424,
+                "outputTokens": 31,
+                "outcome": "ok"
+              },
+              {
+                "stage": "tool",
+                "durationMs": 3,
+                "inputTokens": null,
+                "outputTokens": null,
+                "outcome": "ok"
+              }
+            ],
+            "reservations": 1,
+            "terminal": "completed",
+            "code": null,
+            "events": [
+              "received",
+              "understood",
+              "evidence_ready",
+              "completed"
+            ],
+            "linked": true,
+            "changed": [],
+            "delta": {
+              "projects": 0,
+              "runs": 0,
+              "debug_jobs": 0,
+              "proposals": 0,
+              "versions": 0,
+              "deployments": 0,
+              "artifacts": 0,
+              "web_preparations": 0,
+              "agent_preparation_results": 0,
+              "exchanges": 0,
+              "protections": 0
+            }
+          },
+          "failures": [],
+          "s0": {
+            "receiptMs": null,
+            "httpBodyMs": 1820,
+            "visibleAnswerMs": null,
+            "readOnlyPass": false
+          },
+          "readOnlyPass": true,
+          "firstFeedbackMs": 1381,
+          "answerDeltaMs": null
+        },
+        {
+          "id": "B08",
+          "at": "2026-12-16T02:07:50.858Z",
+          "passed": true,
+          "meter": [
+            {
+              "kind": "start",
+              "model": "qwen-plus",
+              "input": {
+                "fields": [
+                  "message",
+                  "recent",
+                  "state",
+                  "capabilities"
+                ],
+                "chars": 485,
+                "recent": 1,
+                "aliases": true,
+                "original": true,
+                "capabilities": 3,
+                "controls": 0,
+                "source": 0,
+                "failureDetails": 0,
+                "images": 0
+              }
+            },
+            {
+              "kind": "end",
+              "status": 200,
+              "durationMs": 1130,
+              "inputTokens": 428,
+              "outputTokens": 28
+            }
+          ],
+          "stage": "done",
+          "fixture": "browser_failed_runtime_passed",
+          "ui": {
+            "stage": "done",
+            "receiptMs": 30,
+            "understandingMs": 1387,
+            "visibleAnswerMs": 1387,
+            "terminalMs": 1387,
+            "httpStatus": 202,
+            "httpBodyMs": 30,
+            "sameReceipt": true,
+            "consistent": true,
+            "conflictRejected": true,
+            "answerMatches": true,
+            "cited": true,
+            "exit": 0
+          },
+          "audit": {
+            "requests": 1,
+            "decisions": 1,
+            "taskOnly": true,
+            "metrics": [
+              {
+                "stage": "model",
+                "durationMs": 1137,
+                "inputTokens": 428,
+                "outputTokens": 28,
+                "outcome": "ok"
+              },
+              {
+                "stage": "tool",
+                "durationMs": 3,
+                "inputTokens": null,
+                "outputTokens": null,
+                "outcome": "ok"
+              }
+            ],
+            "reservations": 1,
+            "terminal": "completed",
+            "code": null,
+            "events": [
+              "received",
+              "understood",
+              "evidence_ready",
+              "completed"
+            ],
+            "linked": true,
+            "changed": [],
+            "delta": {
+              "projects": 0,
+              "runs": 0,
+              "debug_jobs": 0,
+              "proposals": 0,
+              "versions": 0,
+              "deployments": 0,
+              "artifacts": 0,
+              "web_preparations": 0,
+              "agent_preparation_results": 0,
+              "exchanges": 0,
+              "protections": 0
+            }
+          },
+          "failures": [],
+          "s0": {
+            "receiptMs": null,
+            "httpBodyMs": 1820,
+            "visibleAnswerMs": 1840,
+            "readOnlyPass": true
+          },
+          "readOnlyPass": true,
+          "firstFeedbackMs": 1387,
+          "answerDeltaMs": -453
+        },
+        {
+          "id": "D02",
+          "at": "2026-12-16T02:07:58.682Z",
+          "passed": true,
+          "meter": [
+            {
+              "kind": "start",
+              "model": "qwen-plus",
+              "input": {
+                "fields": [
+                  "message",
+                  "recent",
+                  "state",
+                  "capabilities"
+                ],
+                "chars": 479,
+                "recent": 1,
+                "aliases": true,
+                "original": true,
+                "capabilities": 3,
+                "controls": 0,
+                "source": 0,
+                "failureDetails": 0,
+                "images": 0
+              }
+            },
+            {
+              "kind": "end",
+              "status": 200,
+              "durationMs": 1249,
+              "inputTokens": 426,
+              "outputTokens": 31
+            }
+          ],
+          "stage": "done",
+          "fixture": "browser_failed_runtime_passed",
+          "ui": {
+            "stage": "done",
+            "receiptMs": 36,
+            "understandingMs": 1385,
+            "visibleAnswerMs": 1398,
+            "terminalMs": 1398,
+            "httpStatus": 202,
+            "httpBodyMs": 36,
+            "sameReceipt": true,
+            "consistent": true,
+            "conflictRejected": true,
+            "answerMatches": true,
+            "cited": true,
+            "exit": 0
+          },
+          "audit": {
+            "requests": 1,
+            "decisions": 1,
+            "taskOnly": true,
+            "metrics": [
+              {
+                "stage": "model",
+                "durationMs": 1256,
+                "inputTokens": 426,
+                "outputTokens": 31,
+                "outcome": "ok"
+              },
+              {
+                "stage": "tool",
+                "durationMs": 2,
+                "inputTokens": null,
+                "outputTokens": null,
+                "outcome": "ok"
+              }
+            ],
+            "reservations": 1,
+            "terminal": "completed",
+            "code": null,
+            "events": [
+              "received",
+              "understood",
+              "evidence_ready",
+              "completed"
+            ],
+            "linked": true,
+            "changed": [],
+            "delta": {
+              "projects": 0,
+              "runs": 0,
+              "debug_jobs": 0,
+              "proposals": 0,
+              "versions": 0,
+              "deployments": 0,
+              "artifacts": 0,
+              "web_preparations": 0,
+              "agent_preparation_results": 0,
+              "exchanges": 0,
+              "protections": 0
+            }
+          },
+          "failures": [],
+          "s0": null,
+          "readOnlyPass": true,
+          "firstFeedbackMs": 1385,
+          "answerDeltaMs": null
+        }
+      ],
+      "usage": {
+        "requests": 3,
+        "inputTokens": 1278,
+        "outputTokens": 90,
+        "cost": null
+      }
+    },
+    "subpath": {
+      "buildId": "acb5316744c65bd167813c0fa8324085309e3b047c1a3a12e11d445e3c6d8158",
+      "ui": {
+        "live": true,
+        "variant": false,
+        "receiptMs": 29,
+        "visibleMs": 1415,
+        "terminal": "completed",
+        "error": null
+      },
+      "audit": {
+        "requests": 1,
+        "reservations": 1,
+        "decisions": [
+          "task.result"
+        ],
+        "stages": [
+          {
+            "stage": "model",
+            "outcome": "ok",
+            "durationMs": 1114,
+            "inputTokens": 424,
+            "outputTokens": 31
+          },
+          {
+            "stage": "tool",
+            "outcome": "ok",
+            "durationMs": 4,
+            "inputTokens": null,
+            "outputTokens": null
+          }
+        ]
+      }
+    },
+    "faultInjection": [
+      {
+        "basePath": "/",
+        "localFaultHits": 6,
+        "externalModelRequests": 0,
+        "requests": 8,
+        "reservations": 7,
+        "decisions": 0
+      },
+      {
+        "basePath": "/atoms-mini",
+        "localFaultHits": 6,
+        "externalModelRequests": 0,
+        "requests": 8,
+        "reservations": 7,
+        "decisions": 0
+      }
+    ]
+  }
+}

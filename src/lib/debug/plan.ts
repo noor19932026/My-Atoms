@@ -6,18 +6,19 @@ import { paths } from "../insights/paths";
 import { digest } from "../store";
 import { failedAttempts } from "./memory";
 import { repeatsPlan } from "./intent";
-import { countTargetIssue } from "./targets";
+import { alias, countTargetIssue, layoutIssue, layoutRef } from "./targets";
+import { visualRequest } from "./visual-request";
 import { toolGuide, type Workbench } from "./workbench";
 import { completeControlSequence, completeMotionLifecycle } from "./control-sequence";
 import type { Project } from "../types";
-import type { Action, Check, DebugEvidence, DebugJob, DebugPlan } from "./types";
+import type { Action, Check, DebugEvidence, DebugJob, DebugPlan, Observation } from "./types";
 
 const unsafe = /[\u0000-\u001f\u007f<>]|(?:https?|file|javascript|data|blob):|(?:^|[\s;])(?:eval|fetch|require|exec|import|function)\s*\(|(?:document|window|process|globalThis)\s*\.|=>|\[\s*(?:凭据|已隐藏|地址)\s*\]/i;
 const safe = (limit: number) => z.string().trim().min(1).max(limit)
   .refine(v => !unsafe.test(v) && clean(v) === v);
 const key = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/);
 const target = safe(90).refine(v => v.startsWith("@")
-  ? /^@(?:canvas|page|output|list|row|status|(?:button|input):[1-9][0-9]?)$/.test(v)
+  ? alias.test(v) || layoutRef.test(v)
   : !/^(?:[.#]|\[)|(?:css|xpath|text)=|\/\/|[{}]|密码|口令|密钥|password|cookie|token/i.test(v));
 const rawPlan = z.object({
   goal: safe(240),
@@ -30,7 +31,7 @@ const rawPlan = z.object({
   checks: z.array(z.object({
     id: key, title: safe(100), target,
     assert: z.enum(["changed", "stable", "progress", "equals", "contains", "visible", "hidden",
-      "count", "grid", "motion", "direction", "restarted", "persisted", "absent", "noError"]),
+      "count", "grid", "layout", "motion", "direction", "restarted", "persisted", "absent", "noError"]),
     from: key.optional(), expected: safe(120).optional(), required: z.boolean(),
     role: z.enum(["goal", "regression"]), after: z.number().int().positive(),
   }).strict()).min(1).max(6),
@@ -58,6 +59,7 @@ export function validGrid(value?: string) {
 
 function validateAction(step: Action) {
   const { action, target, value, ms } = step;
+  if (target && layoutRef.test(target)) reject("结构引用不能执行操作");
   if ((action === "wait") !== (ms !== undefined) || (action === "observe") !== !!step.as ||
       (action === "reload" || action === "wait") === !!target) reject("操作对象或采样条件无效");
   if (action === "press") {
@@ -83,7 +85,7 @@ export function validatePlan(raw: unknown): DebugPlan {
   if (!input.success) {
     const field = input.error.issues[0].path.filter(p => typeof p === "number" || /^[a-z]+$/i.test(p)).join(".");
     const reason = field.endsWith(".target")
-      ? "检查目标无法匹配。使用实际控件文字或受支持的页面对象，布局检查使用 grid 和 @page"
+      ? "检查目标无法匹配。使用实际控件文字或受支持的页面对象，布局检查使用 layout"
       : "计划包含不支持的步骤或缺少检查条件";
     reject(reason + (field ? "（" + field + "）" : ""));
   }
@@ -101,9 +103,9 @@ export function validatePlan(raw: unknown): DebugPlan {
   }
   if (wait > 15000) reject("等待时间过长");
   const ids = new Set<string>();
-  const expected = new Set(["equals", "contains", "grid", "count", "direction", "persisted", "absent"]);
+  const expected = new Set(["equals", "contains", "grid", "layout", "count", "direction", "persisted", "absent"]);
   for (const rule of checks) {
-    const issue = countTargetIssue(rule);
+    const issue = countTargetIssue(rule) || layoutIssue(rule);
     if (issue) reject(issue);
     // 同一时刻的观测必须可同时满足。不同场景要先执行各自的操作，不能让候选实现互斥结果。
     for (const other of checks) {
@@ -187,15 +189,34 @@ export function preservesBaseline(plan: DebugPlan, revised: DebugPlan, disputed:
     r.after === c.after && r.from === c.from && r.expected === c.expected && r.required));
 }
 
+// 没有定位到布局目标时允许改定位，不允许改指标、动作、时机或已验证目标。
+export function layoutGaps(plan: DebugPlan, rows: Observation[]) {
+  return plan.checks.filter(c => rows.some(row => row.id === c.id &&
+    ((c.assert === "layout" || c.assert === "grid") && row.status === "needs_review" ||
+      c.assert === "visible" && c.role === "regression" && c.target.startsWith("@") &&
+      (row.status === "failed" || row.status === "needs_review"))));
+}
+
+export function retargetsLayout(plan: DebugPlan, revised: DebugPlan, gaps: Check[]) {
+  return preservesBaseline(plan, revised, gaps) && revised.checks.length === plan.checks.length &&
+    plan.checks.every(c => revised.checks.some(r =>
+      r.id === c.id && r.role === c.role && r.assert === c.assert && r.expected === c.expected &&
+      r.from === c.from && r.after === c.after && r.required && (c.target === r.target ||
+        (gaps.includes(c) && c.target !== "@page" && r.target !== "@page"))));
+}
+
 export const interactionGuide = [
   "每个场景必须写出完整动作序列。两次不同输入要分别填值和执行，再分别核对各自的 after。若验证某操作能恢复状态，必须实际触发该操作，再观察恢复后的结果。不能给同一步安排互相矛盾的结果。",
   '示意结构 {"goal":"用户想看到的结果","viewport":"desktop","steps":[{"action":"click","target":"控件名称"}],"checks":[{"id":"goal1","title":"结果核对","assert":"contains","target":"@page","expected":"预期文字","required":true,"role":"goal","after":1}]}。可选项不用则省略，不写 null。id、as 和 from 用英文字母开头的短标识。不能验证时返回 {"clarify":true}。',
   "预期来自用户或明确的已确认目标，不能照抄待修代码的错误行为。目标必须覆盖用户指出的实际结果，不得只检查按钮状态或页面存在。不要假设不存在的步骤。保留项用 regression，全为必检。after 从1开始，表示在完成第几步后立刻检查。不要自行添加 noError，系统会补。",
-  "target 只能使用当前页面唯一的精确可见文字、可访问名称或 @input:1、@button:1（序号从1起）、@canvas、@status、@page、@list、@row、@output；不能用选择器、变量名、URL、坐标代替目标。输入值只能是无敏感信息的短测试值。不得涉及登录、上传、外发或真实业务记录。",
+  "target 只能使用当前页面唯一的精确可见文字、可访问名称或 @input:1、@button:1（序号从1起）、@canvas、@status、@page、@list、@row、@output 及下述布局目标。不能用选择器、变量名、URL、坐标代替目标。输入值只能是无敏感信息的短测试值。不得涉及登录、上传、外发或真实业务记录。",
   "click 需 target；fill 需 target 和字符串 value；press 需 target 和单键 value（如 ArrowUp、Enter）；tap 需 target，可加百分比 value 如 25,50；wait 只加 ms 整数50到6000；reload 仅 action；observe 需 target 和 as，记录触发前状态。不得传入其他参数。",
   "changed/stable 必须用 from 引用同一 target 的在先 observe.as；visible/hidden/progress/motion 无参数。equals/contains/count/direction 必须有字符串 expected。direction 期望 up/down/left/right/turn。只用稳定可核对的短测试值，勿用实际表单值。",
   "count 统计目标本身的匹配数，只用于实际重复的元素，如列表项 @row。禁止用 count 统计 @page 或用编号控件统计多个元素。grid 已同时实测可见单元格总数、行列和可选尺寸，含空白格，不要重复添加数量检查。",
-  "布局问题优先只用 grid。数据到单元格的映射和空白值由独立源码复核检查。不得将多个元素里的字拼成页面字符串、断言空白处显示原始值、把随机值或示例设为必检。保留项须在原版上成立，用户要修复的缺陷应列为 goal。",
+  "所有应用的布局用 assert=layout。target 还能用唯一的 @main、@header、@footer、@nav、@title（h1）、@image、@form、@dialog 或 @ref:加预览结构引用（如 @ref:e12345678，仅限布局）。优先语义目标。expected 是以下测量项按空格连接的字符串，仅填有依据的要求。",
+  "元素示例 size=320x240 centerX inView。可用 width=320 height=240 x=12 y=20 fontSize=16（整数 CSS 像素），centerX/centerY 相对视口居中，inView 完整在视口内，uncovered 采样无遮挡。按用户指定目标尺寸，不照抄示例或首屏视口尺寸。画布显示尺寸用 @canvas。整页无横向溢出用 @page 的 fitX，无纵向溢出用 fitY，两者都要求用 fitX fitY，长页允许滚动。局部 fitX/fitY 检查该容器内部。",
+  "直接可见子项横排用父容器的 row=3（2至32项），可附加 rowCenter（整组相对父容器居中）、equalWidth、equalGap 或 gap=12。grid 只用于重复单元格，不能检查单元素。contains/equals 只核对实际文案或数值，visible 只代表存在可见布局盒。禁用态和启动、暂停、弹窗遮罩可能符合设计，必要时先实际点击进入目标状态再核对遮挡，不能假定遮罩应删除。@dialog 只匹配 dialog 标签或 role=dialog，普通遮罩用实际入口按钮原文核对可见性。保留项不能凭空要求新增标签。",
+  "数据到单元格的映射和空白值由独立源码复核检查。不得将多个元素里的字拼成页面字符串、断言空白处显示原始值、把随机值或示例设为必检。保留项须在原版上成立，用户要修复的缺陷应列为 goal。",
   "运动问题用 motion。未指定方向的键盘转向应在启动并检查 @canvas 的 motion 后，执行 {action:\"press\",target:\"@page\",value:\"ArrowTurn\"}，此步只设一个 @canvas 的 direction 检查，expected 必填 turn，由浏览器按已有轨迹选择垂直方向。明确指定按键和方向时保留用户指定的按键与方向。持续读数变化用 progress。停止用 observe 后 wait 再 stable。",
   "goal 只核实原故障。用户要求保留的操作与后续功能必须单独列为 role=regression 且 required=true。motion、direction、progress 已会主动连续采样，无需 from。若要保持暂停或停止，先确认运动或读数持续变化，再点停止，再 observe，再 wait 至少 500ms 后核对 stable。",
   "按应用实际运行顺序设计保留项。只有先点击暂停才可点击继续，也不要假设界面出现源码没有的按钮名称。需要重开时使用该状态下对应的原始按钮文案。所有用到的点击目标都应能从界面路径核对。",
@@ -284,6 +305,24 @@ export function normalizeSuggestion(input: unknown, prompt = "", source = "") {
   return parsed.data;
 }
 
+export function verifyVisualGoal(plan: DebugPlan, prompt: string) {
+  const visual = visualRequest(prompt);
+  const request = visual?.request ?? prompt;
+  if (/(?:页面|整页|首屏)(?:不要|不应有|没有|无|不能有|不出现|不显示)滚动条/.test(request) &&
+      !plan.checks.some(c => c.assert === "layout" && c.target === "@page" &&
+        c.expected?.split(" ").includes("fitX") && c.expected.split(" ").includes("fitY")))
+    reject("用户要求整页无滚动条，请实测 @page 的 layout，expected 为 fitX fitY");
+  if (!visual?.size) return;
+  const [width, height] = visual.size.split("x");
+  if (plan.viewport !== visual.viewport || !plan.checks.some(c => {
+    if (c.assert !== "layout" || c.role !== "goal") return false;
+    const terms = c.expected?.split(" ") ?? [];
+    if (visual.selected === "画布" && c.target !== "@canvas" && !layoutRef.test(c.target)) return false;
+    return terms.includes("size=" + visual.size) ||
+      (terms.includes("width=" + width) && terms.includes("height=" + height));
+  })) reject("请在选定视口使用 layout 测量选中对象的 CSS 尺寸 size=" + visual.size);
+}
+
 export function verifySuggestion(raw: unknown, prompt: string, data: boolean, source = "") {
   const suggestion = rawPlan.safeParse(normalizeSuggestion(raw, prompt, source));
   if (source && !data && suggestion.success && !/存储|持久化|数据库|保存后|刷新后/.test(prompt)) {
@@ -294,6 +333,8 @@ export function verifySuggestion(raw: unknown, prompt: string, data: boolean, so
     }
   }
   const plan = validatePlan(suggestion.success ? suggestion.data : raw);
+  verifyVisualGoal(plan, prompt);
+  prompt = visualRequest(prompt)?.request ?? prompt;
   const checks = plan.checks;
   const goals = checks.filter(c => c.role === "goal");
   if (!data && checks.some(c => c.assert === "persisted" || c.assert === "absent")) reject("该项目没有临时数据接口");
@@ -317,7 +358,8 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
     goal: previous.plan.goal, viewport: previous.plan.viewport, steps: previous.plan.steps, checks: previous.plan.checks,
   }, prompt, !version.spec.web, version.spec.web?.tsx);
   if (!llmEnabled()) throw new Error("模型未配置或已停用，不能规划调试步骤。");
-  const memory = projectContext(project, prompt);
+  const visual = visualRequest(clean(prompt));
+  const memory = projectContext(project, visual?.request ?? prompt);
   const interactions = paths(version.files, !!version.spec.web, (s, max) => clean(s).slice(0, max)).slice(0, 24);
   const source = version.spec.web?.tsx;
   const ui = source ? clean(source).slice(0, 20_000) : version.spec.collections.map(c => ({
@@ -327,7 +369,7 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
   try {
     const guidance = source
       ? '网格示例 {"goal":"按指定行列排列","viewport":"desktop","steps":[{"action":"wait","ms":200}],"checks":[{"id":"layout","title":"核对行列和尺寸","target":"@page","assert":"grid","expected":"2x3@600x240","required":true,"role":"goal","after":1}]}。示例值只说明格式，使用用户的实际行列和尺寸。' +
-        "纯浏览器可用的断言类型只有 motion、direction、progress、changed、stable、equals、contains、visible、hidden、count、grid。规则矩阵、棋盘或网格的行列与整体尺寸用 grid，target 固定为 @page，expected 为行数x列数，明确像素宽高时写成 行数x列数@宽x高，均用半角数字和小写 x。点击实际入口后检查，首屏已显示则先 wait 200ms。不要用 count 代替布局检查，也不要把示意内容当固定初始值。显示计分、结果文字或重开后的数值用 contains 或 equals。应用没有可查询的记录库。"
+        "纯浏览器可用的断言有 layout、motion、direction、progress、changed、stable、equals、contains、visible、hidden、count、grid。规则矩阵、棋盘或网格的行列与整体尺寸用 grid，target 固定为 @page，expected 为行数x列数，明确像素宽高时写成 行数x列数@宽x高，均用半角数字和小写 x。点击实际入口后检查，首屏已显示则先 wait 200ms。单个元素、画布显示尺寸和容器自适应用 layout，禁止把画布当 1x1 网格。不要用 count 代替布局检查，也不要把示意内容当固定初始值。显示计分、结果文字或重开后的数值用 contains 或 equals。应用没有可查询的记录库。"
       : [
         "这是内置数据应用，始终从空白总览开始。首个集合点击「新增第一条」加集合标签的按钮；其他集合先点击左侧集合标签，再点「+ 新增」加集合标签。按字段标签填写，点「保存」，等待 650ms 后读回。不得猜测 @button 和 @input 序号，因为切换视图后第一个输入框是搜索记录。",
         "只安排对真实操作结果的最小检查。结构属性、字段标识与是否必填不是页面文字，由独立代码检查，禁止猜测报错提示或把字段可见等同于必填。",
@@ -339,10 +381,13 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
       : "";
     for (;;) {
       raw = await chatJson({ system: [instructions, context && toolGuide, guidance, correction,
+        visual && "visual.scope 是截图中的原始位置和尺寸，仅帮助定位选中对象。只核实 feedback 中的要求。参考建议、当前视口大小和初始状态不能作为保留项。",
+        visual?.size && "单元素尺寸用 layout，expected 必须包含 size=" + visual.size +
+          "。以选中时的尺寸为基准，不能用本机重排后的大小重新换算。除非用户要求检查遮挡，否则不要添加 uncovered。能直接测量时不要返回 sourceOnly。",
         source && "能用真实动作验证的交互、运动或计算目标优先交互计划。必须按原问题选用 motion 等对应检查，无需额外编写程序。仅对于不适合交互脚本的页面外观、对比度等问题可先测量，再返回 { \"sourceOnly\": true } 交由源码诊断。不得用文字存在代替外观验证。"
-      ].filter(Boolean).join("\n"), user: JSON.stringify({ feedback: clean(prompt), memory, interactions, ui,
+      ].filter(Boolean).join("\n"), user: JSON.stringify({ feedback: clean(visual?.request ?? prompt), visual, memory, interactions, ui,
         css: version.spec.web && clean(version.spec.web.css).slice(0, 14000), rejectedPlan: rejected,
-        task: context?.task, files: context?.tools.index, preview: source ? context?.preview : undefined, tools: context?.tools.history,
+        task: context?.task, files: context?.tools.index, preview: context?.preview, tools: context?.tools.history,
         dataControls: !source ? version.spec.collections.map((c, i) => ({
           open: i ? [c.label, "+ 新增" + c.label] : ["新增第一条" + c.label],
           fields: c.fields.map(f => f.label), save: "保存", list: "@row",

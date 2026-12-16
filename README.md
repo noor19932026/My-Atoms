@@ -189,6 +189,7 @@ LLM_VISION_MODEL=qwen3-vl-plus
 | `ATOMS_REQUESTS_PER_MINUTE` | 仅针对非模型操作（如社区 Remix）的单作者每分钟上限，默认 30 |
 | `ATOMS_CONCURRENCY` | 可选的并行构建数上限，默认为 0，表示不限。保留同一项目的任务互斥 |
 | `ATOMS_DISABLE_DIAGNOSTICS=1` | 关闭工作台附加诊断和相应接口 |
+| `ATOMS_AGENT_READONLY=1` | 在有草稿的工作台显示[查上次任务](docs/p0-6-s1.md)入口。默认关闭。只核实已有记录，不启动开发或发布 |
 | `ATOMS_DISABLE_COMPARE=1` | 隐藏工作台对比入口并停用对比接口 |
 | `ATOMS_DISABLE_PROTECTION=1` | 关闭保护检查。已有规则的项目会阻止相关变更，规则不会自动解除 |
 | `ATOMS_DISABLE_DEBUG=1` | 停止新调试任务与修复提案确认，保留旧报告 |

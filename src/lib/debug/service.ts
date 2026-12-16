@@ -8,14 +8,15 @@ import { projectContext, currentDraft } from "../context/project";
 import { clean } from "../context/policy";
 import { reviewCandidate } from "../orchestrator";
 import { verifyRepair } from "../modules/verification";
-import { inspectPreview, runChecks, runDebugObservation } from "../qa/debug";
+import { horizontalRegression, inspectPreview, runChecks, runDebugObservation } from "../qa/debug";
 import { checkPaint, paintSummary } from "../qa/paint";
 import { workbench, viewFacts } from "./workbench";
 import { buildWeb, webFiles } from "../web/build";
 import { debugWeb, generationIssue, verifyCandidate } from "../web/engine";
 import { preferredPatch, WebFailure } from "../web/model";
-import { buildPlan, preservesBaseline, ungroundedPageChecks, validPlan } from "./plan";
+import { buildPlan, layoutGaps, preservesBaseline, retargetsLayout, ungroundedPageChecks, validPlan } from "./plan";
 import { repeatsPlan } from "./intent";
+import { visualRequest } from "./visual-request";
 import { candidateDiff, failedAttempts, repairInstruction } from "./memory";
 import { baselineDiagnosis, boundedEvidence, refineDiagnosis, normalizeDiagnosis } from "./diagnosis";
 import { reviewSourceFix, reviewUncovered } from "./source-review";
@@ -116,8 +117,8 @@ export function assess(plan: DebugPlan, checks: Observation[], baseline: boolean
   return failed ? "failed" : "passed";
 }
 
-function summary(plan: DebugPlan, checks: Observation[]) {
-  return plan.checks.filter(c => c.required && checks.some(o => o.id === c.id && o.status !== "passed"))
+function summary(plan: DebugPlan, checks: Observation[], status: "failed" | "needs_review" = "failed") {
+  return plan.checks.filter(c => c.required && checks.some(o => o.id === c.id && o.status === status))
     .map(c => c.title).join("、").slice(0, 140);
 }
 
@@ -196,7 +197,8 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     const input = { spec: version.spec, artifact: base, signal, timeoutMs: limits().check };
     const bench = isolated ? workbench(input, version.files) : undefined;
     if (bench) status("reproducing", "正在打开当前版本，核对首屏、布局与运行记录。");
-    const first = bench && await inspectPreview(input);
+    const visual = visualRequest(job.prompt);
+    const first = bench && await inspectPreview({ ...input, viewport: visual?.viewport });
     const context = bench && { tools: bench, task: job.task, preview: first && viewFacts(first), reserve() {
       status("planning", "已取得新的项目证据，正在选择下一步检查。", "replan");
       return true;
@@ -279,7 +281,35 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       }
     }
     let reviewPreservation = false;
-    if (isolated && mode === "repair" && plan && job.baseline && initial === "failed" &&
+    if (isolated && mode === "repair" && plan && job.baseline && deadline - Date.now() > 65000) {
+      const gaps = layoutGaps(plan, job.baseline);
+      if (gaps.some(c => c.assert !== "grid" && c.target !== "@page")) {
+        status("planning", "布局对象无法可靠定位，正在核对目标并重测原稿。", "replan");
+        try {
+          const revised = await tools.plan(project, job.prompt, previous, signal, projectFacts, {
+            plan, baseline: job.baseline,
+            reason: "只修正未定位布局项 " + gaps.map(c => c.id).join("、") +
+              " 的 target。使用同一对象唯一的语义目标或预览引用。保持 id、指标、步骤、视口和其他检查不变。",
+          }, context);
+          if (revised.digest !== plan.digest && retargetsLayout(plan, revised, gaps)) {
+            const retry = await observe(revised, version.spec, base);
+            const resolved = gaps.some(c => retry.checks.some(r => r.id === c.id &&
+              (r.status === "passed" || (c.role === "goal" && r.status === "failed"))));
+            if (resolved && layoutGaps(revised, retry.checks).length < gaps.length) {
+              plan = job.plan = revised;
+              job.baseline = retry.checks;
+              observed = retry.evidence;
+              initial = assess(plan, retry.checks, true);
+            }
+          }
+        } catch { signal.throwIfAborted(); }
+      }
+    }
+    if (isolated && mode === "repair" && plan && job.baseline &&
+        plan.steps[0].action === "wait" && layoutGaps(plan, job.baseline).some(c => c.assert === "visible" && c.after === 1)) {
+      return finish("needs_review", "原稿首屏无法确认要保留的控件，未按猜测的页面结构修改草稿。");
+    }
+    if (isolated && mode === "repair" && plan && job.baseline &&
         deadline - Date.now() > 65000) {
       const disputed = ungroundedPageChecks(plan, job.baseline, [job.prompt, previous?.prompt ?? ""]);
       if (disputed.length) {
@@ -292,7 +322,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
           }, context);
           if (revised.digest !== plan.digest && preservesBaseline(plan, revised, disputed)) {
             const retry = await observe(revised, version.spec, base);
-            if (assess(revised, retry.checks, true) === "failed" && revised.checks.every(c =>
+            if (assess(revised, retry.checks, true) === initial && revised.checks.every(c =>
               c.role !== "regression" || retry.checks.some(row => row.id === c.id && row.status === "passed"))) {
               reviewPreservation = true;
               plan = job.plan = revised;
@@ -311,7 +341,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       ? await tools.recordReplay(version.spec, base, alternate.field, signal) : null;
     signal.throwIfAborted();
     const sourceFacts = (initial === "failed" || isolated) ? sourceObservations(version.files, observed) : [];
-    const investigation = { task: job.task, preview: context?.preview, toolResults: bench?.history,
+    const investigation = { task: job.task, preview: context?.preview, toolResults: bench?.history, visual,
       previousRequest: previous && clean(previous.prompt), priorAttempts: previous && failedAttempts(previous) };
     job.diagnosis = baselineDiagnosis(job.prompt,
       [...sourceFacts, ...projectFacts, ...(alternate?.evidence ?? []), ...(recordBefore?.evidence ?? []), ...observed],
@@ -319,7 +349,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     if (tools.diagnose && llmEnabled()) {
       status("reproducing", "正在结合运行记录和对应版本源码定位故障。", "diagnosis");
       try {
-        job.diagnosis = await tools.diagnose(job.diagnosis, version.files, job.prompt, signal,
+        job.diagnosis = await tools.diagnose(job.diagnosis, version.files, visual?.request ?? job.prompt, signal,
           investigation);
       } catch { signal.throwIfAborted(); }
     }
@@ -355,6 +385,11 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     if (mode === "reproduce" || limits().reproduceOnly)
       return finish("needs_review", alternateFailed ? "独立检查已复现部分故障。仅复现模式未修改草稿。" : "已复现目标故障。本次仅复现，未生成修改。");
     if (sourceOnly) delete job.diagnosis.next;
+    const primary = visual?.viewport ?? "desktop";
+    const secondary = primary === "mobile" ? "desktop" : "mobile";
+    const checkWidth = bench && (visual?.size || plan?.checks.some(c => c.assert === "layout" || c.assert === "grid")) &&
+      !/允许横向滚动|允许左右滚动|需要水平滚动|横向溢出允许/.test(visual?.request ?? job.prompt);
+    const otherBase = checkWidth ? await inspectPreview({ ...input, viewport: secondary }) : undefined;
     const seen = new Set(previous?.plan?.digest === plan?.digest
       ? previous?.attempts.map(a => a.digest).filter(Boolean) : []);
     const cause = sourceOnly ? missing : plan && job.baseline ? summary(plan, job.baseline) : "独立检查发现目标异常";
@@ -362,7 +397,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     const locations = job.diagnosis.evidence.flatMap(e => e.source === "source" && e.location ? [e.location.file] : []);
     let format: "literal" | "line" | undefined = project.spec.web?.tsx.includes("\n") && locations.length &&
       locations.every(f => f.endsWith(".tsx")) && !repairRange(project.spec.web.tsx, sourceFacts) ? "line" : undefined;
-    if (project.spec.web?.css && plan?.checks.some(c => c.assert === "grid" && c.role === "goal"))
+    if (project.spec.web?.css && plan?.checks.some(c => ["grid","layout"].includes(c.assert) && c.role === "goal"))
       format = "literal";
     let repeated = 0;
     // 只停止无进展的尝试。一个新假设可以继续验证，不按模型调用次数截断。
@@ -372,8 +407,17 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       const last = job.attempts.at(-1);
       if (last) {
         const fingerprint = JSON.stringify([last.result.replace(/。下一轮请.*$/, ""), last.checks.map(c => [c.id, c.status, c.actual])]);
-        if (failures.has(fingerprint))
+        if (failures.has(fingerprint)) {
+          if (plan && job.baseline && last.checks.length) {
+            const disputed = ungroundedPageChecks(plan, job.baseline, [job.prompt, previous?.prompt ?? ""]);
+            const gaps = layoutGaps(plan, last.checks);
+            const unresolved = [...gaps, ...disputed.filter(c => last.checks.some(o => o.id === c.id && o.status === "failed"))];
+            if (unresolved.length)
+              return finish("needs_review", "复核发现以下检查缺少可靠依据，已停止自动修改并保留草稿。" +
+                unresolved.map(c => c.title).join("、"));
+          }
           return finish("failed", "不同尝试出现相同失败，已停止重复修改。草稿未变。");
+        }
         failures.add(fingerprint);
       }
       const instruction = repairInstruction({ ...job, attempts: [...(previous?.attempts ?? []), ...job.attempts] }, !!working) +
@@ -438,10 +482,20 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         if (!diff.changes.length || diff.conflicts?.length)
           throw new DebugError(409, "候选没有有效差异或与保护规则冲突，已保留原稿。");
         const previewInput = { ...input, artifact, spec };
-        const current = bench && await inspectPreview(previewInput);
+        const [current, other] = await Promise.all([
+          bench && inspectPreview({ ...previewInput, viewport: primary }),
+          otherBase && inspectPreview({ ...previewInput, viewport: secondary }),
+        ]);
         signal.throwIfAborted();
         const measured = bench && await bench.recheck(previewInput);
         const runtime = current?.evidence ?? [];
+        // 同一首屏新增的文档横向溢出需要修复。长页面纵向滚动只在明确要求时核对。
+        if (measured && current && other && otherBase) {
+          measured.evidence.push(...other.evidence);
+          for (const row of [horizontalRegression(primary, first, current), horizontalRegression(secondary, otherBase, other)]) {
+            if (row) measured.checks.push(row);
+          }
+        }
         if (measured && spec.web && version.spec.web && spec.web.css.startsWith(version.spec.web.css)) {
           const paint = await checkPaint(input, previewInput, job.prompt, styleProbe.open, signal);
           for (const row of paint) measured.evidence.push({ id: row.id, source: "browser", code: "preview.paint",
@@ -552,7 +606,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
             checkpoint(ticket, job);
             continue;
           }
-          attempt.result = "必检项无法核对：" + summary(plan, attempt.checks);
+          attempt.result = "必检项无法核对：" + summary(plan, attempt.checks, "needs_review");
           if (isolated && current?.ready &&
               !last?.result.startsWith("必检项无法核对")) {
             // 原版已有故障证据。保留原计划，重新检查差异，避免未测到就直接交付或要求用户重复描述。
@@ -573,7 +627,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
             attempt.result = "修改后无法核对原先的页面元素，未签发通过记录。";
             return finish("needs_review", attempt.result);
           }
-          if (isolated && (reviewPreservation || plan.checks.some(c => c.assert === "grid") ||
+          if (isolated && (reviewPreservation || plan.checks.some(c => c.assert === "grid" || c.assert === "layout") ||
               (job.task && job.task.goals.length > 1))) {
             status("checking", "正在逐项核对本次要求与保留功能。", "review");
             let review = await reviewUncovered(job, files, signal);

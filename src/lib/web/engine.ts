@@ -211,7 +211,11 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
             throw new WebOutputError("behavior", "样式复测未通过。" + paintSummary(paint));
           }
         }
-        verification = await checkDelivery({ spec: definition(web), files, artifact, task, prompt, signal, paint }, reserve, frozen);
+        verification = await checkDelivery({ spec: definition(web), files, artifact, task, prompt, signal, paint,
+          original: previous && (async () => ({
+            spec: definition(previous), artifact: original ??= await buildWeb(webFiles(previous)),
+          })),
+        }, reserve, frozen);
         if (paint?.length && verification.outcome !== "failed") {
           const partial = paint.some(r => r.status !== "passed");
           if (partial) verification.outcome = "partial";

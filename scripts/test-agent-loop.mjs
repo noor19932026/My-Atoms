@@ -16,6 +16,7 @@ const hook = registerHooks({ resolve(name, ctx, next) {
 } });
 const { creationIntent, iterationIntent } = await import("../src/lib/agent-intent.ts");
 const { candidateEvidence, groundedReview } = await import("../src/lib/debug/source-review.ts");
+const { checkDelivery } = await import("../src/lib/debug/delivery.ts");
 hook.deregister();
 
 const feedback = "原来应该是3行5列的座位表，0表示空白。结果全挤在第一行。请调整为3行5列，整个区域500×300px。";
@@ -67,6 +68,35 @@ for (const change of [{ viewport:"mobile" }, { steps:[{ action:"wait", ms:500 }]
 assert.equal(env.planner.ungroundedPageChecks(suspect, mismatch, ["保留编号 19287"]).length, 0);
 assert.equal(env.planner.ungroundedPageChecks(suspect, [{ id:invented.id, status:"passed" }], [feedback]).length, 0);
 console.log("PASS 原稿不存在的推测文字可复核，用户明确值、已通过项、操作、视口与尺寸不能削弱");
+const positional = (target, expected="width=500") => env.planner.validatePlan({ ...raw,
+  checks:[rule,{...rule,id:"placement",assert:"layout",target,expected,title:"区域宽度"}] });
+const oldLayout = positional("@ref:e123abcde");
+const gaps = env.planner.layoutGaps(oldLayout,[{id:"placement",status:"needs_review"}]);
+assert.equal(gaps.length,1);
+assert.ok(env.planner.retargetsLayout(oldLayout,positional("@main"),gaps));
+assert.ok(!env.planner.retargetsLayout(oldLayout,positional("@main","width=300"),gaps));
+assert.ok(!env.planner.retargetsLayout(oldLayout,plan,gaps));
+assert.ok(!env.planner.retargetsLayout(oldLayout,positional("@main"),[]));
+console.log("PASS 无法定位时允许重新定位同一测量项，保留指标、操作和其余检查");
+{
+  const plan = env.planner.validatePlan({ ...raw, checks: [{ ...rule, title:"主区域尺寸", target:"@main",
+    assert:"layout", expected:"width=432 centerX" }] });
+  const delivery = async width => {
+    const spec = {...sample.spec, web:{...sample.spec.web, css:"main{width:"+width+";margin:auto}"}};
+    const files = env.web.webFiles(spec.web);
+    return { spec, files, artifact:await env.web.buildWeb(files), prompt:"主区域宽度调至432px" };
+  };
+  const [original, clipped, responsive] = await Promise.all(["216px","432px","min(432px,100%)"].map(delivery));
+  const frozen = {plan};
+  const run = item => checkDelivery({...item, original:async()=>original},()=>false,frozen);
+  const broken = await run(clipped);
+  assert.equal(broken.outcome,"failed");
+  assert.match(broken.message,/手机.*横向溢出/);
+  const fixed = await run(responsive);
+  assert.equal(fixed.outcome,"checked",fixed.message);
+  assert.equal(frozen.plan.digest,plan.digest);
+  console.log("PASS 桌面宽度达标但手机溢出时拒绝交付，响应式修复后同计划通过");
+}
 for (const expected of ["0x5", "3x5@-1x1", "3x5<script>", "1x1000000"]) {
   assert.throws(() => env.planner.validatePlan({ ...raw, checks:[{ ...rule, expected }] }));
 }

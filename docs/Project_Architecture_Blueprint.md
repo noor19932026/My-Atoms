@@ -10,6 +10,8 @@
 
 ## 1. 现有调用关系
 
+自然语言入口、提案准备和调试任务的当前分支见 [P0-6 主 Agent 架构审查](p0-6-agent-audit.md)。拟议的决策循环和接口见 [P0-6 主 Agent 与自主任务执行架构设计方案](p0-6-agent.md)。下图聚焦核心扩展机制。
+
 项目使用 Next.js App Router、React、TypeScript、Node 24、SQLite 和 esbuild。浏览器通过项目接口提交命令，通过 SSE 获取任务事件。每个项目的预览记录和线上记录分别保存，工作台作者和访客使用不同会话。
 
 ```mermaid

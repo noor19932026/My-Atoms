@@ -7,6 +7,7 @@ import CodePane from "./CodePane";
 import PreviewPane from "./PreviewPane";
 import VisualCheck from "./VisualCheck";
 import RuntimeService from "./RuntimeService";
+import RequestCard from "./agent/RequestCard";
 import DebugCard, { DebugMode } from "./debug/DebugCard";
 import { diagnosisQuestion } from "./debug/Diagnosis";
 import type { DebugEvidence } from "@/lib/debug/types";
@@ -52,6 +53,8 @@ export default function Workspace(props: {
   capabilities: { compare: boolean; diagnostics: boolean };
   initialDiagnostics: Diagnostic[];
   modelEnabled: boolean;
+  readOnlyAgent?: boolean;
+  allowReproduction?: boolean;
   initialEvents: RunEvent[];
   initialPreviewUrl: string | null;
 }) {
@@ -97,6 +100,8 @@ export default function Workspace(props: {
   const [menu, setMenu] = useState(false);
   const [focus, setFocus] = useState(false);
   const [reading, setReading] = useState(false);
+  const [checkingTask, setCheckingTask] = useState(false);
+  const taskOpen = !!(props.readOnlyAgent && project.draftVersionId && checkingTask);
   const [runs, setRuns] = useState(props.initialRuns);
   const [projectMenu, setProjectMenu] = useState(false);
   const [activity, setActivity] = useState(false);
@@ -194,6 +199,17 @@ export default function Workspace(props: {
 
   const debug = useDebug(projectUrl, project.draftVersionId, refresh);
   const locked = busy || running || debug.busy;
+  const canReproduce = props.allowReproduction && props.modelEnabled && !!project.spec &&
+    !proposal && !questions.length && !locked && !debug.issue && !protection?.pending;
+  function prepareReproduction() {
+    if (!canReproduce || posting.current) return;
+    setCheckingTask(false);
+    setDiscuss(false);
+    setMode("reproduce");
+    setIssueId(undefined);
+    if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }
   const askingDiagnosis = !!debug.job?.diagnosis && debug.job.baseVersionId === project.draftVersionId &&
     draft.message === diagnosisQuestion && debugMode === "auto" && !manual;
   const canSend = (props.modelEnabled || askingDiagnosis) && !locked && !!draft.message && draft.message.length <= 4000 &&
@@ -569,7 +585,7 @@ export default function Workspace(props: {
   };
 
   return (
-    <div className={"ws" + (focus ? " focused" : "") + (web ? " web-workspace" : "") + (reading ? " reading-chat" : "") +
+    <div className={"ws" + (focus ? " focused" : "") + (web ? " web-workspace" : "") + (reading || taskOpen ? " reading-chat" : "") +
       (answering && !responding ? " answering" : "")}>
       <header className="ws-bar">
         <div className="ws-name">
@@ -600,6 +616,7 @@ export default function Workspace(props: {
               .map(([key, name, icon]) => <button className="tab" key={key} aria-pressed={tab === key}
               onClick={() => {
                 setReading(false);
+                if (window.matchMedia("(max-width: 820px)").matches) setCheckingTask(false);
                 setLocation(undefined);
                 if (key === "compare") compare();
                 else setTab(key);
@@ -624,7 +641,7 @@ export default function Workspace(props: {
       </header>
       <main className="ws-body">
         <section className="panel ws-left" aria-label="历史会话">
-          <div className="panel-body" ref={chatRef}>
+          <div className="panel-body" ref={chatRef} hidden={taskOpen}>
             <div className="chat" aria-live="polite">
               {messages.map((line, index) => {
                 const result = results.get(index);
@@ -740,7 +757,11 @@ export default function Workspace(props: {
               </div>}
             </div>
           </div>
-          <div className="composer">
+          {props.readOnlyAgent && project.draftVersionId && <RequestCard
+            key={project.draftVersionId} projectId={project.id} versionId={project.draftVersionId}
+            reproduce={canReproduce ? prepareReproduction : undefined}
+            version={versionNumber(project.draftVersionId)} open={taskOpen} change={setCheckingTask}/>}
+          <div className="composer" hidden={taskOpen}>
             {!props.modelEnabled && <p className={feedbackStyles.offline} role="status">
               模型未启用。已有草稿和对话仍可查看，配置模型后刷新即可继续。
             </p>}
@@ -757,7 +778,8 @@ export default function Workspace(props: {
                 先讨论，草稿保持不变。只想听建议时，可以说“仅分析”。
               </small>}
               {debugMode !== "auto" && <small role="status">{proposal ? "请先应用或取消现有方案。" :
-                debugMode === "reproduce" ? "仅复现当前草稿，不生成修改。" : "结合源码与运行证据排查。自动检查覆盖不到的部分可试用后确认。"}</small>}
+                debugMode === "reproduce" ? "仅复现当前草稿，不生成修改。请核对输入，点击「发送」后才会开始。" :
+                  "结合源码与运行证据排查。自动检查覆盖不到的部分可试用后确认。"}</small>}
               <textarea ref={inputRef} disabled={!props.modelEnabled && !askingDiagnosis}
                 readOnly={!props.modelEnabled || responding && manual} value={input} onChange={e => setInput(e.target.value)}
                 placeholder={!props.modelEnabled ? "配置 AI 模型后可继续修改" : answering ? "逐题选择或补充想法，点击发送一起提交…" :

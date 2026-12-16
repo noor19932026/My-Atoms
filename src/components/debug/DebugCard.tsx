@@ -1,7 +1,7 @@
 "use client";
 
 import type { Action, DebugEvidence, DebugJob, Observation } from "@/lib/debug/types";
-import { countTargetIssue } from "@/lib/debug/targets";
+import { countTargetIssue, layoutIssue } from "@/lib/debug/targets";
 import { Diagnosis, EvidenceList } from "./Diagnosis";
 import { active, type Mode } from "./useDebug";
 import { MessageFooter } from "../MessageFooter";
@@ -63,6 +63,7 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
   const latest = replayed ?? last;
   const goals = job.plan?.checks || [];
   const invalidCount = goals.some(countTargetIssue);
+  const invalidLayout = goals.some(layoutIssue);
   const missing = goals.filter(c => !latest?.checks.some(v => v.id === c.id && v.status === "passed"));
   const comparison = !!latest?.checks.length;
   const noProposal = current && !running && !pending && !applied && job.status !== "superseded";
@@ -78,7 +79,9 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
     <p className={styles.goal}>{job.prompt}</p>
     {current && note && !pending && <p>{note}</p>}
     {!current && <p>报告仅适用于当时的版本。</p>}
-    {noProposal && <p className={styles.notice}>草稿未变。{invalidCount
+    {noProposal && <p className={styles.notice}>草稿未变。{invalidLayout
+      ? "旧检查未能正确测量布局。继续修复时会重新制定检查计划。"
+      : invalidCount
       ? "旧检查选错了计数对象，数量结果无效。" + (replay ? "模型可用时可重新制定检查计划。" : "点击「继续修复」并发送，系统会重新制定检查计划。")
       : !replay && "可直接在对话里补充看到的现象或期望效果。"}</p>}
     {current && pending && <p>{matched ? "可在下方预览修改，确认后才会更新草稿。" :
@@ -100,6 +103,7 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
       </summary>
       {replayed && <p>最后一轮与第 {replayed.round} 轮代码相同，以下为第 {replayed.round} 轮实测结果。</p>}
       {goals.map(check => {
+        if (layoutIssue(check)) return <p key={check.id}>{check.title} · 布局检查无效，需重新测量</p>;
         if (countTargetIssue(check)) return <p key={check.id}>{check.title} · 计数对象无效，需重新检查</p>;
         const before = job.baseline?.find(o => o.id === check.id);
         const after = latest?.checks.find(o => o.id === check.id);
@@ -133,7 +137,7 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
     <footer>
       {running && <button type="button" disabled={cancelling} onClick={cancel}>{cancelling ? "取消中…" : "取消调试"}</button>}
       {noProposal && (replay ?
-        job.plan && !invalidCount && job.status !== "cancelled" && <button type="button" disabled={blocked} onClick={replay}>仅复现原计划</button> :
+        job.plan && !invalidCount && !invalidLayout && job.status !== "cancelled" && <button type="button" disabled={blocked} onClick={replay}>仅复现原计划</button> :
         <button type="button" disabled={blocked} onClick={() => resume("repair")}>继续修复</button>)}
       {current && pending && !matched &&
         <button type="button" onClick={sync}>重新同步</button>}

@@ -1,0 +1,68 @@
+.entry, .panel > header, .panel > header strong, .actions, .actions span, .status, .options {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.entry {
+  align-self: flex-start;
+  margin: 2px 12px 1px 17px;
+  padding: 5px 7px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 9px;
+  color: #405491;
+}
+.entry span, .status span {
+  font-size: 11px;
+  color: #426367;
+  border-radius: 6px;
+  background: #e4efed;
+  padding: 1px 6px;
+}
+.entry:hover { background: var(--accent-soft); color: #314ccd; }
+.panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  padding: 0 7px 0 13px;
+}
+.panel > header {
+  padding: 10px 6px;
+  border-bottom: 1px solid var(--line-2);
+  justify-content: space-between;
+  color: #323952;
+}
+.panel > header button { min-height: 30px; }
+.feed { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 18px 6px; }
+.feed p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; line-height: 1.75; }
+.intro { display: grid; gap: 8px; padding: 6px 2px; }
+.intro p { color: var(--muted); font-size: 13px; }
+.reply { display: grid; gap: 10px; justify-items: start; margin-top: 16px; overflow-wrap: anywhere; }
+.status { font-size: 13px; color: #334bb8; }
+.reply[role=alert] .status { color: var(--amber); }
+.sources { min-width: 0; max-width: 100%; color: var(--muted); font-size: 12px; }
+.sources summary { padding: 5px 0; color: #405491; }
+.sources summary:hover { color: var(--accent); }
+.sources span { display: block; margin: 4px 0; overflow-wrap: anywhere; }
+.options { flex-wrap: wrap; }
+.options button { padding: 5px 8px; text-align: left; border: 1px solid var(--line-2); border-radius: 9px; background: white; font-size: 13px; }
+.options button:hover { color: var(--accent); }
+.compose { flex: none; padding: 12px; border-radius: 20px; border: 1px solid #dcdee5; background: white; box-shadow: var(--shadow); }
+.compose:focus-within { border-color: #9daafa; }
+.compose textarea { resize: none; width: 100%; padding: 0 3px; border: 0; outline: none; line-height: 1.6; }
+.compose small { color: var(--red); }
+.actions { justify-content: space-between; flex-wrap: wrap; min-height: 30px; }
+.actions span { font-size: 12px; color: #466066; gap: 4px; }
+.actions button { border-radius: 16px; }
+@media (max-width: 820px) {
+  .entry { margin: 0 4px; }
+  .panel { padding: 0; }
+  .compose { padding: 9px; border-radius: 15px; }
+}
+@media (max-height: 550px) {
+  .entry { padding-block: 2px; }
+  .panel > header { padding-block: 2px; }
+  .compose textarea { height: 42px; }
+}

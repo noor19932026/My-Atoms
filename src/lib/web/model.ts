@@ -1,6 +1,7 @@
 import { chatJson, chatText } from "../llm";
 import type { ProjectContext } from "../context/project";
 import type { RepairRange } from "../debug/repair-scope";
+import { visualRequest } from "../debug/visual-request";
 import { memoryPolicy } from "../context/policy";
 import type { WebContent, WebKind } from "./types";
 import { cssProblem } from "./css-patch";
@@ -366,11 +367,18 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
     ? "\n按真实的 390px 视口验收。固定像素宽的容器请同时覆盖 width 和 min-width，前者改用流式宽度，后者允许收缩到 0。若这两项写在行内，覆盖它们的每一条声明都必须带 !important。用 max-width 单独保留桌面上限。按用户要求在窄屏改变排列方向，控制子项宽度。"
     : "";
   const feedback = request.feedback ?? prompt;
+  const visual = visualRequest(feedback);
+  const resize = visual?.size && !behaviorIntent(visual.request).required &&
+    changeClauses(visual.request).every(part => /太小|太大|放大|缩小|尺寸|大小|倍|像素|px|居中|首屏|滚动条|适配/.test(part) &&
+      !/增加|添加|新增|删除|移除|点击|按键|速度|绘制|计算|保存|功能|交互|文案|逻辑/.test(part));
+  const sizing = resize ? "\n本轮选中元素的 CSS 目标尺寸为 " + visual.size +
+    "。保持绘制坐标和事件。先检查 body 与 #root。平台在 body 内插入 #root，默认 min-height:100dvh。" +
+    "若 body 用 flex 居中而 #root 未指定宽度，它可能缩到内容的最小宽度。应给 #root 明确 width:100% 和 min-width:0，按内边距修正最小高度。沿祖先链设置可收缩的宽度，目标容器用百分比宽度和像素上限，居中时使用自动水平外边距；等比容器随可用宽度缩放。不要在窄屏固定桌面像素宽高。只按用户原话设定目标，保留开始和暂停等状态。" : "";
   const surface = !!request.styleProbe && !previous?.tsx.includes("<canvas") && cosmeticEdit(feedback, request.task?.presentation);
-  if (previous && !(kind === "game" && gameAudioIntent(feedback).change) && (surface || (!request.diagnosticRepair && stylesOnly(prompt)))) {
+  if (previous && !(kind === "game" && gameAudioIntent(feedback).change) && (resize || surface || (!request.diagnosticRepair && stylesOnly(prompt)))) {
     // 即使首次增量编译失败，也从原稿重新追加，禁止切回 JSX 或沿用失败样式。
     return { base: previous, byLine: false, styleOnly: true,
-      system: styleProtocol + mobile + (surface ?
+      system: styleProtocol + sizing + mobile + (surface ?
         "本轮额外必填 open 字段。若目标在点击后才出现，必须给 open 数组，按顺序写出从初始界面到目标所需按钮的可见原文，最多三次点击。首屏可见填 []。不要用选择器作为按钮名。样式优先使用已有的简单类名或其组合，避免嵌套。用户表示背景太浅或看不清且没有指定色值时，选择与周围底色明暗对比至少 2.5 的实色，明显拉开与其他状态的区分。不要只稍微加深。外围边框用比内部填色明显更深的独立实线，和内部子项、外部背景都要能分辨，保持盒模型尺寸。" : "") +
         "若有 rejectedCss，请根据实测原因重新给出完整增量，不要沿用错误。\n" + boundaries + policy,
       user: JSON.stringify({ request: feedback, task: request.task, diagnostic: request.feedback ? prompt : undefined, memory, tsx: previous.tsx, css: previous.css, accent: previous.accent,

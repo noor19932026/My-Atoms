@@ -51,6 +51,30 @@ function db() {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS debug_active ON debug_jobs(pid) WHERE preparation IS NOT NULL;
     CREATE INDEX IF NOT EXISTS debug_history ON debug_jobs(pid,owner);
+    CREATE TABLE IF NOT EXISTS agent_requests (
+      actor TEXT NOT NULL, id TEXT NOT NULL, task_id TEXT UNIQUE NOT NULL,
+      pid TEXT NOT NULL REFERENCES projects(id), owner TEXT NOT NULL, base_version TEXT NOT NULL,
+      signature TEXT NOT NULL, received INTEGER NOT NULL, body TEXT NOT NULL, snapshot TEXT NOT NULL,
+      lease TEXT, expires INTEGER NOT NULL, deadline INTEGER NOT NULL, PRIMARY KEY(actor,id)
+    );
+    CREATE INDEX IF NOT EXISTS agent_history ON agent_requests(actor,pid,owner,base_version,received);
+    CREATE TABLE IF NOT EXISTS agent_events (
+      task_id TEXT NOT NULL REFERENCES agent_requests(task_id), seq INTEGER NOT NULL,
+      body TEXT NOT NULL, PRIMARY KEY(task_id,seq)
+    );
+    CREATE TABLE IF NOT EXISTS agent_records (
+      task_id TEXT NOT NULL REFERENCES agent_requests(task_id), kind TEXT NOT NULL,
+      id TEXT NOT NULL, body TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(task_id,kind,id)
+    );
+    CREATE TABLE IF NOT EXISTS agent_cancellations (
+      actor TEXT NOT NULL, id TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES agent_requests(task_id),
+      revision INTEGER NOT NULL, PRIMARY KEY(actor,id)
+    );
+    CREATE TABLE IF NOT EXISTS agent_preparation_results (
+      id TEXT PRIMARY KEY, pid TEXT NOT NULL REFERENCES projects(id), owner TEXT NOT NULL,
+      base_version TEXT NOT NULL, stage TEXT NOT NULL, at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS agent_prep_history ON agent_preparation_results(pid,owner,base_version,at);
     CREATE TABLE IF NOT EXISTS protections (
       pid TEXT PRIMARY KEY REFERENCES projects(id), revision INTEGER NOT NULL, rules TEXT NOT NULL, pending TEXT
     );
@@ -142,9 +166,9 @@ function migrateRunMetrics(sql: DatabaseSync) {
 }
 
 // 同步短事务中不等待网络、模型或编译。
-function transaction<T>(work: () => T): T {
+function transaction<T>(work: () => T, deferred = false): T {
   const sql = db();
-  sql.exec("BEGIN IMMEDIATE");
+  sql.exec(deferred ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
   try {
     const value = work();
     sql.exec("COMMIT");
@@ -153,6 +177,11 @@ function transaction<T>(work: () => T): T {
     sql.exec("ROLLBACK");
     throw error;
   }
+}
+
+// 同一快照内执行多条 SELECT，无需预先取得写锁。
+export function readTransaction<T>(work: (sql: DatabaseSync) => T): T {
+  return transaction(() => work(db()), true);
 }
 
 type Row = Record<string, unknown>;
@@ -397,8 +426,25 @@ export function debugTransaction<T>(work: (sql: DatabaseSync, acquire: typeof ac
   return transaction(() => work(db(), acquirePreparation, reserveInsideTransaction));
 }
 
+// 只读查证使用同一操作频率检查，既不占用开发名额，也不因开发名额满而被拒绝。
+export function agentTransaction<T>(work: (sql: DatabaseSync, admit: (owner: string) => string | null) => T): T {
+  return transaction(() => work(db(), owner => reserveInsideTransaction(owner, false, undefined, false)));
+}
+
 export function finishWebPreparation(id: string) {
   db().prepare("DELETE FROM web_preparations WHERE id=?").run(id);
+}
+
+// A proposal can stop before a Run or candidate exists. Store its stage only, never its
+// prompt, exception, project data or preparation lease. A late worker cannot replace newer history.
+export function recordPreparationResult(pid: string, owner: string, base: string, preparation: string,
+  stage: "prepare" | "review" | "save" | "unchanged") {
+  if (process.env.ATOMS_AGENT_READONLY !== "1") return;
+  const now = Date.now();
+  db().prepare(`INSERT INTO agent_preparation_results(id,pid,owner,base_version,stage,at)
+    SELECT ?,p.id,p.owner,?,?,? FROM projects p JOIN web_preparations w ON w.pid=p.id
+    WHERE p.id=? AND p.owner=? AND json_extract(p.body,'$.draftVersionId')=?
+      AND w.id=? AND w.expires>?`).run(uid("apr_"), base, stage, now, pid, owner, base, preparation, now);
 }
 
 // 模型调用仅记录时间与任务有效性，不按次数或频率拦截。非模型操作单独计数。
@@ -406,7 +452,7 @@ export function reserveRequest(owner: string, model: boolean, runningId?: string
   return transaction(() => reserveInsideTransaction(owner, model, runningId));
 }
 
-function reserveInsideTransaction(owner: string, model: boolean, runningId?: string): string | null {
+function reserveInsideTransaction(owner: string, model: boolean, runningId?: string, needsCapacity = true): string | null {
   const now = Date.now();
   const sql = db();
   sql.prepare("DELETE FROM requests WHERE ts < ?").run(now - 86_400_000);
@@ -420,7 +466,7 @@ function reserveInsideTransaction(owner: string, model: boolean, runningId?: str
   } else if (runningId) {
     const run = activeRun(runningId);
     if (!run || now - run.heartbeatAt >= leaseMs) return "任务已停止";
-  } else if (!model && atCapacity(now)) return "正在处理其他生成任务，请稍后重试";
+  } else if (!model && needsCapacity && atCapacity(now)) return "正在处理其他生成任务，请稍后重试";
   sql.prepare("INSERT INTO requests VALUES(?,?,?)").run(owner, now, Number(model));
   return null;
 }

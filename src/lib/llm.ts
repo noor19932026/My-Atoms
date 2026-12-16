@@ -10,7 +10,11 @@ type Stage = keyof typeof roles;
 export const modelRoles = [...new Set(Object.values(roles))];
 const stages = Object.keys(roles) as Stage[];
 type Env = Record<string, string | undefined>;
-type ChatRequest = { system: string; user: string; stage?: Stage; images?: string[]; signal?: AbortSignal };
+type ChatRequest = {
+  system: string; user: string; stage?: Stage; images?: string[]; signal?: AbortSignal;
+  onUsage?: (inputTokens: number | null, outputTokens: number | null) => void;
+};
+export class InvalidModelOutput extends Error {}
 
 function resolveConfig(env: Env, stage?: Stage) {
   const read = (name: string) => env[name]?.trim() ?? "";
@@ -152,9 +156,13 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
 
+  if (args.onUsage) {
+    const count = (n?: number) => n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : null;
+    args.onUsage(count(json.usage?.prompt_tokens), count(json.usage?.completion_tokens));
+  }
   const text = json.choices?.[0]?.message?.content;
-  if (!text || typeof text !== "string") throw new Error("模型返回为空");
-  if (json.choices?.[0]?.finish_reason === "length") throw new Error("模型输出超长");
+  if (!text || typeof text !== "string") throw new InvalidModelOutput("模型返回为空");
+  if (json.choices?.[0]?.finish_reason === "length") throw new InvalidModelOutput("模型输出超长");
   return text;
 }
 
@@ -163,6 +171,6 @@ export async function chatJson(args: ChatRequest): Promise<unknown> {
   try {
     return JSON.parse(stripFences(text));
   } catch {
-    throw new Error("模型返回的不是合法 JSON");
+    throw new InvalidModelOutput("模型返回的不是合法 JSON");
   }
 }

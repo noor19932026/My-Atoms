@@ -11,8 +11,12 @@ from arithmetic import controls, reference
 from debug_motion import ambiguous_motion, point, restarted, settled_entry, trajectory
 from debug_probe import Probe, ReactErrors
 from debug_records import Sandbox, URL
+from debug_layout import check_layout
 
 ALIASES = {
+    "@main": "main,[role=main]", "@title": "h1", "@header": "header,[role=banner]",
+    "@footer": "footer,[role=contentinfo]", "@nav": "nav,[role=navigation]",
+    "@form": "form,[role=form]", "@dialog": "dialog,[role=dialog]", "@image": "img,[role=img]",
     "@page": "#root", "@canvas": "canvas", "@output": "output,[role=result]",
     "@list": "ul,ol,table,[role=list],[role=grid]", "@row": "tbody tr,li,[role=listitem]",
     "@status": "[role=status],[aria-live],output",
@@ -21,7 +25,7 @@ CONTROL_SELECTORS = {
     "@button": "button,[role=button],input[type=submit]",
     "@input": "input:not([type=hidden],[type=password],[type=file],[type=submit],[type=button]),textarea,select",
 }
-NAMES = {"changed": "目标内容变化", "stable": "保持稳定", "progress": "连续变化至少两次",
+NAMES = {"layout": "布局实测", "changed": "目标内容变化", "stable": "保持稳定", "progress": "连续变化至少两次",
          "equals": "精确匹配", "contains": "包含预期内容", "visible": "目标可见", "hidden": "目标隐藏",
          "grid": "网格行列及尺寸", "count": "数量匹配", "motion": "目标持续位移", "direction": "位移方向匹配", "restarted": "返回初始位置后重新运动",
          "persisted": "页面与临时库均已读回", "absent": "已存值从页面与临时库移除", "noError": "没有运行异常"}
@@ -37,7 +41,7 @@ def output(check, passed, actual, detail=""):
     status = "needs_review" if passed is None else "passed" if passed else "failed"
     expected = NAMES[check["assert"]]
     value = check.get("expected", "")
-    if check["assert"] == "grid" or (NUM.fullmatch(value) and len(value) < 10) or value in ("up", "down", "left", "right"):
+    if check["assert"] in ("grid", "layout") or (NUM.fullmatch(value) and len(value) < 10) or value in ("up", "down", "left", "right"):
         expected += " " + value
     if value == "turn" and check["assert"] == "direction":
         expected = "根据操作前轨迹实际转向"
@@ -240,6 +244,8 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
         return result(not sandbox.errors, "发现运行异常" if sandbox.errors else "未捕获异常", "页面异常、未处理拒绝与控制台错误")
     if key == "grid":
         return result(*grid_geometry(page, expected), "预期 " + expected + "，按实际可见元素位置核对")
+    if key == "layout":
+        return result(*check_layout(page, target, expected, unique))
     if key in ("persisted", "absent"):
         if not sandbox.payload.get("pid"):
             return result(None, "当前应用无数据运行时")

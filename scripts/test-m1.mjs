@@ -127,6 +127,9 @@ try {
   await verifyCompare(true);
   for (const file of [
     "test-config.mjs", "test-agent-routing.mjs", "test-project-service.mjs", "test-agent-team.mjs",
+    "test-p06-contracts.mjs", "test-p06-requests.mjs", "test-p06-decision.mjs", "test-p06-tools.mjs",
+    "test-p06-joint.mjs",
+    ...(process.argv.includes("--browser") ? ["test-p06-readonly.mjs", "test-p06-recovery.mjs"] : []),
     "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
     "test-project-context.mjs", "test-app-questions.mjs", "test-answer-evidence.mjs",
@@ -150,6 +153,7 @@ try {
     await browserCheck("test-design-browser.py");
     await browserCheck("test-debug-ui-browser.py");
     await browserCheck("test-agent-ui.py");
+    await browserCheck("test-p06-ui.py");
     await browserCheck("test-visual-ui.py");
     await browserCheck("test-debug-ui-offline.py");
     await browserCheck("test-debug-diagnosis-ui.py");

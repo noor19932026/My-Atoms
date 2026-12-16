@@ -59,29 +59,41 @@ export async function propose(project: Project, prompt: string, owner: string, p
   const renew = preparationId && setInterval(() => {
     try { store.renewPreparation(project.id, preparationId); } catch { /* 写入时重新核对 */ }
   }, 20_000);
-  const result = await (before.web
-    ? prepareWeb(pending ? { ...project, spec: pending.candidate.spec } : project,
-      prompt, before.web.kind, owner, undefined, preparationId, task)
-    : prepareData(project, prompt, owner, preparationId!, current, task))
-    .finally(() => { if (renew) clearInterval(renew); });
-  const { spec, verification } = result;
-  const diff = await reviewCandidate(project, spec, revision);
-  // 追问得到明确指令时，同一次请求已先完成一次需求分析。
-  const elapsed = (discussion?.answer?.durationMs ?? 0) + Math.max(0, Date.now() - startedAt);
-  const unchanged = noChangeFeedback(spec, pending?.candidate.spec, !!diff.changes.length, !!previous);
-  if (unchanged) {
-    const exchange = { id: store.uid("msg_"), ts: Date.now(), durationMs: elapsed, prompt, kind: "unchanged" as const,
-      text: unchanged, baseVersionId: project.draftVersionId };
-    if (discussion) store.saveDiscussion(project.id, exchange, preparationId, discussion);
-    else store.saveExchange(project.id, exchange);
-    return { exchange };
+  let stage: Parameters<typeof store.recordPreparationResult>[4] | undefined = "prepare";
+  try {
+    const result = await (before.web
+      ? prepareWeb(pending ? { ...project, spec: pending.candidate.spec } : project,
+        prompt, before.web.kind, owner, undefined, preparationId, task)
+      : prepareData(project, prompt, owner, preparationId!, current, task));
+    const { spec, verification } = result;
+    stage = "review";
+    const diff = await reviewCandidate(project, spec, revision);
+    // 追问得到明确指令时，同一次请求已先完成一次需求分析。
+    const elapsed = (discussion?.answer?.durationMs ?? 0) + Math.max(0, Date.now() - startedAt);
+    const unchanged = noChangeFeedback(spec, pending?.candidate.spec, !!diff.changes.length, !!previous);
+    stage = "save";
+    if (unchanged) {
+      const exchange = { id: store.uid("msg_"), ts: Date.now(), durationMs: elapsed, prompt, kind: "unchanged" as const,
+        text: unchanged, baseVersionId: project.draftVersionId };
+      if (discussion) store.saveDiscussion(project.id, exchange, preparationId, discussion);
+      else store.saveExchange(project.id, exchange);
+      stage = "unchanged";
+      return { exchange };
+    }
+    const combined = pending && !prompt.startsWith(pending.candidate.prompt)
+      ? pending.candidate.prompt + "\n补充：" + prompt : prompt;
+    const proposal = store.saveReview(project.id, { ...diff, spec, verification, prompt: combined, source: result.source,
+      preparationMs: (pending?.candidate.preparationMs ?? 0) + elapsed,
+      model: llmModel("DEVELOPMENT"), baseVersionId: project.draftVersionId! }, previous?.id, preparationId, discussion);
+    stage = undefined;
+    return { proposal };
+  } finally {
+    if (renew) clearInterval(renew);
+    if (stage && preparationId && project.draftVersionId) {
+      try { store.recordPreparationResult(project.id, owner, project.draftVersionId, preparationId, stage); }
+      catch { /* A missing diagnostic must not change the original proposal response. */ }
+    }
   }
-  const combined = pending && !prompt.startsWith(pending.candidate.prompt)
-    ? pending.candidate.prompt + "\n补充：" + prompt : prompt;
-  const proposal = store.saveReview(project.id, { ...diff, spec, verification, prompt: combined, source: result.source,
-    preparationMs: (pending?.candidate.preparationMs ?? 0) + elapsed,
-    model: llmModel("DEVELOPMENT"), baseVersionId: project.draftVersionId! }, previous?.id, preparationId, discussion);
-  return { proposal };
 }
 
 export async function reviseProposal(project: Project, candidate: Candidate, adjust: boolean) {

@@ -62,6 +62,42 @@ return <main><canvas width="300" height="200" ref={ref}/><button onClick={()=>{a
 const movement=plan([wait(550),press("ArrowDown"),wait(640),click("暂停"),observe("@canvas","paused"),wait(600)],
   [check("motion","@canvas",1),check("direction","@canvas",3,"down"),check("stable","@canvas",6,undefined,"paused")]);
 const run=process.argv[2]||"all";
+if (run==="all" || run==="layout") {
+  const box = (target, expected, after=1) => check("layout", target, after, expected);
+  const game = await buildCase("game", `export default function App(){
+    const [open,start]=useState(false);
+    return <main><canvas width={400} height={400}/>{!open&&<button onClick={()=>start(true)}>进入</button>}
+      <footer><button>甲</button><button disabled>乙</button><button>丙</button></footer></main>}`,
+    "main{width:min(432px,100%);margin:auto;position:relative}canvas{width:100%;aspect-ratio:1;display:block}" +
+    "main>button{position:absolute;inset:0;width:100%;height:100%}footer{display:flex;gap:12px;justify-content:center}footer button{width:48px}");
+  const before = await verify("画布按显示尺寸验收，区分启动遮罩与操作后状态", game,
+    plan([wait(200),click("进入")],[box("@canvas","size=432x432 centerX inView"),box("@canvas","uncovered"),
+      box("@canvas","uncovered",2),box("@footer","row=3 equalWidth equalGap gap=12 rowCenter",2),
+      box("@page","fitX fitY",2)]), ["passed","failed","passed","passed","passed"]);
+  assert.match(before[0].actual,/432×432/);
+  await verify("手机按实际宽度测量，拒绝桌面尺寸", game,
+    plan([wait(200)],[box("@canvas","size=432x432"),box("@canvas","width=390 centerX"),box("@page","fitX fitY")],"mobile"),
+    ["failed","passed","passed"]);
+  const site = await buildCase("site", 'export default function App(){return <main><h1>首页</h1></main>}',
+    "main{width:1174px;height:832px}h1{margin:0;width:100px;font-size:20px}");
+  const overflow = await verify("网站标题位置和文档真实溢出",site,
+    plan([wait(200)],[box("@title","centerX"),box("@title","x=0 y=0 fontSize=20"),box("@page","fitX fitY")]),
+    ["failed","passed","failed"]);
+  assert.match(overflow[2].actual,/54.*32/);
+  assert.match(overflow[0].detail,/祖先容器.*1174/);
+  const tool = await buildCase("tool",add,"output{display:block;width:120px;margin:auto}");
+  await verify("工具输入后复核结果和位置", tool,plan(calc.steps,[...calc.checks,box("@output","width=120 centerX",2)]),
+    ["passed","passed","passed"]);
+  const general = await buildCase("general",'export default function App(){return <section><button>A</button><button>B</button></section>}',
+    "section{width:222px;display:flex;gap:5px}button{width:50px}");
+  const {inspectPreview} = await import("../src/lib/qa/debug.ts");
+  const ref = (await inspectPreview(general)).elements.find(e=>e.tag==="section").ref;
+  await verify("通用前端按结构引用检查间距，失效引用待复核", general,
+    plan([wait(200)],[box("@ref:"+ref,"width=222 row=2 gap=5"),box("@ref:"+ref,"row=2 rowCenter"),
+      box("@ref:e00000000","width=222"),box("@page","fitX")]),["passed","failed","needs_review","passed"]);
+  await verify("数据应用真实临时库读回、修改和删除并复核布局",await buildCase("data"),
+    plan(crud.steps,[...crud.checks,box("@page","fitX",6),box("@button:1","inView",6)]),Array(5).fill("passed"));
+}
 if(run==="all"||run==="first-paint"){
   const inspect = plan([click("运行")],[check("visible","运行",1),check("noError","@page",1)]);
   const source = `export default function App(){

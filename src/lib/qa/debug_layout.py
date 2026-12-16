@@ -156,7 +156,8 @@ MEASURE = r"""(root, controls) => {
   }
   // 与 debug.py 的 locate 使用同一排序，不能以报告中的显示顺序推断控件序号。
   const targets = new Map();
-  for (const [family,selector] of Object.entries(controls)) {
+  const lookup = typeof controls === 'string';
+  for (const [family,selector] of Object.entries(lookup ? {} : controls)) {
     let index=0;
     for (const node of document.querySelectorAll(selector)) {
       const box=node.getBoundingClientRect();
@@ -166,10 +167,18 @@ MEASURE = r"""(root, controls) => {
     }
   }
   const items = [];
+  let visited = 0;
   function visit(el, parent, key, depth) {
-    if (depth>48 || items.length>=600 || el.matches('script,style,noscript,template,input[type=file],input[type=password]')) return;
+    if (depth>48 || visited>=600 || el.matches('script,style,noscript,template,input[type=file],input[type=password]')) return;
+    visited++;
     const tag = depth===0 ? 'root' : tags.has(el.localName) ? el.localName : 'other';
     const own = ref((parent || '') + ':' + key + ':' + tag);
+    if (lookup) {
+      if (own===controls) items.push(el);
+      if (tag!=='svg') for (let i=0;i<el.children.length && visited<600;i++)
+        visit(el.children[i], own, i+'/'+el.children.length, depth+1);
+      return;
+    }
     const box = el.getBoundingClientRect();
     const shown = visible(el);
     const style = getComputedStyle(el);
@@ -187,7 +196,7 @@ MEASURE = r"""(root, controls) => {
       inView:shown ? Math.max(intersect(box,viewport) ? 1 : 0, percentage(intersect(box,viewport)/(box.width*box.height))) : 0,
       ...(shown && readability(el,style)), ...(shown && occlusion(el,box,style)),
       overflowX:num(Math.max(0, depth===0 ? document.documentElement.scrollWidth-innerWidth : el.scrollWidth-el.clientWidth)),
-      overflowY:num(Math.max(0, el.scrollHeight-el.clientHeight)),
+      overflowY:num(Math.max(0, depth===0 ? document.documentElement.scrollHeight-innerHeight : el.scrollHeight-el.clientHeight)),
       ...(el.matches(':disabled') && {disabled:true}),
       ...(shown && targets.has(el) && {target:targets.get(el)}),
       paintKeys:keys.filter(k=>k.length<=120).map(ref), ...(shown && paint(el,style)), ...(shown && layout(el,children))
@@ -200,6 +209,96 @@ MEASURE = r"""(root, controls) => {
   visit(root,null,0,0);
   return items;
 }"""
+
+
+# 固定探针只返回几何数值。引用沿用首屏采集的结构路径，结构变动后不猜测新目标。
+BOX = r"""el => {
+  const visible = e => e.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+    e.getBoundingClientRect().width>0 && e.getBoundingClientRect().height>0;
+  if (!el || !visible(el)) return null;
+  const r=el.getBoundingClientRect(), style=getComputedStyle(el);
+  const hasText=[...el.childNodes].some(node=>node.nodeType===3 && node.nodeValue.trim()) ||
+    el.matches("input,textarea,select");
+  const facts={x:r.x,y:r.y,width:r.width,height:r.height,fontSize:hasText ? parseFloat(style.fontSize) : null,
+    centerX:r.x+r.width/2-innerWidth/2,centerY:r.y+r.height/2-innerHeight/2,
+    fitX:Math.max(0,el.scrollWidth-el.clientWidth),fitY:Math.max(0,el.scrollHeight-el.clientHeight),
+    inView:r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight};
+  facts.parents=[];
+  for (let p=el.parentElement; p && facts.parents.length<6; p=p.parentElement) {
+    const box=p.getBoundingClientRect();
+    facts.parents.push([Math.round(box.x),Math.round(box.width)]);
+    if (p===document.body) break;
+  }
+  if (facts.inView && style.pointerEvents!=='none') {
+    facts.covered=0;
+    for (const x of [.2,.5,.8]) for (const y of [.2,.5,.8]) {
+      const hit=document.elementFromPoint(r.x+r.width*x,r.y+r.height*y);
+      if (!hit || !el.contains(hit)) facts.covered++;
+    }
+  }
+  if (el.childElementCount<=256) {
+    const boxes=[...el.children].filter(visible).map(e=>e.getBoundingClientRect()).sort((a,b)=>a.left-b.left);
+    facts.row=boxes.length;
+    if (boxes.length>=2) {
+      const gaps=boxes.slice(1).map((b,i)=>b.left-boxes[i].right);
+      const widths=boxes.map(b=>b.width);
+      const centers=boxes.map(b=>b.y+b.height/2);
+      facts.aligned=Math.max(...centers)-Math.min(...centers)<=1 && Math.min(...gaps)>=-0.01 &&
+        boxes.every(b=>b.left>=r.left-1 && b.right<=r.right+1 && b.top>=r.top-1 && b.bottom<=r.bottom+1);
+      facts.rowCenter=(boxes[0].left+boxes.at(-1).right-r.left-r.right)/2;
+      facts.equalWidth=Math.max(...widths)-Math.min(...widths);
+      facts.minGap=Math.min(...gaps);
+      facts.maxGap=Math.max(...gaps);
+    }
+  }
+  return facts;
+}"""
+
+
+def check_layout(page, target, expected, unique):
+    if target.startswith("@ref:"):
+        facts = page.locator("#root").evaluate(
+            "(root,ref)=>{const els=(" + MEASURE + ")(root,ref);return els.length===1?(" +
+            BOX + ")(els[0]):null}", target[5:])
+    else:
+        facts = unique(page, target).evaluate(BOX)
+    if not facts:
+        return None, "布局目标失效、不可见或无法唯一定位"
+    if target == "@page":
+        facts.update(page.evaluate("""()=>({fitX:Math.max(0,document.documentElement.scrollWidth-innerWidth),
+                                          fitY:Math.max(0,document.documentElement.scrollHeight-innerHeight)})"""))
+    results, details = [], []
+    for token in expected.split():
+        key, _, value = token.partition("=")
+        actual = facts.get(key)
+        if key == "size":
+            w, h = map(int, value.split("x"))
+            width, height = facts["width"], facts["height"]
+            ok, text = abs(width-w)<.5 and abs(height-h)<.5, f"{width:g}×{height:g} px"
+        elif key == "uncovered" and "covered" in facts:
+            ok, text = facts["covered"] == 0, f"遮挡 {facts['covered']}/9 点"
+        elif key in ("equalGap", "gap") and "minGap" in facts:
+            low, high = facts["minGap"], facts["maxGap"]
+            ok = high-low <= 1 if not value else max(abs(low-int(value)), abs(high-int(value))) < .5
+            text = f"间距 {low:g}–{high:g} px"
+        elif actual is None:
+            ok, text = None, key + " 无法测量"
+        elif key == "row":
+            ok = actual == int(value) and facts.get("aligned", False)
+            text = f"{actual} 项" + ("横排" if facts.get("aligned") else "未在容器内排成一行")
+        elif key == "inView":
+            ok, text = actual, "完整在视口内" if actual else "超出视口"
+        else:
+            labels = {"fitX":"横向溢出", "fitY":"纵向溢出", "centerX":"水平偏移", "centerY":"垂直偏移",
+                      "rowCenter":"组中心偏移", "equalWidth":"宽度差", "width":"宽", "height":"高", "fontSize":"字号"}
+            ok = abs(actual-int(value)) < .5 if value else abs(actual) <= (0 if key in ("fitX","fitY") else 1)
+            text = f"{labels.get(key,key)} {actual:g} px"
+        results.append(ok)
+        details.append(text)
+    if False in results and target != "@page" and facts["parents"]:
+        chain = " → ".join(f"{x}/{width}" for x, width in facts["parents"])
+        return False, "，".join(details)[:280], "祖先容器从内向外的左坐标/宽度（px）" + chain
+    return (False if False in results else None if None in results else True), "，".join(details)[:280]
 
 
 # 屏蔽普通表单、富文本、敏感标记以及凭据与联系信息。屏蔽发生在临时页面，不能降级到未遮蔽截图。

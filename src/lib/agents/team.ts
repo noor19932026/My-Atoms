@@ -2,6 +2,7 @@ import { z } from "zod";
 import { chatJson, llmModel } from "../llm";
 import { clean } from "../context/policy";
 import type { DebugJob } from "../debug/types";
+import { visualRequest } from "../debug/visual-request";
 
 type Task = NonNullable<DebugJob["task"]>;
 const item = z.object({
@@ -25,7 +26,7 @@ export function groundedTask(input: Assignment, raw:unknown):Agreement {
       "目标依赖当前项目不能控制的外部设备或服务。" : "有一个会影响交付的选择需要确认。";
     throw new ScopeError(message + clean(parsed.reason));
   }
-  const current = clean(input.prompt);
+  const current = clean(visualRequest(input.prompt)?.request ?? input.prompt);
   const criteria = parsed.items.filter(i => current.includes(i.quote));
   const merge = (kind:"goal"|"preserve", prior:string[] = []) => {
     const quotes = criteria.filter(i => i.type === kind).map(i => i.quote);
@@ -37,6 +38,7 @@ export function groundedTask(input: Assignment, raw:unknown):Agreement {
 }
 
 export async function productAgent(input:Assignment):Promise<Agreement> {
+  const visual = visualRequest(input.prompt);
   const response = await chatJson({
     stage:"PLAN", signal:input.signal,
     system:[
@@ -46,7 +48,8 @@ export async function productAgent(input:Assignment):Promise<Agreement> {
       "支持单机前端、当前内置业务数据管理、浏览器运行。普通宽泛的外观要求可先作出设计或检查，不要追问技术细节。",
       "若最终目标必须实际控制外部硬件、真实支付或未接入的第三方服务，选 external。不能用本地按钮或假数据冒充外部结果。仅设计交互、用户明确排除外部效果时选 project。只有不具备必要业务选择且没有合理默认时才选 decision。后两种通过 reason 说明一项限制或具体问题。",
     ].join("\n"),
-    user:JSON.stringify({ prompt:clean(input.prompt), kind:input.kind, understanding:input.task,
+    user:JSON.stringify({ prompt:clean(visual?.request ?? input.prompt), selection:visual && clean(visual.scope),
+      kind:input.kind, understanding:input.task,
       prior:input.prior && clean(input.prior) }),
   });
   return groundedTask(input,response);

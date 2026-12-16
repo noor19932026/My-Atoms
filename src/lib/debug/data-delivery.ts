@@ -36,7 +36,9 @@ export async function prepareData(project: Project, prompt: string, owner: strin
     if (!spec) throw new DataPlanFailure("修改超出指定范围，已保留原有内容。");
     const files = generateApp(spec);
     const artifact = await buildProject(files);
-    const verification = await checkDelivery({ spec, artifact, files, prompt, task, signal }, reserve, frozen);
+    const verification = await checkDelivery({ spec, artifact, files, prompt, task, signal,
+      original: current && (async () => ({ spec: current, artifact: await buildProject(generateApp(current)) })),
+    }, reserve, frozen);
     signal.throwIfAborted();
     if (verification.outcome !== "failed") return { spec, files, artifact, verification, source: next.source };
     if (seen.has(artifact.hash) || !reserve())

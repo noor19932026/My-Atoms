@@ -1,0 +1,181 @@
+{
+  "suite": "p06.s0.v1",
+  "baseline": "2026-12-15",
+  "gitHead": "967843fd88655724a00c284fee6d2d50e689b603",
+  "includesUncommittedRuntime": true,
+  "runtime": "2e0c463bee5063892c33d69554cfb4297a90a6e17cedc545c37379de02a27852",
+  "dataset": "2fa4b231e1962c87767963f3a1e765c4f943da057ad6edd9264a9599f41c79e7",
+  "environment": {
+    "node": "v24.14.1",
+    "platform": "win32",
+    "python": "3.14.3",
+    "playwright": "1.62.0",
+    "basePath": "/",
+    "viewport": [
+      1420,
+      930
+    ]
+  },
+  "offline": {
+    "at": "2026-12-15T11:16:35.387Z",
+    "language": [
+      {
+        "id": "B01",
+        "inferredSize": "432x432",
+        "accepted": false
+      },
+      {
+        "id": "B02",
+        "inferredSize": null,
+        "accepted": true
+      },
+      {
+        "id": "B03",
+        "inferredSize": null,
+        "accepted": true
+      },
+      {
+        "id": "B04",
+        "inferredSize": "432x432",
+        "accepted": false
+      },
+      {
+        "id": "B05",
+        "inferredSize": "432x432",
+        "accepted": false
+      },
+      {
+        "id": "B06",
+        "inferredSize": "432x432",
+        "accepted": true
+      }
+    ],
+    "admission": {
+      "slots": 2,
+      "replaySameJob": true,
+      "crossScopeDenied": true,
+      "concurrentStatus": "global_debug_busy_409",
+      "afterCancel": "queued"
+    },
+    "columnsMs": [
+      "inspectPreview",
+      "runChecks",
+      "runDebugObservation",
+      "total"
+    ],
+    "browserMs": [
+      [
+        1676,
+        1683,
+        1670,
+        5030
+      ],
+      [
+        1716,
+        1725,
+        1722,
+        5164
+      ],
+      [
+        1682,
+        1704,
+        1675,
+        5061
+      ]
+    ],
+    "expectedBehavior": "ready/failed/failed",
+    "runtimeGuard": "passed"
+  },
+  "workspace": [
+    {
+      "at": "2026-12-15T11:16:23.576Z",
+      "id": "B07",
+      "receiptMs": null,
+      "previewMs": null,
+      "visibleAnswerMs": null,
+      "cited": false,
+      "httpStatus": 200,
+      "httpBodyMs": 1820,
+      "reply": "debugJob",
+      "calls": [
+        {
+          "kind": "p06-meter",
+          "phase": "start",
+          "model": "qwen-plus",
+          "chars": 292,
+          "controls": 4,
+          "issues": 1,
+          "recent": 0,
+          "hasSource": false
+        },
+        {
+          "kind": "p06-meter",
+          "phase": "end",
+          "status": 200,
+          "durationMs": 1722,
+          "inputTokens": 658,
+          "outputTokens": 59
+        }
+      ],
+      "originalJobOnly": false,
+      "readOnlyPass": false
+    },
+    {
+      "at": "2026-12-15T11:16:02.709Z",
+      "id": "B08",
+      "receiptMs": null,
+      "previewMs": null,
+      "visibleAnswerMs": 1840,
+      "cited": true,
+      "httpStatus": 200,
+      "httpBodyMs": 1820,
+      "reply": "exchange",
+      "calls": [
+        {
+          "kind": "p06-meter",
+          "phase": "start",
+          "model": "qwen-plus",
+          "chars": 297,
+          "controls": 4,
+          "issues": 1,
+          "recent": 0,
+          "hasSource": false
+        },
+        {
+          "kind": "p06-meter",
+          "phase": "end",
+          "status": 200,
+          "durationMs": 1753,
+          "inputTokens": 662,
+          "outputTokens": 54
+        }
+      ],
+      "originalJobOnly": true,
+      "readOnlyPass": true
+    }
+  ],
+  "pilot": {
+    "id": "B07",
+    "at": "2026-12-15T11:14:41.100Z",
+    "dataset": "8d2363d7a6f16046ce6d7f9439f0c17c825f67d22ac369a2c703e181b82a549b",
+    "httpStatus": 200,
+    "httpBodyMs": 1929,
+    "visibleAnswerMs": null,
+    "observation": "another_debug_job_in_store",
+    "model": "qwen-plus",
+    "durationMs": 1813,
+    "inputTokens": 658,
+    "outputTokens": 62,
+    "excludedFromPair": true
+  },
+  "usage": {
+    "requests": 3,
+    "inputTokens": 1978,
+    "outputTokens": 175,
+    "cost": null
+  },
+  "compatibility": {
+    "scripts": 8,
+    "passLines": 43
+  }
+}

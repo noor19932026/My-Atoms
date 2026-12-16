@@ -6,7 +6,7 @@ import path from "node:path";
 import { z } from "zod";
 import { renderPreviewHtml, type BuildArtifact } from "../builder";
 import type { DebugEvidence, DebugPlan, Observation } from "../debug/types";
-import { countTargetIssue } from "../debug/targets";
+import { alias, countTargetIssue, layoutIssue, layoutRef } from "../debug/targets";
 import type { Spec } from "../types";
 import { webResponse } from "../web/render";
 import { basePath } from "../app-path";
@@ -17,13 +17,13 @@ type Input = { plan: DebugPlan; spec: Spec; artifact: BuildArtifact; signal?: Ab
 
 const actions = new Set(["click", "fill", "press", "tap", "observe", "wait", "reload"]);
 const assertions = new Set(["changed", "stable", "progress", "equals", "contains", "visible", "hidden",
-  "count", "grid", "motion", "direction", "restarted", "persisted", "absent", "noError"]);
+  "count", "grid", "layout", "motion", "direction", "restarted", "persisted", "absent", "noError"]);
 function valid(plan: DebugPlan) {
   const short = (s: unknown, n: number) => typeof s === "string" && s.length <= n &&
     !/[\u0000-\u001f<>]|(?:https?|file|javascript|blob|data):|(?:document|window|globalThis|process)\s*\.|=>|(?:fetch|require|eval|exec|import)\s*\(|(?:password|token|api[_-]?key|密钥|密码)\s*[:=]/i.test(s);
   const safe = (s: string) => short(s, 90) && !!s.trim() &&
     !/(?:css|xpath|text)=|\/\/|[{}]|^\s*[#.\[]|密码|口令|密钥|password|cookie|token/i.test(s) &&
-    (!s.startsWith("@") || /^@(canvas|page|output|list|row|status|(?:input|button):[1-9]\d?)$/.test(s));
+    (!s.startsWith("@") || alias.test(s));
   if (!["desktop", "mobile"].includes(plan.viewport) || !Array.isArray(plan.steps) || !plan.steps.length ||
       plan.steps.length > 12 || !plan.checks.length || plan.checks.length > 6 ||
       Object.keys(plan).some(k => !["goal","steps","checks","viewport","digest"].includes(k))) return false;
@@ -55,13 +55,14 @@ function valid(plan: DebugPlan) {
         plan.checks.filter(c => c?.after === index + 1 && c.assert === "direction" && c.expected === "turn").length !== 1)) return false;
   }
   return plan.checks.every(c => {
-    if (!c || !assertions.has(c.assert) || !safe(c.target) || !short(c.id, 40) || !c.id || ids.has(c.id) ||
+    if (!c || !assertions.has(c.assert) || (!safe(c.target) && !layoutRef.test(c.target)) || !short(c.id, 40) || !c.id || ids.has(c.id) ||
         Object.keys(c).some(k => !["id","title","assert","target","expected","from","role","required","after"].includes(k)) ||
         (["changed","stable","restarted"].includes(c.assert) && !c.from) ||
         !Number.isInteger(c.after) || c.after < 1 || c.after > plan.steps.length ||
         (c.from !== undefined && ((snapshots.get(c.from) ?? Infinity) >= c.after ||
           plan.steps[snapshots.get(c.from)! - 1]?.target !== c.target)) ||
         (c.expected !== undefined && !short(c.expected, 120)) ||
+        typeof c.title !== "string" || layoutIssue(c) ||
         (c.assert === "grid" && (c.target !== "@page" || !/^(?:[1-9]|[12]\d|3[0-2])x(?:[1-9]|[12]\d|3[0-2])(?:@[1-9]\d{0,3}x[1-9]\d{0,3})?$/.test(c.expected ?? ""))) ||
         (c.assert === "count" && (!/^\d{1,4}$/.test(c.expected ?? "") || countTargetIssue(c))) ||
         (["equals", "contains", "count", "persisted", "absent", "direction"].includes(c.assert) && c.expected === undefined) ||
@@ -129,6 +130,22 @@ export type PreviewInspection = {
   ready: boolean; status: "ready" | "failed" | "unavailable";
   summary: string; evidence: DebugEvidence[]; checks: Observation[]; elements: PreviewElement[]; screenshotHash?: string;
 };
+
+export function horizontalRegression(viewport: DebugPlan["viewport"], before: PreviewInspection | undefined,
+  after: PreviewInspection): Observation | undefined {
+  const root = (page?: PreviewInspection) => page?.elements.find(e => e.tag === "root");
+  const previous = root(before)?.overflowX;
+  const current = root(after)?.overflowX;
+  const device = viewport === "mobile" ? "手机 390×844" : "桌面 1120×800";
+  if (current === undefined || (before && previous === undefined)) return {
+    id: "overflow_" + viewport, status: "needs_review", expected: device + " 核对横向溢出",
+    actual: "无法读取文档宽度", detail: after.summary,
+  };
+  if (current > (previous ?? 0)) return {
+    id: "overflow_" + viewport, status: "failed", expected: device + " 不增加横向溢出",
+    actual: "横向溢出 " + current + " px", detail: after.summary,
+  };
+}
 type Result = { checks: Observation[]; evidence: DebugEvidence[]; layout?: z.infer<typeof layoutResult> };
 
 function compareMeasure(test: PreviewTest, items: PreviewElement[]): Observation {
@@ -168,10 +185,12 @@ export async function inspectPaint(input: Omit<Input, "plan">, open: string[], v
 
 function layoutSummary(all: PreviewElement[]) {
   const overflow = all[0]?.overflowX;
+  const vertical = all[0]?.overflowY;
   const shown = all.filter(e => e.visible && e.inView > 0);
   const sizes = shown.filter(e => e.lines).map(e => e.fontSize);
   const covered = shown.filter(e => e.target && (e.covered ?? 0) >= 50).length;
   return "首屏已加载" + (overflow ? "，横向溢出 " + overflow + " px" : "") +
+    (vertical ? "，文档超出首屏 " + vertical + " px" : "") +
     (sizes.length ? "，文字 " + Math.min(...sizes) + "–" + Math.max(...sizes) + " px" : "") +
     (covered ? "，" + covered + " 个控件至少一半采样点被遮挡" : "");
 }
@@ -213,6 +232,11 @@ export async function inspectPreview({ viewport = "desktop", tests = [], ...inpu
   const device = viewport === "mobile" ? "手机 390×844" : "桌面 1120×800";
   const summary = device + " " + (status === "ready" ? layoutSummary(all) : load.actual + "。" + load.detail);
   const evidence: DebugEvidence[] = [{ id, code: "preview." + status, source: "browser", summary }];
+  for (const e of all.filter(item => item.tag === "canvas" && item.visible).slice(0, 3)) {
+    evidence.push({ id: id + "_" + e.ref, code: "preview.layout", source: "browser",
+      summary: device + " 画布显示尺寸 " + e.width + "×" + e.height + " px，位置 " + e.x + "," + e.y +
+        (e.covered === undefined ? "" : "，当前状态遮挡采样 " + e.covered + "%") });
+  }
   const groups = all.filter(e => e.visible && (e.cells ?? 0) >= 4 &&
     (e.display === "grid" || e.display === "flex" || e.cells! > e.children));
   for (const row of groups.sort((a,b) => b.cells! - a.cells!).slice(0, 3)) {

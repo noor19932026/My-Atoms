@@ -56,6 +56,43 @@ const raw = { goal: "操作后更新输出", viewport: "desktop", steps: [
 ], checks: [{ id: "result", role: "goal", required: true, assert: "changed", title: "结果变化",
   after: 2, from: "initial", target: "@output" }] };
 const plan = validatePlan(raw);
+const layoutPlan = (assert, target, expected, title) => ({
+  goal: "布局尺寸", viewport: "desktop", steps: [{ action: "wait", ms: 200 }],
+  checks: [{ id: "layout", title, assert, target, expected, required: true, role: "goal", after: 1 }],
+});
+for (const invalid of [
+  ["equals", "@page", "no scroll", "页面无滚动条，高度适配首屏"],
+  ["contains", "@page", "首页", "标题居中显示"],
+  ["grid", "@page", "1x1@432x432", "画布尺寸"],
+  ["grid", "@page", "1x3", "按钮横向居中等间距"],
+  ["visible", "@canvas", undefined, "画布完全可见，未被遮挡"],
+  ["equals", "@button:1", "开始", "开始按钮颜色为 #4CAF50"],
+  ["layout", "@header", "fontSize=20", "标题与画布间距"],
+  ["layout", "@footer", "row=3", "按钮居中"],
+  ["layout", "@page", "width=300 width=400", "页面尺寸"],
+  ["layout", "@page", "fitX custom=1", "宽度"],
+  ["layout", "@canvas", "gap=8", "间距"],
+]) assert.throws(() => validatePlan(layoutPlan(...invalid)), /无法安全复测/, invalid.join(" "));
+for (const [target, value] of [["@page","fitX fitY"], ["@canvas","size=432x432 centerX inView"],
+  ["@footer","row=3 equalWidth equalGap rowCenter"], ["@ref:e123abcde","width=260"], ["标题","fontSize=20"]]) {
+  const valid = layoutPlan("layout", target, value, "检查布局");
+  assert.ok(validPlan(validatePlan(valid)));
+  assert.ok(validPlan(verifySuggestion(valid, "调整布局", true)));
+}
+assert.ok(validPlan(validatePlan(layoutPlan("contains", "@page", "居中", "显示文字“居中”"))));
+console.log("PASS 拦截文字冒充布局、单对象网格和伪可见性，合法文字及布局计划可重放");
+const resize = "界面太小，设置成现在的两倍大小\n请结合以下视觉检查建议调整界面，以我的要求为准。\n" +
+  "草稿 V6 桌面首屏 1120 × 800 px · 画布 · 216 × 216 px，左上角 (452, 94)\n观察 · 被遮挡";
+const measure = (target, expected) => layoutPlan("layout", target, expected, "尺寸");
+assert.ok(validPlan(verifySuggestion(measure("@canvas","size=432x432"),resize,false)));
+for (const bad of [measure("@page","size=432x432"),measure("@canvas","size=504x504"),
+  measure("@canvas","inView"),{...measure("@canvas","size=432x432"),viewport:"mobile"}])
+  assert.throws(()=>verifySuggestion(bad,resize,false),/432x432/);
+assert.ok(validPlan(verifySuggestion(measure("@main","size=200x300"),
+  resize.replace("画布","主体").replace("设置成现在的两倍大小","改为200×300px"),true)));
+console.log("PASS 选中元素尺寸以截图为准，保留视口，用户明确像素优先");
+assert.throws(() => verifySuggestion(measure("@canvas", "size=432x432"), "页面无滚动条", false), /fitX fitY/);
+assert.ok(validPlan(verifySuggestion(measure("@page", "fitX fitY"), "页面无滚动条", true)));
 assert.equal(plan.checks.at(-1).assert, "noError");
 assert.ok(Object.isFrozen(plan.checks[0]));
 const decoded = JSON.parse(JSON.stringify(plan));

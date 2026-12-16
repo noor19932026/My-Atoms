@@ -62,7 +62,7 @@ export function repairInstruction(job: DebugJob, preserveAttempt = false): strin
   const plan = job.plan;
   const evidence = {
     task: job.task,
-    goal: brief(plan?.goal ?? job.prompt, 320), checks: plan?.checks.map(c => [c.assert, c.expected, c.title]), viewport: plan?.viewport,
+    goal: brief(plan?.goal ?? job.prompt, 320), checks: plan?.checks.map(c => [c.assert, c.target, c.expected, c.title]), viewport: plan?.viewport,
     diagnosis: job.diagnosis?.findings.slice(0, 8),
     runtime: job.diagnosis?.evidence.filter(e => e.source !== "feedback").slice(0, 16),
     operations: plan?.steps.map(step => [step.action, step.target && brief(step.target, 60),
@@ -80,6 +80,9 @@ export function repairInstruction(job: DebugJob, preserveAttempt = false): strin
     : "";
   const source = [...(job.diagnosis?.evidence ?? []), ...(job.attempts.at(-1)?.evidence ?? [])];
   const repairs = [
+    plan?.checks.some(c => c.assert === "layout")
+      ? "从实测 CSS 像素推导父级宽高限制。平台为 #root 注入 min-height:100dvh，若 body 内边距与文档多余的高度相符，请在应用 CSS 覆盖 #root 的 min-height 并明确自适应宽度。桌面目标宽度是上限，所有父级和子元素在 390px 手机视口须随可用宽度缩小，等比缩放。优先只改样式。画布显示尺寸与绘图坐标分离，保留控制、禁用态和弹层交互。禁止靠隐藏溢出裁切内容。"
+      : "",
     plan?.checks.some(c => c.assert === "grid")
       ? "对照每层的直接布局子项与实际坐标。若实际单元格总数已正确且只需调整排列，第一轮请只修改 CSS。考虑中间容器的布局盒是否应参与父级排版，可用 display: contents 或按层设置轨道。保留原有数据映射、空白格、交互与其他视口。实测未解决再检查组件结构。"
       : "",
