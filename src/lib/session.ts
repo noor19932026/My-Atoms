@@ -1,3 +1,4 @@
+import { canEdit, inviteAccess, inviteCookie } from "./invite";
 import { basePath } from "./app-path";
 import { randomBytes } from "node:crypto";
 import { cookies, headers } from "next/headers";
@@ -23,7 +24,15 @@ const demoOwner = digest("atoms_workspace:shared_demo:v1");
 
 export const author = async (create = false) => sharedDemo() ? demoOwner : session("atoms_author", create);
 
+export async function editorAccess() {
+  return inviteAccess((await cookies()).get(inviteCookie)?.value);
+}
+
 export function allowedWrite(request: Request) {
+  return allowedOrigin(request) && canEdit(request);
+}
+
+export function allowedOrigin(request: Request) {
   const origin = request.headers.get("origin");
   const site = request.headers.get("sec-fetch-site");
   if (site && site !== "same-origin" && site !== "none") return false;

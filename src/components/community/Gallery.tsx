@@ -52,7 +52,8 @@ function WorkCard({ work }: { work: SharedWork }) {
   </a>;
 }
 
-export default function Gallery({ featured, projects, search, onClear }: {
+export default function Gallery({ featured, projects, search, onClear, viewer }: {
+  viewer?: boolean;
   featured: boolean; projects: Project[]; search: string; onClear: () => void;
 }) {
   const { data, error, refresh } = useCommunity<{ resources: SharedWork[] }>(appPath("/api/resources"));
@@ -68,7 +69,7 @@ export default function Gallery({ featured, projects, search, onClear }: {
     return () => window.removeEventListener("storage", sync);
   }, []);
   const canShare = projects.some(project => project.draftVersionId);
-  const shareAction = canShare ?
+  const shareAction = viewer ? null : canShare ?
     <button className="btn btn-primary" onClick={() => setSelecting(true)}><Icon name="share" size={15}/>分享我的应用</button> :
     <Link className="btn btn-primary" href="/"><Icon name="plus" size={16}/>创建应用</Link>;
   const works = data?.resources || [];

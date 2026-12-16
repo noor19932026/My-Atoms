@@ -4,7 +4,7 @@ import { Icon } from "./StudioIcons";
 import { WebArtwork, webLabels } from "./WebShowcase";
 import { projectTitle } from "./studioState";
 
-export function ProjectCard({ project, starred, toggle }: { project: Project; starred: boolean; toggle: () => void }) {
+export function ProjectCard({ project, starred, toggle, viewer }: { viewer?: boolean; project: Project; starred: boolean; toggle: () => void }) {
   const { spec, slug, publishedVersionId, draftVersionId } = project;
   const label = projectTitle(project);
   const web = spec?.web;
@@ -30,7 +30,7 @@ export function ProjectCard({ project, starred, toggle }: { project: Project; st
         <span className="tag">{state}</span>
       </div>
     </Link>
-    {draftVersionId && <Link className="icon-btn project-share" title="分享应用" aria-label={"分享应用：" + label}
+    {!viewer && draftVersionId && <Link className="icon-btn project-share" title="分享应用" aria-label={"分享应用：" + label}
       href={"/w/" + slug + "?share=1"} prefetch={false}><Icon name="share" size={16}/></Link>}
     <button className="icon-btn star" aria-label={(starred ? "取消星标" : "添加星标") + "：" + label}
       aria-pressed={starred} onClick={toggle}><Icon name="star" solid={starred} size={16}/></button>

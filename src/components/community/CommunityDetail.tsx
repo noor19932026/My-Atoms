@@ -2,6 +2,7 @@
 
 import { appPath } from "@/lib/app-path";
 import Link from "next/link";
+import InviteControl from "../InviteControl";
 import { useEffect, useRef, useState } from "react";
 import { Icon, Mark } from "../StudioIcons";
 import StudioDialog from "../StudioDialog";
@@ -69,7 +70,7 @@ function Remix({ work, refresh }: { work: SharedWork; refresh: () => void }) {
   </>;
 }
 
-export default function CommunityDetail({ id, standalone = false }: { id: string; standalone?: boolean }) {
+export default function CommunityDetail({ id, standalone = false, access }: { id: string; standalone?: boolean; access?: import("@/lib/invite").InviteAccess }) {
   const { data, error, refresh } = useCommunity<{ resource: SharedWork }>(resourceApi(id));
   const [saved, setSaved] = useState(false);
   const work = data?.resource;
@@ -119,7 +120,7 @@ export default function CommunityDetail({ id, standalone = false }: { id: string
             }}><Icon name="star" size={17} solid={saved}/></button>
           <a className="btn" href={resourcePath(id) + "/play"} target="_blank" rel="noopener">
             <Icon name="external" size={15}/>独立打开</a>
-          <Remix key={work.revision} work={work} refresh={refresh}/>
+          {access === "viewer" ? <InviteControl access={access}/> : <Remix key={work.revision} work={work} refresh={refresh}/>}
         </div>
       </div>
       <div className="trial-window">{frame}</div>

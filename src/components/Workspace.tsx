@@ -25,6 +25,7 @@ import HistoryPreview from "./HistoryPreview";
 import { ComparePanel, DiagnosticPanel, ProposalCard, type ReviewAction } from "./ReviewPanels";
 import { STATUS, RequestFeedback, TaskSteps, VersionCard, linkResults } from "./RunHistory";
 import type { VersionLite } from "./RunHistory";
+import InviteControl from "./InviteControl";
 import { MessageFooter, TurnUsageDetails, UserMessage } from "./MessageFooter";
 import { Icon, Mark } from "./StudioIcons";
 import StudioDialog from "./StudioDialog";
@@ -58,11 +59,13 @@ export default function Workspace(props: {
   capabilities: { compare: boolean; diagnostics: boolean };
   initialDiagnostics: Diagnostic[];
   modelEnabled: boolean;
+  access?: import("@/lib/invite").InviteAccess;
   readOnlyAgent?: boolean;
   allowReproduction?: boolean;
   initialEvents: RunEvent[];
   initialPreviewUrl: string | null;
 }) {
+  const viewer = props.access === "viewer";
   const [project, setProject] = useState(props.project);
   const web = project.spec?.web;
   const dataApp = !!project.spec && !web;
@@ -74,7 +77,7 @@ export default function Workspace(props: {
   const refreshId = useRef(0);
   const [messages, setMessages] = useState(props.initialHistory);
   const [tab, setTab] = useState<"preview" | "code" | "compare" | "diagnose">("preview");
-  const [capabilities, setCapabilities] = useState(props.capabilities);
+  const [capabilities, setCapabilities] = useState(viewer ? { ...props.capabilities, diagnostics: false } : props.capabilities);
   const [protection, setProtection] = useState<Protection>();
   const [protecting, setProtecting] = useState(false);
   const [ruleError, setRuleError] = useState("");
@@ -196,7 +199,7 @@ export default function Workspace(props: {
     setProposal(data.proposal);
     if (data.protection) applyProtection(data.protection);
     if (data.capabilities) {
-      const next = data.capabilities;
+      const next = viewer ? { ...data.capabilities, diagnostics: false } : data.capabilities;
       setCapabilities(next);
       setTab(value => (value === "compare" && !next.compare || value === "diagnose" && !next.diagnostics) ? "preview" : value);
     }
@@ -222,7 +225,7 @@ export default function Workspace(props: {
   }, [refresh]);
   const work = useWorkActivity(projectUrl, project.draftVersionId, releaseRequest, syncActivity);
   const collaborating = !!work.task && !running && !debug.busy;
-  const locked = busy || running || debug.busy || !!work.task;
+  const locked = viewer || busy || running || debug.busy || !!work.task;
   const canRebuild = props.modelEnabled && !locked && !proposal && !questions.length &&
     !protection?.pending && !!project.draftVersionId;
   const visualContext = reference?.kind === "visual" ? reference.attachment.context : undefined;
@@ -297,11 +300,11 @@ export default function Workspace(props: {
     rememberProject(props.project.id);
     const url = new URL(window.location.href);
     if (url.searchParams.get("share") === "1") {
-      setSharing(true);
+      if (!viewer) setSharing(true);
       url.searchParams.delete("share");
       window.history.replaceState(null, "", url);
     }
-  }, [props.project.id]);
+  }, [props.project.id, viewer]);
   useEffect(() => {
     if (!projectMenu) return;
     const controller = new AbortController();
@@ -661,7 +664,7 @@ export default function Workspace(props: {
           </button>
           <div className="spacer"/>
           <span className="compact-live">{liveLabel}</span>
-          <Acceptance key={project.id + ":" + project.draftVersionId} projectUrl={projectUrl}
+          {viewer ? <InviteControl access={props.access}/> : <Acceptance key={project.id + ":" + project.draftVersionId} projectUrl={projectUrl}
             versionId={project.draftVersionId} version={versionNumber(project.draftVersionId || "")}
             busy={locked} remaining={4000 - (input.trim() ? input.trimEnd().length + 1 : 0)}
             repairBlocked={!props.modelEnabled ? "请先配置模型，再带入修复需求。" :
@@ -671,7 +674,7 @@ export default function Workspace(props: {
               if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
               suggest(text);
               requestAnimationFrame(() => inputRef.current?.focus());
-            }}/>
+            }}/>}
           <button className="history-btn" title="版本历史" aria-haspopup="dialog" onClick={() => setMenu(true)}>
             <Icon name="history" size={17}/>版本 {versions.length} ▾
           </button>
@@ -698,11 +701,11 @@ export default function Workspace(props: {
             <Icon name="external" size={16}/>{web && liveIndex === 0 && <span>打开线上</span>}
           </a>}
           <a className="plain-btn export-btn" href={projectUrl + "/export"} title="导出当前源码 JSON" download><Icon name="download" size={16}/>导出</a>
-          <button className="btn share-btn" aria-label="分享" title="分享应用" aria-haspopup="dialog"
+          {!viewer && <><button className="btn share-btn" aria-label="分享" title="分享应用" aria-haspopup="dialog"
             onClick={() => setSharing(true)}><Icon name="share" size={15}/><span>分享</span></button>
           <button className="btn btn-primary publish-btn" disabled={locked || !versions.length || liveIndex === 0}
             title={web && proposal ? "待确认的修改还未应用，当前草稿为 V" + versions.length : undefined}
-            onClick={() => void publish(versions[0].id)}>{liveIndex === 0 ? "已发布" : web && proposal ? "发布 V" + versions.length : "发布草稿"}</button>
+            onClick={() => void publish(versions[0].id)}>{liveIndex === 0 ? "已发布" : web && proposal ? "发布 V" + versions.length : "发布草稿"}</button></>}
         </div>
       </header>
       <main className="ws-body">
@@ -748,7 +751,7 @@ export default function Workspace(props: {
               {debug.job && !responding && <DebugCard key={debug.job.id} job={debug.job} version={project.draftVersionId}
                 name={id => versions.some(v => v.id === id) ? "V" + versionNumber(id) : "历史草稿"}
                 goalsInProposal={!!proposal?.evidence?.goals.length && proposal.debugJobId === debug.job.id}
-                loaded={loadedVersion} cancel={debug.cancel} cancelling={debug.cancelling} proposal={proposal?.id}
+                loaded={loadedVersion} cancel={debug.cancel} cancelling={viewer || debug.cancelling} proposal={proposal?.id}
                 blocked={locked || !!proposal || !!questions.length || !!input.trim() || !!reference}
                 canLocate={canLocateDiagnosis}
                 locate={position => {
@@ -833,8 +836,9 @@ export default function Workspace(props: {
             key={project.draftVersionId} projectId={project.id} versionId={project.draftVersionId}
             reproduce={canReproduce ? prepareReproduction : undefined}
             version={versionNumber(project.draftVersionId)} open={taskOpen} change={setCheckingTask}/>}
-          {collaborating && !taskOpen && <WorkControls work={work} enabled={props.modelEnabled}
+          {!viewer && collaborating && !taskOpen && <WorkControls work={work} enabled={props.modelEnabled}
             reading={reading} expand={() => setReading(value => !value)}/>}
+          {viewer ? <div className="invite-view">只读模式 · 验证邀请码后可修改应用</div> :
           <div className="composer" hidden={taskOpen || collaborating}>
             {!props.modelEnabled && <p className={feedbackStyles.offline} role="status">
               模型未启用。已有草稿和对话仍可查看，配置模型后刷新即可继续。
@@ -905,7 +909,7 @@ export default function Workspace(props: {
                   : <button className="btn btn-primary btn-sm" onClick={() => void send()} disabled={!canSend}>{manual ? "发送" : "发送 ⏎"}</button>}
               </div>
             </div>
-          </div>
+          </div>}
         </section>
         <section className="panel work-pane" aria-label="应用工作区">
           <div className="work-actions">
@@ -917,7 +921,7 @@ export default function Workspace(props: {
           <div className="preview-slot" hidden={tab !== "preview"}>
             <PreviewPane key={project.draftVersionId + ":" + reload} url={preview} webLabel={webLabel} onLoaded={setLoadedVersion}
               sync={refresh}
-              insights={project.draftVersionId && tab === "preview" ? {
+              insights={!viewer && project.draftVersionId && tab === "preview" ? {
                 url: projectUrl, version: project.draftVersionId, number: versionNumber(project.draftVersionId),
                 enabled: capabilities.diagnostics, blocked: !props.modelEnabled || locked || !!proposal || !!questions.length || discussing,
                 remaining: 4000 - (input.trim() ? input.trimEnd().length + 1 : 0),
@@ -996,8 +1000,8 @@ export default function Workspace(props: {
             <div className="chips"><small>{v.fileCount} 个文件</small><div className="spacer"/>
               {i > 0 && <button className="btn btn-sm" onClick={() => inspect(v)}>只读预览</button>}
               {i > 0 && capabilities.compare && <button className="btn btn-sm" onClick={() => compare(v.id)}>对比</button>}
-              {i > 0 && <button className="btn btn-sm" disabled={locked} onClick={() => void restore(v.id)}>恢复草稿</button>}
-              {liveIndex !== i && <button className="btn btn-sm" disabled={locked} onClick={() => void publish(v.id)}>发布</button>}
+              {!viewer && i > 0 && <button className="btn btn-sm" disabled={locked} onClick={() => void restore(v.id)}>恢复草稿</button>}
+              {!viewer && liveIndex !== i && <button className="btn btn-sm" disabled={locked} onClick={() => void publish(v.id)}>发布</button>}
             </div>
           </article>)}
           {project.deployUrl && <div className="chips">
@@ -1021,7 +1025,7 @@ export default function Workspace(props: {
       </StudioDialog>}
       {activity && <StudioDialog title="运行活动" close={() => setActivity(false)} side>
         <div className="task-panel">
-          {project.draftVersionId && <RuntimeService key={project.draftVersionId} projectUrl={projectUrl}
+          {!viewer && project.draftVersionId && <RuntimeService key={project.draftVersionId} projectUrl={projectUrl}
             versionId={project.draftVersionId} version={versionNumber(project.draftVersionId)} disabled={locked}
             reload={() => { setReading(false); setTab("preview"); setReload(n => n + 1); }}/>}
           <small>最近一次任务</small>

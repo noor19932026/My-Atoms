@@ -4,7 +4,7 @@ import { projectUsage } from "@/lib/usage";
 import { conversation } from "@/lib/dialogue";
 import Workspace from "@/components/Workspace";
 import * as store from "@/lib/store";
-import { accessProject } from "@/lib/session";
+import { accessProject, editorAccess } from "@/lib/session";
 import { llmEnabled } from "@/lib/llm";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +26,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   const latest = versions[0] ?? null;
   const lastRun = runs.length ? runs[runs.length - 1] : null;
 
+  const access = await editorAccess();
   const capabilities = features();
   const readOnlyAgent = process.env.ATOMS_AGENT_READONLY === "1";
   const history = conversation(project, runs, versions, usage.byRef);
@@ -34,6 +35,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   return (
     <Workspace
       key={project.id}
+      access={access}
       project={project}
       initialFiles={files}
       initialVersions={versions.map((v) => ({
@@ -50,7 +52,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
       capabilities={capabilities}
       initialDiagnostics={capabilities.diagnostics ? store.diagnostics(project.id) : []}
       modelEnabled={llmEnabled()}
-      readOnlyAgent={readOnlyAgent}
+      readOnlyAgent={access !== "viewer" && readOnlyAgent}
       allowReproduction={readOnlyAgent && process.env.ATOMS_DISABLE_DEBUG !== "1" && llmEnabled("TASK")}
       initialEvents={events}
       initialPreviewUrl={latest ? `/api/preview/${project.id}?v=${latest.id}` : null}

@@ -6,6 +6,7 @@
     "node": ">=24"
   },
   "scripts": {
+    "invite:generate": "node scripts/generate-invite.mjs",
     "setup": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/setup.mjs",
     "dev": "node scripts/config.mjs dev",
     "build": "next build",

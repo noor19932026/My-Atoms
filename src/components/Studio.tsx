@@ -8,6 +8,7 @@ import Gallery from "./community/Gallery";
 import { Crew, Icon, Mark } from "./StudioIcons";
 import { ProjectCard } from "./StudioCards";
 import NewProject from "./NewProject";
+import InviteControl from "./InviteControl";
 import StudioDialog from "./StudioDialog";
 import { loadDraft, projectTitle, readIds, saveDraft, saveIds } from "./studioState";
 
@@ -21,10 +22,12 @@ const sections = { discover: "发现", projects: "我的项目" };
 type Section = keyof typeof sections;
 
 
-export default function Studio({ view, projects, modelName, sharedWorkspace }: {
+export default function Studio({ view, projects, modelName, sharedWorkspace, access }: {
+  access?: import("@/lib/invite").InviteAccess;
   view: StudioView; projects: Project[]; modelName: string | null; sharedWorkspace: boolean;
 }) {
   const router = useRouter();
+  const viewer = access === "viewer";
   const isHome = view === "home";
   const isShelf = view === "projects";
   const isLibrary = view === "resources";
@@ -129,17 +132,22 @@ export default function Studio({ view, projects, modelName, sharedWorkspace }: {
         <button className="engine" data-offline={!modelName} onClick={() => setHelp(true)} title="查看当前工作区说明">
           <i className="dot"/>{modelName ? modelName + " 已配置" : "模型未配置"}
         </button>
-        {!isHome && <Link href="/" className="btn btn-primary new-btn"><Icon name="plus" size={16}/>新建项目</Link>}
+        {(!isHome || !viewer) && <InviteControl access={access}/>}
+        {!isHome && !viewer && <Link href="/" className="btn btn-primary new-btn"><Icon name="plus" size={16}/>新建项目</Link>}
       </header>
       {isHome && <section className="hero">
         <Crew/>
-        <h1>{planning ? "先聊聊你的想法" : "今天想创造什么？"}</h1>
-        <NewProject modelName={modelName} prompt={planning ? idea ?? prompt : prompt} update={planning ? setIdea : fill}
+        <h1>{viewer ? "探索 Atoms Mini 的作品" : planning ? "先聊聊你的想法" : "今天想创造什么？"}</h1>
+        {viewer ? <div className="invite-welcome">
+          <p>当前为只读模式，可以查看项目、源码和预览。验证邀请码后即可创建和修改应用。</p>
+          <Link className="btn" href="/projects" prefetch={false}>{projectsName}</Link>
+          <InviteControl access={access}/>
+        </div> : <NewProject modelName={modelName} prompt={planning ? idea ?? prompt : prompt} update={planning ? setIdea : fill}
           planning={planning} changeMode={setPlanning}
           clearSubmitted={value => {
             if (value === prompt.trim()) fill("");
             setIdea(undefined);
-          }}/>
+          }}/>}
         {sharedWorkspace && <p className="shelf-note">共享演示 · 项目和对话对其他演示访客可见，请使用示例信息。</p>}
       </section>}
       <section className={"gallery" + (isHome ? " featured" : "")} aria-label={listing ? "项目列表" : "资源列表"}>
@@ -155,16 +163,17 @@ export default function Studio({ view, projects, modelName, sharedWorkspace }: {
             <label className="find"><Icon name="search" size={16}/><input aria-label={listing ? "搜索项目" : "搜索资源"} type="search"
               placeholder={listing ? "搜索项目" : "搜索资源"} value={search} onChange={e => setSearch(e.target.value)}/></label>}
         </div>
-        {!listing ? <Gallery featured={isHome} projects={ordered} search={query} onClear={() => setSearch("")}/> :
+        {!listing ? <Gallery viewer={viewer} featured={isHome} projects={ordered} search={query} onClear={() => setSearch("")}/> :
           visible.length ? <div className="gallery-grid">
-          {visible.slice(0, limited).map(p => <ProjectCard project={p} key={p.id} starred={stars.includes(p.id)} toggle={() => toggleStar(p.id)}/>)}
+          {visible.slice(0, limited).map(p => <ProjectCard viewer={viewer} project={p} key={p.id} starred={stars.includes(p.id)} toggle={() => toggleStar(p.id)}/>)}
         </div> : <div className="blank">
           <Icon name={onlyStars ? "star" : "folder"} size={28}/>
-          <strong>{query ? "没有匹配的项目" : onlyStars ? "还没有星标项目" : "创建你的第一个应用"}</strong>
+          <strong>{query ? "没有匹配的项目" : onlyStars ? "还没有星标项目" : viewer ? "暂无可查看的项目" : "创建你的第一个应用"}</strong>
           {query || onlyStars ? <button className="btn" onClick={() => { setSearch(""); setOnlyStars(false); }}>显示全部项目</button> :
+            viewer ? <Link className="btn" href="/resources">浏览作品</Link> :
             <Link className="btn btn-primary" href="/" onClick={() => window.scrollTo(0,0)}>新建项目</Link>}
         </div>}
-        {isShelf && <p className="shelf-note">{sharedWorkspace ? "演示访客可查看和修改工作区项目。" : "仅显示当前会话创建的应用。"}星标保存在此浏览器中。</p>}
+        {isShelf && <p className="shelf-note">{viewer ? "只读模式，输入邀请码后可创建和修改应用。" : sharedWorkspace ? "工作区项目与对话由演示访客共享。" : "仅显示当前会话创建的应用。"}星标保存在此浏览器中。</p>}
       </section>
     </main>
     {help && <StudioDialog title={workspaceName} close={() => setHelp(false)}>

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Icon, Mark } from "../StudioIcons";
 import StudioDialog from "../StudioDialog";
 import { RequestFeedback } from "../RunHistory";
+import InviteControl from "../InviteControl";
 import { MessageFooter, UserMessage } from "../MessageFooter";
 import BriefPanel from "./BriefPanel";
 import { activeRevision, discussionLabel } from "./client";
@@ -16,7 +17,8 @@ const actions = {
   cancel: "正在取消讨论…", confirm: "正在创建项目…", opening: "正在进入工作台…",
 };
 
-export default function DesignDesk({ modelName }: { modelName: string | null }) {
+export default function DesignDesk({ modelName, access }: { modelName: string | null; access?: import("@/lib/invite").InviteAccess }) {
+  const viewer = access === "viewer";
   const { session, busy, issue, reply, setReply, sending, open, leave, submit, retry, waitingForAnswer, failedAction } =
     useDiscussion(!!modelName);
   const [history, setHistory] = useState(false);
@@ -67,13 +69,14 @@ export default function DesignDesk({ modelName }: { modelName: string | null }) 
       <div className="desk-name">需求讨论</div>
       {session && <span className={"discussion-status " + (current || archived ? session.status : "clarifying")}>
         {waitingForAnswer ? "整理中" : !archived && failedAction ? "待更新" :
-          !archived && !modelName ? "模型未配置" : discussionLabel(session)}
+          viewer ? "只读" : !archived && !modelName ? "模型未配置" : discussionLabel(session)}
       </span>}
       <div className="spacer"/>
       <button className="plain-btn desk-history" aria-label="讨论历史" onClick={() => setHistory(true)} disabled={!!busy}>
         <Icon name="history" size={16}/><span>讨论历史</span>
       </button>
-      {session && !archived && <button className="btn btn-sm" onClick={() => setCancel(true)} disabled={locked && !waitingForAnswer}>取消讨论</button>}
+      <InviteControl access={access}/>
+      {!viewer && session && !archived && <button className="btn btn-sm" onClick={() => setCancel(true)} disabled={locked && !waitingForAnswer}>取消讨论</button>}
     </header>
     {issue && <div className="discussion-error" role="alert">
       <span>{issue.text}</span>
@@ -94,7 +97,7 @@ export default function DesignDesk({ modelName }: { modelName: string | null }) 
         <section className="design-chat" aria-label="需求对话">
           <div className="design-section-head">
             <h2><Icon name="spark"/>讨论记录</h2>
-            <small>{modelName ? modelName + " · 确认后才会开发" : "模型未配置"}</small>
+            <small>{viewer ? "只读模式" : modelName ? modelName + " · 确认后才会开发" : "模型未配置"}</small>
           </div>
           <div className="discussion-feed" ref={feed} role="log" aria-label="讨论消息">
             {session.messages.map((m, i) => {
@@ -113,7 +116,7 @@ export default function DesignDesk({ modelName }: { modelName: string | null }) 
             {sending && <div className="design-line user"><div className="design-bubble">{sending}</div></div>}
             {busy && <RequestFeedback text={actions[busy]}/>}
           </div>
-          {!archived && !modelName ? <p className="discussion-archive">模型未配置。可以查看历史消息，配置服务端模型后请刷新。</p> :
+          {viewer ? <p className="discussion-archive">输入邀请码后即可发起讨论、修改方案和确认开发。</p> : !archived && !modelName ? <p className="discussion-archive">模型未配置。可以查看历史消息，配置服务端模型后请刷新。</p> :
             !archived ? <div className="discussion-compose">
             {!ready && !mustResend && !waitingForAnswer && <div className="discussion-actions">
               <AnswerActions draft={draft} locked={locked}/>

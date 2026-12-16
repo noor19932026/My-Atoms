@@ -12,6 +12,13 @@ const root = process.env.ATOMS_DATA_DIR || path.join(process.cwd(), ".data");
 export const uid = (prefix: string) => prefix + randomUUID().replaceAll("-", "");
 export const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 export const sharedDemo = () => process.env.ATOMS_SHARED_DEMO === "1";
+export const inviteRequired = () => !["", "0"].includes(process.env.ATOMS_INVITE_REQUIRED?.trim() ?? "");
+
+// Invalidate writable sandbox grants when invitation mode or its list changes.
+function previewEnv() {
+  const env = sharedDemo() ? "preview-shared" : "preview";
+  return inviteRequired() ? env + ":" + digest(process.env.ATOMS_INVITE_CODES ?? "") : env;
+}
 
 let connection: DatabaseSync | undefined;
 function db() {
@@ -808,7 +815,7 @@ export type Environment = "preview" | "live";
 
 export function issueGrant(pid: string, subject: string, env: Environment | "community" | "history", binding: string) {
   const token = randomBytes(32).toString("hex");
-  const grantEnv = sharedDemo() && (env === "preview" || env === "history") ? env + "-shared" : env;
+  const grantEnv = env === "preview" ? previewEnv() : sharedDemo() && env === "history" ? "history-shared" : env;
   db().prepare("DELETE FROM grants WHERE expires<=?").run(Date.now());
   db().prepare("INSERT INTO grants VALUES(?,?,?,?,?,?)")
     .run(digest(token), pid, subject, grantEnv, binding, Date.now() + (env === "history" ? 900_000 : 3600_000));
@@ -826,9 +833,12 @@ export function withRecords(pid: string, token: string, collection: string,
       .get(digest(token), pid, Date.now());
     if (!grant) return 401;
     let env = grant.env;
-    if (env === "preview-shared" || env === "history-shared") {
+    if (String(env).startsWith("preview")) {
+      if (env !== previewEnv()) return 401;
+      env = "preview";
+    } else if (env === "history-shared") {
       if (!sharedDemo()) return 401;
-      env = env === "preview-shared" ? "preview" : "history";
+      env = "history";
     }
     // 历史授权只允许按旧结构读取作者当前预览记录，不把连接交给通用写处理器。
     if (env === "history") {

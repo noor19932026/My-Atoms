@@ -177,3 +177,20 @@ svg { display: block; flex-shrink: 0; }
   .studio-bar .engine { max-width: 92px; }
   .segments button { padding: 0 8px; }
 }
+
+.invite-trigger { white-space: nowrap; flex: none; }
+.invite-form { display: grid; gap: 18px; padding: 20px 22px; text-align: left; color: var(--text); font-size: 14px; }
+.invite-form p { margin: 0; line-height: 1.75; color: var(--muted); }
+.invite-form p[role=alert] { color: #b52839; }
+.invite-form label { display: grid; gap: 8px; font-weight: 600; }
+.invite-form input { width: 100%; min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-weight: 400; }
+.invite-form input:focus { outline: 2px solid #6476ee; }
+.invite-form > div, .invite-welcome { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+.invite-welcome { justify-content: center; }
+.invite-welcome p { width: 100%; line-height: 1.65; margin: 0 0 10px; color: var(--muted); font-size: 15px; }
+.invite-welcome .invite-trigger { padding: 0 18px; min-height: 38px; }
+.invite-view { font-size: 13px; text-align: center; padding: 12px 8px; color: var(--muted); }
+@media (max-width: 560px) {
+  .studio-bar:has(.invite-trigger) .engine { display: none; }
+  .invite-form { padding: 16px; }
+}
