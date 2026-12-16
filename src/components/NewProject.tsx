@@ -22,6 +22,7 @@ export default function NewProject({ prompt, update, modelName, planning, change
   const [discussing, setDiscussing] = useState(false);
   const creating = useRef(false);
   const attempt = useRef<{ prompt: string; requestId: string } | null>(null);
+  const direct = useRef<{ prompt: string; requestId: string } | null>(null);
   const [plan, setPlan] = useState(false);
   const [audience, setAudience] = useState("");
   const [fields, setFields] = useState("");
@@ -57,15 +58,23 @@ export default function NewProject({ prompt, update, modelName, planning, change
         await discuss(value);
         return;
       }
+      // A lost creation response may already have produced a project. Replay the original key.
+      if (direct.current?.prompt !== value) direct.current = { prompt: value, requestId: requestId() };
       const res = await fetch(appPath("/api/projects"), {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: value }),
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(direct.current),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "创建失败");
+      if (!res.ok) {
+        if (typeof data?.error === "string" && data.code !== "in_progress") direct.current = null;
+        throw new Error(data?.error || "创建失败");
+      }
       if (data.clarification) {
+        direct.current = null;
         await discuss(value);
         return;
       }
+      if (!data.project?.slug) throw new Error("未能确认创建结果，请保留原需求并重试。");
+      direct.current = null;
       saveDraft("");
       router.push("/w/" + data.project.slug);
     } catch (e) {

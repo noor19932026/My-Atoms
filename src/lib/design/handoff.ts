@@ -18,6 +18,7 @@ export async function createInitial(
   owner: string, buildPrompt: string,
   approved?: { session: DesignSession; bind: (sql: DatabaseSync, project: Project, run: Run) => void },
   directKind?: WebKind | "data",
+  bindDirect?: (sql: DatabaseSync, project: Project, run: Run) => void,
 ): Promise<{ project: Project; run: Run }> {
   if (typeof buildPrompt !== "string" || buildPrompt.trim().length < 2 || buildPrompt.length > 4000)
     reject("需求需要包含 2 到 4000 个字符，请精简后再试。");
@@ -36,7 +37,7 @@ export async function createInitial(
     id: uid("p_"), slug: uid("").slice(0, 16), name: brief?.title || prompt.slice(0, 24),
     prompt, status: "draft", spec: null, createdAt: now, updatedAt: now,
   };
-  const run = await startRun(project, prompt, "create", { owner, bind: approved?.bind, buildPrompt, approvedKind: kind });
+  const run = await startRun(project, prompt, "create", { owner, bind: approved?.bind ?? bindDirect, buildPrompt, approvedKind: kind });
   return { project, run };
 }
 

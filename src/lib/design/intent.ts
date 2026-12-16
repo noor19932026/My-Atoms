@@ -1,6 +1,6 @@
 import { clarifyCreation } from "../web/intent";
 
-/** Shared by the homepage and direct-create API. No storage, model or browser dependency. */
+/** Legacy offline comparison only. The homepage and direct-create API use creationIntent. */
 export function shouldPlan(prompt: string): boolean {
   const input = prompt.trim();
   if (!input) return false;

@@ -7,7 +7,6 @@ import { clean } from "../context/policy";
 import { offlineHint } from "../web/intent";
 import * as core from "../store";
 import type { Project, Exchange } from "../types";
-import { classifyIssue } from "./intent";
 import { iterationIntent, type Intent } from "../agent-intent";
 import { projectEvidence } from "./evidence";
 import type { DebugJob } from "./types";
@@ -42,7 +41,7 @@ function clarify(project: Project, prompt: string, text: string, intent?: Intent
 }
 
 // 先重放同一请求，只有新的自然语言请求才调用意图模型。
-export async function dispatch(project: Project, owner: string, input: unknown, auto = false): Promise<Response | Intent | null> {
+export async function dispatch(project: Project, owner: string, input: unknown, auto = false, resolved?: Intent): Promise<Response | Intent | null> {
   const parsed = command.safeParse(input);
   if (!parsed.success) throw new DebugError(400, "请提供有效的故障描述、草稿版本、调试模式和请求号。");
   const cmd = parsed.data;
@@ -51,7 +50,7 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   if (previous) return response({ debugJob: visibleJob(previous) });
   if (!project.spec || project.draftVersionId !== cmd.baseVersionId)
     throw new DebugError(409, "草稿已变化，请刷新后重新排查。");
-  const history = previousIssues(scope, project);
+  const history = (cmd.issueId || cmd.mode === "reproduce" || resolved?.followup) ? previousIssues(scope, project) : [];
   const last = cmd.issueId ? history.find(job => job.issueId === cmd.issueId) : history[0];
   if (cmd.issueId && !last) throw new DebugError(409, "该问题不在当前草稿的有效版本链上。");
   const hasModel = llmEnabled();
@@ -60,8 +59,8 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   const repeat = cmd.mode === "reproduce" && last?.baseVersionId === cmd.baseVersionId && last.prompt === cmd.prompt &&
     last.plan && validPlan(last.plan);
   if (hasModel && !repeat && !llmEnabled("TASK")) throw new DebugError(503, "意图模型配置不完整，请检查配置后重试。");
-  const route = hasModel && !repeat
-    ? await iterationIntent(owner, project, cmd.prompt, cmd.issueId ? last : history) : undefined;
+  const route = resolved ?? (hasModel && !repeat
+    ? await iterationIntent(owner, project, cmd.prompt, cmd.issueId ? last : undefined) : undefined);
   if (route && (core.ownedProject(owner, project.id)?.draftVersionId !== cmd.baseVersionId ||
       core.pendingReview(project.id)?.id !== pendingId || core.listExchanges(project.id).at(-1)?.id !== latest))
     throw new DebugError(409, "分析期间草稿或讨论发生了变化，请刷新后重试。");
@@ -74,29 +73,15 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
     return answerQuestion(project, cmd.prompt, owner);
   }
   const follow = route?.followup && (cmd.issueId ? last : history[(route.issueNumber ?? 1) - 1]);
-  // 历史上下文单独传递，保留本轮完整描述。旧模型关闭模式只用于只读复现及拒绝修改。
-  const intent = route || repeat ? { kind: "issue", prompt: cmd.prompt,
-    issueId: follow ? follow.issueId : undefined, message: undefined } : classifyIssue(cmd.prompt, last);
-  if (auto && intent.kind === "change") return null;
-  if (auto && intent.kind === "question") {
-    const decision = decide(project, cmd.prompt);
-    if ("exchange" in decision) return response({ exchange: decision.exchange });
-    if (project.spec.web) return answerQuestion(project, cmd.prompt, owner);
-    return clarify(project, cmd.prompt, "请说明出错的模块和触发操作。本次只分析，不修改草稿。");
-  }
-  if (intent.kind === "clarify" || (cmd.mode === "repair" && intent.kind === "question")) {
-    const message = intent.message || "请明确需要修复的操作和预期结果，或选择只复现。";
-    if (auto) return clarify(project, cmd.prompt, message);
-    throw new DebugError(422, message);
-  }
+  if (!route && !repeat && cmd.mode !== "reproduce") throw new DebugError(503, offlineHint);
   if (process.env.ATOMS_DISABLE_DEBUG === "1") throw new DebugError(503, "调试功能暂时关闭，未生成修改方案。");
   if (cmd.mode === "repair" && process.env.ATOMS_DEBUG_REPRODUCE_ONLY === "1")
     throw new DebugError(409, "当前只允许复现，请选择只复现。");
   if (core.pendingReview(project.id)) throw new DebugError(409, "请先确认或取消待处理方案，再排查已保存的草稿。");
   const unsupported = capabilityLimit(cmd.prompt);
   if (unsupported) throw new DebugError(422, unsupported);
-  const prompt = clean(intent.prompt);
-  const related = follow || ((intent.issueId || cmd.issueId) ? last : history.find(j => j.prompt === prompt));
+  const prompt = clean(cmd.prompt);
+  const related = follow || (cmd.issueId ? last : history.find(j => j.prompt === prompt));
   if (hasModel && cmd.mode === "repair" && !llmEnabled("REPAIR"))
     throw new DebugError(503, "开发模型配置不完整，本次未生成候选。");
   if (!llmEnabled() && !(cmd.mode === "reproduce" &&
@@ -108,11 +93,11 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   return response({ debugJob: visibleJob(job) });
 }
 
-export async function detectDebug(project: Project, owner: string, raw: Record<string, unknown>, prompt: string) {
+export async function detectDebug(project: Project, owner: string, raw: Record<string, unknown>, prompt: string, resolved?: Intent) {
   try {
     const input = { requestId: raw.requestId ?? core.uid("intent_"), baseVersionId: raw.baseVersionId ?? project.draftVersionId,
       prompt, mode: "repair", issueId: raw.issueId };
-    return await dispatch(project, owner, input, true);
+    return await dispatch(project, owner, input, true, resolved);
   } catch (error) { return failure(error); }
 }
 

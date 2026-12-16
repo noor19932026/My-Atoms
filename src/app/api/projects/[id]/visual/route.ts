@@ -1,7 +1,8 @@
 import { accessProjectScope, missing } from "@/lib/session";
 import { digest, getArtifact, getVersion, ownedProject, reserveRequest, uid } from "@/lib/store";
 import { capturePreview, type CapturedPreview } from "@/lib/qa/debug";
-import { analyzeVisual, selectionOf, visualRequest, VisualError } from "@/lib/visual";
+import { analyzeVisual, authorizeVisualImages, selectionOf, visualRequest, VisualError } from "@/lib/visual";
+import { issueVisualContext, revokeVisualCapture } from "@/lib/agents/visual";
 import { visionStatus } from "@/lib/llm";
 
 export const runtime = "nodejs";
@@ -15,9 +16,15 @@ const response = (data: object, status = 200) => Response.json(data,
   { status, headers: { "Cache-Control": "private, no-store" } });
 const stale = () => response({ error: "草稿已切换或截图已过期，请刷新截图。" }, 409);
 
+function discard(captureId: string) {
+  const shot = shots.get(captureId);
+  if (shot) revokeVisualCapture(shot.pid, captureId);
+  shots.delete(captureId);
+}
+
 export async function GET(req: Request, ctx: Context) {
   const { id } = await ctx.params;
-  const scope = await accessProjectScope(id);
+  const scope = await accessProjectScope(id, req);
   if (!scope) return missing();
   const params = new URL(req.url).searchParams;
   const version = params.get("versionId");
@@ -32,11 +39,12 @@ export async function GET(req: Request, ctx: Context) {
   try {
     const page = await capturePreview({ spec: snapshot.spec, artifact, viewport, signal: req.signal, timeoutMs: 30000 });
     if (ownedProject(scope.owner, id)?.draftVersionId !== version) return stale();
-    while (shots.size >= 12) shots.delete(shots.keys().next().value!);
+    for (const [key, prior] of shots) if (prior.pid === id) discard(key);
+    while (shots.size >= 12) discard(shots.keys().next().value!);
     const captureId = uid("shot_");
     const ttl = 300000;
     shots.set(captureId, { page, owner: scope.owner, pid: id, version, viewport, expires: Date.now() + ttl });
-    setTimeout(() => shots.delete(captureId), ttl).unref();
+    setTimeout(() => discard(captureId), ttl).unref();
     return response({ ...page, versionId: version, captureId, vision: visionStatus().enabled });
   } catch {
     return response({ error: "未能取得隔离预览截图。请检查浏览器运行环境，或直接描述现象。" }, 503);
@@ -75,13 +83,20 @@ export async function POST(req: Request, ctx: Context) {
         shot.version !== scope.project.draftVersionId || shot.version !== data.versionId || shot.viewport !== data.viewport)
       return stale();
     selectionOf(shot.page, data);
-    if (visionStatus().enabled) {
+    if (authorizeVisualImages(data)) {
       const limit = reserveRequest(scope.owner, true);
       if (limit) return response({ error: limit }, 429);
     }
-    const result = await analyzeVisual(shot.page, data, req.signal);
-    if (ownedProject(scope.owner, id)?.draftVersionId !== shot.version) return stale();
-    return response(result);
+    revokeVisualCapture(id, data.captureId);
+    const current = () => {
+      if (shots.get(data.captureId) !== shot || shot.expires <= Date.now() ||
+          ownedProject(scope.owner, id)?.draftVersionId !== shot.version)
+        throw new VisualError(409, "草稿或截图已变化，请重新截图。");
+    };
+    const result = await analyzeVisual(shot.page, data, req.signal, current);
+    current();
+    const visualContext = issueVisualContext({ pid: id, owner: scope.owner }, shot.page, data, result, shot.expires);
+    return response({ ...result, visualContext });
   } catch (error) {
     if (error instanceof VisualError) return response({ error: error.message }, error.status);
     return response({ error: "无法分析当前页面，请稍后再试。" }, 503);

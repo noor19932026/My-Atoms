@@ -1,8 +1,11 @@
 import sharp from "sharp";
 import { z } from "zod";
 import { clean } from "./context/policy";
+import { VisualError } from "./agents/visual";
 import { chatJson, visionStatus } from "./llm";
 import type { CapturedPreview, PreviewElement } from "./qa/debug";
+
+export { VisualError };
 
 const coordinate = z.number().finite().nonnegative();
 export const visualRequest = z.object({
@@ -12,12 +15,23 @@ export const visualRequest = z.object({
   ref: z.string().regex(/^e[0-9a-f]{8}$/).optional(),
   region: z.object({ x: coordinate, y: coordinate, width: coordinate.min(1), height: coordinate.min(1) }).strict().optional(),
   image: z.string().max(2800000).optional(),
+  imageConsent: z.literal(true).optional(),
   prompt: z.string().trim().max(4000).default(""),
-}).strict().refine(v => !v.ref || !v.region);
-type Selection = z.infer<typeof visualRequest>;
-export class VisualError extends Error {
-  status: number;
-  constructor(status: number, message: string) { super(message); this.status = status; }
+}).strict().refine(v => (!v.ref || !v.region) && (v.image === undefined || v.imageConsent === true) &&
+  !/data:image\//i.test(v.prompt));
+export type Selection = z.infer<typeof visualRequest>;
+export type VisualReport = {
+  source: "layout" | "vision"; model?: string; text: string; observations: string[]; suggestions: string[];
+};
+
+export function authorizeVisualImages(query: Selection, enabled = visionStatus().enabled) {
+  if (!enabled) {
+    if (query.image !== undefined) throw new VisualError(503, "未配置视觉模型，未发送参考图。");
+    return false;
+  }
+  if (query.imageConsent !== true)
+    throw new VisualError(400, "请确认允许本次视觉分析发送截图与所选参考图。");
+  return true;
 }
 
 export async function normalizeUpload(value: string) {
@@ -86,16 +100,22 @@ const advice = z.object({
   problems: z.array(z.string().trim().min(1).max(240)).max(5),
   changes: z.array(z.string().trim().min(1).max(280)).min(1).max(5),
 });
-export async function analyzeVisual(page: CapturedPreview, query: Selection, signal?: AbortSignal) {
+export async function analyzeVisual(page: CapturedPreview, query: Selection, signal?: AbortSignal,
+  beforeSend?: () => void): Promise<VisualReport> {
   const { targets, location, issues } = layoutNotes(page, query);
   const profile = visionStatus();
   if (!profile.enabled) {
     if (query.image) throw new VisualError(503, "未配置视觉模型，未发送参考图。");
-    return { source: "layout" as const, text: [location, page.summary, ...issues,
+    return { source: "layout", observations: [location, page.summary], suggestions: issues,
+      text: [location, page.summary, ...issues,
       "当前仅提供结构测量，未调用视觉模型。"].join("\n") };
   }
+  // Capture IDs are present on all requests originating in the workspace.
+  if (query.captureId) authorizeVisualImages(query);
   const images = [page.image];
   if (query.image) images.push(await normalizeUpload(query.image));
+  beforeSend?.();
+  signal?.throwIfAborted();
   try {
     const result = advice.parse(await chatJson({ stage: "VISION", signal, images,
       system: [
@@ -108,8 +128,10 @@ export async function analyzeVisual(page: CapturedPreview, query: Selection, sig
       user: JSON.stringify({ request: clean(query.prompt), location, summary: page.summary, elements: targets, observations: issues,
         controls: page.elements.filter(e => e.target || e.tag === "dialog").slice(0, 24) }),
     }));
-    return { source: "vision" as const, model: profile.model, text: [location, clean(result.style),
-      ...result.problems.map(s => "观察 · " + clean(s)), ...result.changes.map(s => "建议 · " + clean(s))].join("\n") };
+    const observations = [location, clean(result.style), ...result.problems.map(clean)];
+    const suggestions = result.changes.map(clean);
+    return { source: "vision", model: profile.model, observations, suggestions, text: [location, clean(result.style),
+      ...observations.slice(2).map(s => "观察 · " + s), ...suggestions.map(s => "建议 · " + s)].join("\n") };
   } catch {
     throw new VisualError(503, "视觉模型未能完成分析，草稿未改变。可重试或直接描述修改。");
   }

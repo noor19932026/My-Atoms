@@ -28,7 +28,8 @@ def check(browser, bundle, png, jpeg, width, vision, model=True):
                               name="对齐检查", draftVersionId="v1"), versions=[dict(id="v1")],
                  files={}, runs=[], events=[], diagnostics=[], proposal=None, history=[],
                  capabilities=dict(diagnostics=True, compare=True))
-    posts, services, views, errors = [], [], [], []
+    posts, services, views, errors, messages = [], [], [], [], []
+    reference = dict(ref="vis_" + "a" * 32, versionId="v1", viewport="mobile", adoption="reference")
     screenshots = 0
     image = "data:image/png;base64," + base64.b64encode(png).decode()
     service = dict(status="stopped")
@@ -68,7 +69,15 @@ def check(browser, bundle, png, jpeg, width, vision, model=True):
             if len(posts) == 1:
                 handler.fulfill(status=409, json=dict(error="截图过期"))
             else:
-                handler.fulfill(json=dict(source="vision" if vision else "layout", text="离线界面检查文字"))
+                handler.fulfill(json=dict(source="vision" if vision else "layout", text="离线界面检查文字",
+                                          observations=["离线界面检查文字"], suggestions=["这条建议不能进入用户原话"],
+                                          visualContext=reference))
+        elif url.path == project + "/runs" and req.method == "POST":
+            messages.append(req.post_data_json)
+            if len(messages) == 1:
+                handler.fulfill(status=502, body="request interrupted")
+            else:
+                handler.fulfill(json={"exchange": {"kind": "answer"}})
         elif url.path == project + "/runtime-service":
             if req.method == "POST":
                 body = req.post_data_json
@@ -135,9 +144,10 @@ def check(browser, bundle, png, jpeg, width, vision, model=True):
         assert post["prompt"] == ("标题靠左\n对齐卡片" if model else "对齐卡片")
         assert image not in post.values()
         if vision:
+            assert post.get("imageConsent") is True
             assert post["image"] == "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
         else:
-            assert "image" not in post
+            assert "image" not in post and "imageConsent" not in post
         for key, value in dict(x=40, y=40, width=280, height=140).items():
             assert abs(post["region"][key] - value) < 4, post["region"]
         assert modal.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
@@ -147,9 +157,33 @@ def check(browser, bundle, png, jpeg, width, vision, model=True):
             Path(folder).mkdir(parents=True, exist_ok=True)
             page.screenshot(path=Path(folder) / f"visual-{width}.png")
         if model:
+            adopt = modal.get_by_label("采纳全部建议")
+            assert not adopt.is_checked()
+            if vision:
+                adopt.check()
             button(modal, "用于修改").click()
-            assert editor.input_value().startswith("标题靠左\n对齐卡片\n")
-            assert "离线界面检查文字" in editor.input_value() and "base64" not in editor.input_value()
+            prompt = "标题靠左\n对齐卡片"
+            expect(editor).to_have_value(prompt)
+            context = page.locator('[data-message-reference="visual"]')
+            expect(context).to_contain_text("采纳全部建议" if vision else "仅作参考")
+            expect(context).to_contain_text("手机首屏")
+            assert not messages
+            editor.press("Enter")
+            expect(page.locator(".request-error")).to_be_visible()
+            expect(editor).to_have_value(prompt)
+            expect(context).to_be_visible()
+            editor.press("Enter")
+            expect(context).to_have_count(0)
+            assert len(messages) == 2 and messages[0] == messages[1]
+            expected = dict(reference, adoption="all" if vision else "reference")
+            assert messages[0] == dict(prompt=prompt, requestId=messages[0]["requestId"], debug=True, discuss=False,
+                                       view=dict(kind="draft", ref="v1"), baseVersionId="v1", visualContext=expected)
+            expect(button(page, "视觉检查")).to_be_enabled()
+            editor.fill(prompt)
+            with page.expect_response(lambda r: r.url.endswith("/runs")):
+                editor.press("Enter")
+            assert messages[-1]["requestId"] != messages[0]["requestId"] and "visualContext" not in messages[-1]
+            print("PASS", width, "explicit visual consent, attachment only, user text and replay keys")
             if width < 500:
                 button(page, "收起对话").click()
         else:

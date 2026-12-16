@@ -3,7 +3,7 @@ import { offlineHint } from "../web/intent";
 import { reserveRequest } from "../store";
 import { discuss } from "./agent";
 import { handoff } from "./handoff";
-import { beginTurn, bindProject, cancelDiscussion, DesignError, getSession, releaseTurn, saveTurn,
+import { assertActiveTurn, beginTurn, bindProject, cancelDiscussion, DesignError, getSession, readDesignPlan, releaseTurn, saveTurn,
   type DesignCommand, type Turn } from "./store";
 import type { DesignSession } from "./types";
 
@@ -38,16 +38,23 @@ export async function applyCommand(command: DesignCommand) {
   try {
     if (turn.action === "cancel") return response(cancelDiscussion(turn), turn.action);
     if (turn.action === "confirm") return response(await confirm(turn), turn.action);
-    const model = llmEnabled();
+    const model = llmEnabled("PLAN") && (turn.action !== "messages" || llmEnabled("INTENT"));
     if (!model) throw new DesignError(503, offlineHint);
     const beforeCall = () => {
+      assertActiveTurn(turn);
       const limit = reserveRequest(turn.owner, true);
       if (limit) throw new DesignError(429, limit);
     };
     const plan = turn.action === "plan";
-    const result = await discuss({ prompt: plan ? "请根据已讨论的内容整理开发方案" : turn.prompt!,
-      previous: turn.previous, history: turn.history, plan, model, beforeCall });
-    return response(saveTurn(turn, result), turn.action);
+    try {
+      const result = await discuss({ prompt: plan ? "请根据已讨论的内容整理开发方案" : turn.prompt!,
+        focus: turn.focus, readPlan: turn.action === "create" ? undefined : () => readDesignPlan(turn),
+        plan, model, beforeCall });
+      return response(saveTurn(turn, result), turn.action);
+    } catch (error) {
+      if (error instanceof Error && "status" in error) throw error;
+      throw new DesignError(503, "未能取得有效的模型方案。请保留本轮输入后重试，尚未开始开发。");
+    }
   } catch (error) {
     releaseTurn(turn);
     throw error;

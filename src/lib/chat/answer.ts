@@ -97,8 +97,8 @@ export function answerDebugDiagnosis(project: Project, prompt: string, owner: st
   return Response.json({ exchange });
 }
 
-export async function answerQuestion(project: Project, prompt: string, owner: string) {
-  const diagnosis = answerDebugDiagnosis(project, prompt, owner);
+export async function answerQuestion(project: Project, prompt: string, owner: string, routed = false) {
+  const diagnosis = !routed && answerDebugDiagnosis(project, prompt, owner);
   if (diagnosis) return diagnosis;
   if (!store.ownedProject(owner, project.id)) return Response.json({ error: "项目不存在" }, { status: 404 });
   if (!llmEnabled("QUESTION")) return Response.json({ error: "模型未配置或已停用，暂时无法回答应用问题。草稿与待确认方案保持不变。" }, { status: 503 });

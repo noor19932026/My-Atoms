@@ -5,8 +5,9 @@ import StudioDialog from "./StudioDialog";
 import { Icon } from "./StudioIcons";
 import type { VersionLite } from "./RunHistory";
 
-export default function HistoryPreview({ version, number, projectUrl, close, history, web }: {
+export default function HistoryPreview({ version, number, projectUrl, close, history, cite, web }: {
   web?: boolean; version: VersionLite; number: number; projectUrl: string; close: () => void; history: () => void;
+  cite?: () => void;
 }) {
   const [mobile, setMobile] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -35,6 +36,7 @@ export default function HistoryPreview({ version, number, projectUrl, close, his
           "按 V" + number + " 的字段展示当前预览数据。仅供查看，不会改动草稿或线上应用。"}</small>
         <div className="chips">
           <button className="btn" onClick={history}>返回版本历史</button>
+          {cite && <button className="btn" onClick={cite}>引用此版本</button>}
           <button className="btn btn-primary" onClick={close}>返回工作台</button>
         </div>
       </footer>

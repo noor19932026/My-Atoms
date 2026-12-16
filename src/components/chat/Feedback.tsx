@@ -3,7 +3,7 @@ import { Icon } from "../StudioIcons";
 import styles from "./Feedback.module.css";
 
 export class RejectedMessage extends Error {
-  constructor(public status: number, detail: string) {
+  constructor(public status: number, detail: string, public code?: string) {
     super(detail);
   }
 }
@@ -18,6 +18,7 @@ export function messageIssue(error: unknown, accepted: boolean, hasDraft: boolea
     };
   }
   const { status, message } = error;
+  if (error.code === "in_progress") return { title: "请求处理中", detail: message, sync: true };
   const validation = status === 422 && /校验|未通过|检查失败|不完整|未包含目标字段/.test(message);
   const model = /模型(?:暂时不可用|未配置|响应超时)|未配置或未启用模型|未能取得模型/.test(message);
   const title = validation ? "修改未通过校验" : model ? "模型请求未完成" :

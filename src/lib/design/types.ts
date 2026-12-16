@@ -40,10 +40,22 @@ export type DesignSession = {
   project?: { id: string; slug: string };
   runId?: string;
 };
+export type DesignFocus = {
+  kind?: DesignBrief["kind"];
+  title: string;
+  goal: string;
+  recent: Pick<DesignMessage, "role" | "text">[];
+  pending: string[];
+};
+export type DesignPlan = {
+  brief?: DesignBrief;
+  questions: DesignQuestion[];
+  history: import("./consistency").DiscussionTurn[];
+};
 export type DesignInput = {
-  history?: import("./consistency").DiscussionTurn[];
   prompt: string;
-  previous?: DesignSession;
+  focus?: DesignFocus;
+  readPlan?: () => DesignPlan;
   plan: boolean;
   model: boolean;
   beforeCall?: () => void;

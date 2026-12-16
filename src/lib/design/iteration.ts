@@ -2,7 +2,6 @@ import { z } from "zod";
 import { chatJson, llmModel } from "../llm";
 import type { ProjectContext } from "../context/project";
 import { clean, memoryPolicy } from "../context/policy";
-import { readOnlyIntent } from "../debug/intent";
 import type { Exchange, Spec } from "../types";
 import { WebFailure } from "../web/model";
 import { limitRequest, needsService, serviceHint } from "../web/intent";
@@ -56,15 +55,15 @@ function discussionHistory(notes: Exchange[], prompt: string, parent?: Exchange)
 }
 
 export async function discussChange(spec: Spec, prompt: string, notes: Exchange[], parent: Exchange | undefined,
-  memory: ProjectContext) {
+  memory: ProjectContext, readOnly = false) {
   const kind = spec.web?.kind ?? "data";
   const app = { kind, name: spec.appName, summary: spec.web?.summary ?? spec.tagline,
     modules: spec.collections.map(c => ({ name: c.label, fields: c.fields.map(f => f.label) })) };
   const history = discussionHistory(notes, prompt, parent);
   const facts = decisions(history);
-  const system = [policy, memoryPolicy, priorities, data, guidance[kind], delegatedDefaults(facts) && resolveDefaults].filter(Boolean).join("\n");
+  const system = [policy, readOnly && "本次只要求讨论与分析，给出建议或问题，禁止输出执行指令。", memoryPolicy, priorities, data, guidance[kind], delegatedDefaults(facts) && resolveDefaults].filter(Boolean).join("\n");
   const request = async (correction?: string) => {
-    const user = JSON.stringify({ app, memory, decisions: facts, message: clean(prompt), firstTurn: !parent, correction });
+    const user = JSON.stringify({ app, memory, readOnly, decisions: facts, message: clean(prompt), firstTurn: !parent, correction });
     const response = await chatJson({ system: correction ? system + "\n" + correction : system,
       user, stage: "ITERATION" });
     const parsed = resultSchema.safeParse(response);
@@ -76,7 +75,7 @@ export async function discussChange(spec: Spec, prompt: string, notes: Exchange[
     if (!result) return "修改讨论的格式无效，请按约定格式返回，每题提供 2 至 4 个完整选项。";
     const { questions, instruction, reply } = result;
     if (/已(?:经)?(?:生成|部署|发布|修改|完成开发|创建项目)/.test(reply)) return "请描述待确认的变更，不能宣称已执行。";
-    if (result.readOnly || readOnlyIntent(prompt)) return "";
+    if (result.readOnly || readOnly) return "";
     if (new Set(questions.map(q => q.id)).size !== questions.length ||
         new Set(questions.map(q => q.question)).size !== questions.length ||
         questions.some(q => new Set(q.options).size !== q.options.length)) return "请合并重复问题和选项。";
@@ -94,7 +93,7 @@ export async function discussChange(spec: Spec, prompt: string, notes: Exchange[
     if (!result) throw new WebFailure("修改讨论格式无效，原有草稿已保留。");
     const { reply, questions, instruction } = result;
     const model = llmModel("ITERATION");
-    if (result.readOnly || readOnlyIntent(prompt)) return { reply, model };
+    if (result.readOnly || readOnly) return { reply, model };
     if (questions.length) {
       return { reply, model, questions: questions.map(({ recommended, ...question }) =>
         typeof recommended === "string" && question.options.includes(recommended)

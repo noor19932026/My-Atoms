@@ -75,6 +75,10 @@ function db() {
       base_version TEXT NOT NULL, stage TEXT NOT NULL, at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS agent_prep_history ON agent_preparation_results(pid,owner,base_version,at);
+    CREATE TABLE IF NOT EXISTS workspace_turns (
+      owner TEXT NOT NULL, pid TEXT NOT NULL REFERENCES projects(id), id TEXT NOT NULL,
+      signature TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER, body TEXT, PRIMARY KEY(owner,pid,id)
+    );
     CREATE TABLE IF NOT EXISTS protections (
       pid TEXT PRIMARY KEY REFERENCES projects(id), revision INTEGER NOT NULL, rules TEXT NOT NULL, pending TEXT
     );

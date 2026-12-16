@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState, type PointerEvent } from "react";
+import type { VisualContext } from "@/lib/agents/visual";
+import type { VisualReport } from "@/lib/visual";
 import StudioDialog from "./StudioDialog";
 import { Icon } from "./StudioIcons";
 import { CopyMessage } from "./MessageFooter";
@@ -9,7 +11,8 @@ import styles from "./VisualCheck.module.css";
 type Box = { x: number; y: number; width: number; height: number };
 type ElementBox = Box & { ref: string; tag: string; depth?: number };
 type Shot = { versionId: string; captureId: string; width: number; height: number; image: string; elements: ElementBox[]; vision: boolean };
-type Advice = { source: "vision" | "layout"; text: string; model?: string };
+export type VisualAttachment = { scope: string; context: VisualContext };
+type Advice = VisualReport & { visualContext?: VisualContext };
 type Point = { x: number; y: number };
 type Selection = Box | ElementBox;
 const defaultPrompt = "检查视觉层级、间距、对齐和可读性。只给出有依据的发现和改进建议。";
@@ -107,7 +110,7 @@ async function responseBody(response: Response) {
 
 export default function VisualCheck({ projectUrl, versionId, version, original, disabled, close, insert }: {
   projectUrl: string; versionId: string; version: number; original: string; disabled?: string;
-  close: () => void; insert: (text: string) => void;
+  close: () => void; insert: (text: string, attachment: VisualAttachment) => void;
 }) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [shot, setShot] = useState<Shot>();
@@ -117,6 +120,7 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
   const [reading, setReading] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [result, setResult] = useState<Advice>();
+  const [adoptAll, setAdoptAll] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [expired, setExpired] = useState(false);
@@ -126,9 +130,10 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
   const question = [original, prompt].filter(text => text.trim()).join("\n") || defaultPrompt;
   const scope = "草稿 V" + version + " " + (viewport === "desktop" ? "桌面" : "手机") + "首屏 " +
     (shot ? dimensions(shot) : "") + " px · " + describe(selection);
-  const extra = [prompt, "请结合以下" + (result?.source === "vision" ? "视觉" : "布局") +
-    "检查建议调整界面，以我的要求为准。", scope, result?.text].filter(Boolean).join("\n");
-  const tooLong = original.length + (original ? 1 : 0) + extra.length > 4000;
+  const reference = result?.visualContext;
+  const canAttach = reference && reference.versionId === versionId && reference.viewport === viewport &&
+    typeof reference.ref === "string" && /^vis_[a-f0-9]{32}$/.test(reference.ref);
+  const hasSuggestions = !!result?.suggestions?.length;
   const waiting = busy || reading;
   const capturing = !shot && !error;
 
@@ -184,6 +189,7 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
     const controller = new AbortController();
     request.current = controller;
     setBusy(true);
+    setAdoptAll(false);
     setResult(undefined);
     setError("");
     try {
@@ -191,7 +197,7 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
       const response = await fetch(url, { method: "POST", signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ versionId, captureId: shot.captureId, viewport, ...target,
-          ...(image && shot.vision && { image }), prompt: question }),
+          ...(shot.vision && { imageConsent: true }), ...(image && shot.vision && { image }), prompt: question }),
       });
       if (response.status === 409) setExpired(true);
       const data = await responseBody(response);
@@ -253,11 +259,21 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
           <div className={styles.choices}>
             <strong>{result.source === "vision" ? "视觉建议" : "布局检查"}{result.model && " · " + result.model}</strong>
             <CopyMessage text={result.text} label="复制检查结果"/>
-            <button className="btn" disabled={!!disabled || tooLong} onClick={() => insert(extra)}>用于修改</button>
+            <button className="btn" disabled={!!disabled || !canAttach} onClick={() => {
+              if (!canAttach) return;
+              insert(prompt, { scope, context: { ref: reference.ref, versionId, viewport,
+                adoption: adoptAll && hasSuggestions ? "all" : "reference" } });
+            }}>用于修改</button>
           </div>
-          <p tabIndex={0} aria-label="检查详情">{result.text}</p>
-          <small>{disabled || (tooLong ? "合并后超过 4000 字，可复制需要的部分。" :
-            "只把建议填入对话。检查文字后，点击发送才开始处理。")}</small>
+          <p tabIndex={0} aria-label="检查详情">{result.observations?.length ? <>
+            <b>观察</b>{"\n"}{result.observations.join("\n")}
+            {hasSuggestions && <>{"\n\n"}<b>建议</b>{"\n"}{result.suggestions.join("\n")}</>}
+          </> : result.text}</p>
+          {hasSuggestions && canAttach && !disabled && <label>
+            <input type="checkbox" checked={adoptAll} onChange={e => setAdoptAll(e.target.checked)}/> 采纳全部建议
+          </label>}
+          <small>{disabled || (!canAttach ? "本次结果无法关联当前草稿。请重新分析，或复制结果。" :
+            "默认只引用检查结果。你的要求优先，回到对话点击发送后才开始处理。")}</small>
         </div>}
       </div>
     </div>

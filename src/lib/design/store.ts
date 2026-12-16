@@ -3,14 +3,16 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import type { DesignMessage, DesignResult, DesignSession } from "./types";
+import type { DesignFocus, DesignMessage, DesignPlan, DesignResult, DesignSession } from "./types";
 import type { DiscussionTurn } from "./consistency";
 
 export class DesignError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly code?: "in_progress";
+  constructor(status: number, message: string, code?: "in_progress") {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -53,6 +55,11 @@ function db() {
       CREATE TABLE IF NOT EXISTS design_pending_edits (
         sid TEXT PRIMARY KEY REFERENCES design_sessions(id), message TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS design_creations (
+        owner TEXT NOT NULL, request TEXT NOT NULL, signature TEXT NOT NULL,
+        lease TEXT, expires INTEGER, pid TEXT, run TEXT, discussion INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(owner,request)
+      );
     `);
   } catch (error) {
     sql.close();
@@ -76,6 +83,47 @@ function write<T>(action: (sql: DatabaseSync) => T): T {
   }
 }
 
+type DirectClaim = { owner: string; requestId: string; lease: string };
+type DirectStart = { claim: DirectClaim } | { discussion: true } |
+  { replay: { project: { id: string; slug: string }; run: { id: string } } };
+
+// Home page transport retries use their own key space. An explicit new question gets a new key.
+export function beginCreation(owner: string, requestId: string, prompt: string): DirectStart {
+  const signature = createHash("sha256").update(prompt).digest("hex");
+  return write(sql => {
+    const row = sql.prepare("SELECT * FROM design_creations WHERE owner=? AND request=?").get(owner, requestId);
+    if (row) {
+      if (row.signature !== signature) throw new DesignError(409, "请求编号已用于另一条需求。");
+      if (row.lease && Number(row.expires) > Date.now())
+        throw new DesignError(409, "正在处理这条需求，请稍后重试。", "in_progress");
+      if (row.lease) throw new DesignError(409, "创建请求已中断，没有重复启动开发。请重新提交。");
+      if (row.discussion) return { discussion: true };
+      const bound = sql.prepare(`SELECT p.id,p.slug,r.id AS run FROM projects p JOIN runs r ON r.pid=p.id
+        WHERE p.id=? AND p.owner=? AND r.id=?`).get(String(row.pid), owner, String(row.run));
+      if (!bound) throw missing();
+      return { replay: { project: { id: String(bound.id), slug: String(bound.slug) }, run: { id: String(bound.run) } } };
+    }
+    const lease = randomUUID();
+    sql.prepare("INSERT INTO design_creations(owner,request,signature,lease,expires) VALUES(?,?,?,?,?)")
+      .run(owner, requestId, signature, lease, Date.now() + leaseMs);
+    return { claim: { owner, requestId, lease } };
+  });
+}
+
+export function finishCreation(claim: DirectClaim, initial?: { sql: DatabaseSync; pid: string; run: string }) {
+  // Project and initial run are bound in the same transaction. A failed admission leaves neither.
+  const updated = (initial?.sql ?? db()).prepare(`UPDATE design_creations SET lease=NULL,expires=NULL,
+    pid=?,run=?,discussion=? WHERE owner=? AND request=? AND lease=? AND expires>?`)
+    .run(initial?.pid ?? null, initial?.run ?? null, Number(!initial), claim.owner, claim.requestId, claim.lease, Date.now());
+  if (!updated.changes) throw conflict();
+}
+
+export function releaseCreation(claim: DirectClaim, attempted: boolean) {
+  // Keep an interrupted claim after the external call began. A lost response cannot authorize another call.
+  const operation = attempted ? "UPDATE design_creations SET expires=0" : "DELETE FROM design_creations";
+  db().prepare(operation + " WHERE owner=? AND request=? AND lease=?").run(claim.owner, claim.requestId, claim.lease);
+}
+
 const text = z.string().trim().max(4000);
 const item = text.min(1);
 const list = z.array(item).max(48);
@@ -96,7 +144,7 @@ const resultSchema = versionSchema.extend({
 });
 
 // Rebuild answers from server-owned revisions. A reset is private metadata, never part of the public session.
-function activeHistory(sql: DatabaseSync, session: Pick<DesignSession, "id" | "revision">): DiscussionTurn[] {
+function activeHistory(sql: DatabaseSync, session: Pick<DesignSession, "id" | "revision">, limit?: number): DiscussionTurn[] {
   const rows = sql.prepare(`SELECT v.body,m.text FROM requirement_versions v JOIN design_messages m
     ON m.sid=v.sid AND m.revision=v.revision AND m.role='user'
     WHERE v.sid=? AND v.revision<=? ORDER BY v.revision DESC`).iterate(session.id, session.revision);
@@ -106,6 +154,7 @@ function activeHistory(sql: DatabaseSync, session: Pick<DesignSession, "id" | "r
     const body = JSON.parse(String(row.body));
     const questionSet = versionSchema.parse(body).questions;
     if (history.length && !history[0].questions.length) history[0].questions = questionSet;
+    if (limit && history.length >= limit) break;
     const message = String(row.text);
     if (!(body.plan ?? (message === "整理开发方案"))) {
       size += message.length;
@@ -208,7 +257,7 @@ export type DesignCommand = {
 };
 
 export type Turn = DesignCommand & {
-  history?: DiscussionTurn[];
+  focus?: DesignFocus;
   sessionId: string;
   startedAt: number;
   lease: string;
@@ -217,6 +266,46 @@ export type Turn = DesignCommand & {
 };
 
 type Start = { replay: DesignSession } | { busy: true } | { turn: Turn };
+
+// Scope and message limits are applied in SQL, before decoding any requirement card.
+function focus(sql: DatabaseSync, owner: string, id: string, revision: number): DesignFocus {
+  const row = sql.prepare(`SELECT json_extract(v.body,'$.source') AS source,
+    json_extract(v.body,'$.brief.kind') AS kind,substr(json_extract(v.body,'$.brief.title'),1,60) AS title,
+    substr(json_extract(v.body,'$.brief.goal'),1,180) AS goal
+    FROM design_sessions s JOIN requirement_versions v ON v.sid=s.id AND v.revision=s.revision
+    WHERE s.id=? AND s.owner=? AND s.revision=?`).get(id, owner, revision);
+  if (!row) throw conflict();
+  const recent = sql.prepare(`SELECT m.role,substr(m.text,1,320) AS text FROM design_messages m
+    WHERE m.sid=? AND m.revision BETWEEN ? AND ? AND m.revision >= COALESCE((
+      SELECT MAX(revision) FROM requirement_versions WHERE sid=? AND revision BETWEEN ? AND ?
+      AND json_extract(body,'$.resetContext')=1),0)
+    ORDER BY m.rowid DESC LIMIT 6`).all(id, revision - 2, revision, id, revision - 2, revision)
+    .reverse().map(m => ({ role: m.role === "user" ? "user" as const : "assistant" as const, text: String(m.text) }));
+  if (row.source !== "llm") return { title: "", goal: "", recent, pending: [] };
+  const pending = sql.prepare(`SELECT substr(json_extract(q.value,'$.question'),1,120) AS question
+    FROM requirement_versions v,json_each(v.body,'$.questions') q WHERE v.sid=? AND v.revision=? LIMIT 3`)
+    .all(id, revision).map(q => String(q.question));
+  return { title: String(row.title), goal: String(row.goal), kind: versionSchema.shape.brief.shape.kind.parse(row.kind),
+    recent, pending };
+}
+
+export function assertActiveTurn(turn: Turn) {
+  if (!db().prepare(`SELECT 1 FROM design_requests WHERE owner=? AND request=? AND sid=? AND lease=? AND expires>?`)
+    .get(turn.owner, turn.requestId, turn.sessionId, turn.lease, Date.now())) throw conflict();
+}
+
+// Only the explicit plan command or a model decision to continue may read the current card.
+export function readDesignPlan(turn: Turn): DesignPlan {
+  if (turn.action !== "messages" && turn.action !== "plan") throw conflict();
+  assertActiveTurn(turn);
+  const sql = db();
+  const row = lookup(sql, turn.owner, turn.sessionId);
+  if (row.revision !== turn.expectedRevision) throw conflict();
+  const version = versionSchema.parse(JSON.parse(String(row.body)));
+  const history = activeHistory(sql, { id: turn.sessionId, revision: Number(row.revision) }, 4);
+  return version.source === "llm" ? { brief: version.brief, questions: version.questions, history } :
+    { questions: [], history: history.map(({ message }) => ({ message, questions: [] })) };
+}
 
 export function beginTurn(command: DesignCommand): Start {
   const { owner, action, requestId, sessionId, expectedRevision, prompt } = command;
@@ -235,20 +324,24 @@ export function beginTurn(command: DesignCommand): Start {
 
     const id = sessionId ?? "plan_" + randomUUID();
     let previous: DesignSession | undefined;
+    let context: DesignFocus | undefined;
     let buildPrompt: string | undefined;
     if (action !== "create") {
-      const current = lookup(sql, owner, id);
-      previous = decode(sql, current);
+      const current = sql.prepare(`SELECT s.revision,s.status,s.approved_revision,e.message AS pending_message
+        FROM design_sessions s LEFT JOIN design_pending_edits e ON e.sid=s.id WHERE s.id=? AND s.owner=?`).get(id, owner);
+      if (!current) throw missing();
       // 双击可产生两个不同的请求号。确认过的修订始终重放原项目和首次任务。
-      if (action === "confirm" && previous.status === "handed_off" && current.approved_revision === expectedRevision)
-        return { replay: previous };
-      if (previous.revision !== expectedRevision || previous.status === "handed_off" || previous.status === "cancelled")
+      if (action === "confirm" && current.status === "handed_off" && current.approved_revision === expectedRevision)
+        return { replay: decode(sql, lookup(sql, owner, id)) };
+      if (current.revision !== expectedRevision || current.status === "handed_off" || current.status === "cancelled")
         throw conflict();
       if (action === "confirm") {
+        const approved = lookup(sql, owner, id);
+        previous = decode(sql, approved);
         if (previous.source !== "llm" || previous.needsRevision || previous.status !== "pending_confirmation" || previous.questions.length ||
-          previous.brief.openQuestions.length || !current.build_prompt)
+          previous.brief.openQuestions.length || !approved.build_prompt)
           throw new DesignError(409, "请先补齐关键需求，生成可确认方案");
-        buildPrompt = String(current.build_prompt);
+        buildPrompt = String(approved.build_prompt);
       }
       // 允许取消正在等待模型的讨论。迟到的结果因租约失效而不能覆盖取消状态。
       if (action === "cancel") sql.prepare("DELETE FROM design_requests WHERE sid=? AND lease IS NOT NULL").run(id);
@@ -257,16 +350,16 @@ export function beginTurn(command: DesignCommand): Start {
         if (action === "confirm" && pending.signature === signature) return { busy: true };
         throw new DesignError(409, "该讨论正在处理其他消息，请稍后刷新");
       }
-      if (action === "plan" && previous.pendingMessage) throw new DesignError(409, "请先重发尚未处理的最新需求");
+      if (action === "plan" && current.pending_message) throw new DesignError(409, "请先重发尚未处理的最新需求");
+      if (action === "messages") context = focus(sql, owner, id, Number(current.revision));
       // 先失效旧卡，再等待模型。失败、超时或进程退出时也不能用旧方案启动开发。
       if (action === "messages") sql.prepare(`INSERT INTO design_pending_edits(sid,message) VALUES(?,?)
         ON CONFLICT(sid) DO UPDATE SET message=excluded.message`).run(id, prompt!);
     }
-    const history = previous && (action === "messages" || action === "plan") ? activeHistory(sql, previous) : undefined;
     const lease = randomUUID();
     sql.prepare("INSERT INTO design_requests(owner,request,sid,signature,lease,expires) VALUES(?,?,?,?,?,?)")
       .run(owner, requestId, id, signature, lease, now + leaseMs);
-    return { turn: { ...command, sessionId: id, previous, history, lease, buildPrompt, startedAt: now } };
+    return { turn: { ...command, sessionId: id, previous, focus: context, lease, buildPrompt, startedAt: now } };
   });
 }
 
@@ -322,13 +415,13 @@ export function saveTurn(turn: Turn, answer: DesignResult) {
 }
 
 export function cancelDiscussion(turn: Turn) {
-  if (turn.action !== "cancel" || !turn.previous) throw conflict();
+  if (turn.action !== "cancel" || !turn.expectedRevision) throw conflict();
   const { owner, sessionId: id } = turn;
   return write(sql => {
     finishClaim(sql, turn);
     const updated = sql.prepare(`UPDATE design_sessions SET status='cancelled',updated=?
       WHERE id=? AND owner=? AND revision=? AND status IN ('clarifying','pending_confirmation')`)
-      .run(Date.now(), id, owner, turn.previous!.revision);
+      .run(Date.now(), id, owner, turn.expectedRevision!);
     if (!updated.changes) throw conflict();
     sql.prepare("DELETE FROM design_pending_edits WHERE sid=?").run(id);
     return decode(sql, lookup(sql, owner, id));

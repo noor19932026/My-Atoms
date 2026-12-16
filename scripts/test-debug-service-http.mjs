@@ -41,7 +41,8 @@ export async function checkApi({ secret, pid, command, scope, debug, runDebug, p
     await request("/runs", 503, auto);
     await request("/runs", 409, { ...auto, baseVersionId: "wrong" });
     await request("/runs", 503, { ...auto, discuss: true });
-    assert.equal((await request("/runs", 200, { ...auto, prompt: "还是没用" })).exchange.kind, "clarify");
+    // New natural-language messages cannot get a synthetic clarification when the model is off.
+    await request("/runs", 503, { ...auto, prompt: "还是没用" });
     const cmd = command();
     const record = debug.enqueue(scope, cmd, cmd.prompt);
     const path = "/debug/" + record.job.id;

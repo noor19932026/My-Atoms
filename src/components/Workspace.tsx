@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodePane from "./CodePane";
 import PreviewPane from "./PreviewPane";
-import VisualCheck from "./VisualCheck";
+import VisualCheck, { type VisualAttachment } from "./VisualCheck";
 import RuntimeService from "./RuntimeService";
 import RequestCard from "./agent/RequestCard";
 import DebugCard, { DebugMode } from "./debug/DebugCard";
@@ -30,6 +30,7 @@ import CopyLink from "./community/CopyLink";
 import { webLabels, webOrigin } from "./WebShowcase";
 import { projectTitle, rememberProject } from "./studioState";
 import { AnswerActions, Questions, useAnswers } from "./design/Question";
+import { requestId } from "./design/client";
 import { Issue, Reply, RejectedMessage, messageIssue } from "./chat/Feedback";
 import feedbackStyles from "./chat/Feedback.module.css";
 import Acceptance from "./acceptance/Acceptance";
@@ -37,6 +38,7 @@ import { appliedState } from "./acceptance/repair";
 import RepairStatus from "./acceptance/RepairStatus";
 
 const TERMINAL = new Set(["ready", "failed", "cancelled", "deployed"]);
+type MessageReference = { kind: "history"; ref: string; number: number } | { kind: "visual"; attachment: VisualAttachment };
 const tools = [
   ["preview", "预览", "eye"], ["code", "代码", "code"],
   ["compare", "对比", "compare"], ["diagnose", "诊断", "pulse"],
@@ -87,6 +89,8 @@ export default function Workspace(props: {
   const [reload, setReload] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [input, setInput] = useState("");
+  const [reference, setReference] = useState<MessageReference>();
+  const submission = useRef<{ key: string; id: string } | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [repairing, setRepairing] = useState(false);
   const [sending, setSending] = useState("");
@@ -199,8 +203,12 @@ export default function Workspace(props: {
 
   const debug = useDebug(projectUrl, project.draftVersionId, refresh);
   const locked = busy || running || debug.busy;
+  const visualContext = reference?.kind === "visual" ? reference.attachment.context : undefined;
+  const referenceChanged = !!reference && (proposal || questions.length || manual ||
+    (reference.kind === "visual" ? reference.attachment.context.versionId !== project.draftVersionId :
+      !versions.some(v => v.id === reference.ref) || reference.ref === project.draftVersionId));
   const canReproduce = props.allowReproduction && props.modelEnabled && !!project.spec &&
-    !proposal && !questions.length && !locked && !debug.issue && !protection?.pending;
+    !proposal && !questions.length && !locked && !debug.issue && !protection?.pending && !reference;
   function prepareReproduction() {
     if (!canReproduce || posting.current) return;
     setCheckingTask(false);
@@ -213,7 +221,7 @@ export default function Workspace(props: {
   const askingDiagnosis = !!debug.job?.diagnosis && debug.job.baseVersionId === project.draftVersionId &&
     draft.message === diagnosisQuestion && debugMode === "auto" && !manual;
   const canSend = (props.modelEnabled || askingDiagnosis) && !locked && !!draft.message && draft.message.length <= 4000 &&
-    !(debugMode !== "auto" && proposal);
+    !(debugMode !== "auto" && proposal) && !referenceChanged;
   const debugMismatch = !!proposal?.debugJobId && (debug.job?.id !== proposal.debugJobId ||
     debug.job.status !== "pending_confirmation" || debug.job.proposalId !== proposal.id ||
     debug.job.baseVersionId !== project.draftVersionId || proposal.baseVersionId !== project.draftVersionId);
@@ -314,12 +322,12 @@ export default function Workspace(props: {
     const data = await res.json().catch(() => null);
     if (!data) throw new Error("未收到可核对的响应，请同步后再试。");
     if (!res.ok) {
-      if (res.status === 409) {
+      if (res.status === 409 && data.code !== "in_progress") {
         if (data.conflicts?.length) setBlocked({ reason: blockedTitle, conflicts: data.conflicts });
         await refresh();
         setRecheck(!!data.recheck);
       }
-      throw new RejectedMessage(res.status, typeof data.error === "string" ? data.error : "操作失败，请重试");
+      throw new RejectedMessage(res.status, typeof data.error === "string" ? data.error : "操作失败，请重试", data.code);
     }
     return data;
   }
@@ -486,8 +494,16 @@ export default function Workspace(props: {
     const prompt = draft.message;
     const explicit = debugMode !== "auto";
     const options = answering ? { replyTo: turn?.exchangeId } : { discuss: discussing };
-    const extra = project.draftVersionId && !discussing && !questions.length
-      ? debug.payload(debugMode, prompt, issueId) : {};
+    const baseVersionId = project.draftVersionId;
+    const view = reference?.kind === "history" ? { kind: "history", ref: reference.ref } :
+      proposal ? { kind: "candidate", ref: proposal.id } :
+        baseVersionId ? { kind: "draft", ref: baseVersionId } : undefined;
+    const body = { prompt, ...options, view, visualContext,
+      ...(!discussing && !questions.length && baseVersionId && view?.kind !== "history" &&
+        { baseVersionId, debug: true }) };
+    // A changed view, attachment or adoption choice is a different submission, even with identical text.
+    const key = JSON.stringify(body);
+    if (!explicit && submission.current?.key !== key) submission.current = { key, id: requestId() };
     setBusy(true);
     setToast("");
     setRelease(undefined);
@@ -496,12 +512,14 @@ export default function Workspace(props: {
     if (!manual) setInput("");
     let accepted = false;
     try {
-      if (explicit || (!discussing && project.draftVersionId))
-        await sendPreviewEvidence();
+      if (explicit || askingDiagnosis) await sendPreviewEvidence();
       const data = await post(projectUrl + (explicit ? "/debug" : "/runs"),
-        explicit ? { prompt, ...extra } : { prompt, ...options, ...extra });
+        explicit ? { prompt, ...debug.payload(debugMode, prompt, issueId) } :
+          { ...body, requestId: submission.current?.id });
       if (!data.proposal && !data.exchange && !data.protection && !data.run && !data.debugJob) throw new Error("未收到处理结果");
       debug.accepted(data.debugJob);
+      submission.current = undefined;
+      if (visualContext) setReference(undefined);
       setMode("auto");
       setIssueId(undefined);
       accepted = true;
@@ -522,6 +540,7 @@ export default function Workspace(props: {
         followRun(data.run);
       }
     } catch (error) {
+      if (!explicit && error instanceof RejectedMessage && error.code !== "in_progress") submission.current = undefined;
       if (!accepted && !manual) setInput(previous => previous || input);
       setMessageError(messageIssue(error, accepted, !!project.draftVersionId));
     } finally {
@@ -682,7 +701,7 @@ export default function Workspace(props: {
               {debug.job && !responding && <DebugCard key={debug.job.id} job={debug.job} version={project.draftVersionId}
                 name={id => versions.some(v => v.id === id) ? "V" + versionNumber(id) : "历史草稿"}
                 loaded={loadedVersion} cancel={debug.cancel} cancelling={debug.cancelling} proposal={proposal?.id}
-                blocked={locked || !!proposal || !!questions.length || !!input.trim()}
+                blocked={locked || !!proposal || !!questions.length || !!input.trim() || !!reference}
                 canLocate={canLocateDiagnosis}
                 locate={position => {
                   if (!canLocateDiagnosis(position)) return;
@@ -694,7 +713,7 @@ export default function Workspace(props: {
                   setReading(false);
                   setTab("code");
                 }}
-                askDisabled={locked || !!questions.length || !!input.trim()}
+                askDisabled={locked || !!questions.length || !!input.trim() || !!reference}
                 ask={() => {
                   setMode("auto");
                   setIssueId(undefined);
@@ -768,12 +787,18 @@ export default function Workspace(props: {
             {answering && !responding ? <div className="discussion-actions project-answers">
               <AnswerActions draft={draft} locked={locked}/>
               <button type="button" className="plain-btn" disabled={locked} onClick={() => setSkipped(scope)}>暂不回答</button>
-            </div> : dataApp && props.modelEnabled && !responding && <div className="suggestions">
+            </div> : dataApp && props.modelEnabled && !responding && !reference && <div className="suggestions">
                 <button className="chip" disabled={locked} onClick={() => suggest("这个应用有哪些字段？")}>查看字段</button>
                 {moduleName && <button className="chip" disabled={locked} onClick={() => suggest("给" + moduleName + "加一个来源字段")}>添加字段</button>}
                 <button className="chip" disabled={locked} onClick={() => suggest("把主题色换成绿色")}>修改主题色</button>
             </div>}
             <div className="chat-box">
+              {reference && <small className="discussion-mode" role="status" data-message-reference={reference.kind}>
+                {referenceChanged ? "引用对象或对话状态已变化。请移除后重新选择。" :
+                  reference.kind === "history" ? "只读引用历史版本 V" + reference.number + "，不修改草稿。" :
+                    reference.attachment.scope + (visualContext?.adoption === "all" ? " · 采纳全部建议" : " · 仅作参考")}
+                {" "}<button className="plain-btn" disabled={locked} onClick={() => setReference(undefined)}>移除引用</button>
+              </small>}
               {discussing && <small role="status" className="discussion-mode">
                 先讨论，草稿保持不变。只想听建议时，可以说“仅分析”。
               </small>}
@@ -783,6 +808,7 @@ export default function Workspace(props: {
               <textarea ref={inputRef} disabled={!props.modelEnabled && !askingDiagnosis}
                 readOnly={!props.modelEnabled || responding && manual} value={input} onChange={e => setInput(e.target.value)}
                 placeholder={!props.modelEnabled ? "配置 AI 模型后可继续修改" : answering ? "逐题选择或补充想法，点击发送一起提交…" :
+                  reference?.kind === "history" ? "询问所选历史版本…" : visualContext ? "描述希望怎样调整所选区域…" :
                   discussing ? "先讨论要改的内容，确认方案后再应用…" : proposal?.debugJobId ? "可以询问原因。如需修改请先取消当前方案…" :
                   web && proposal ? "补充待确认方案的修改要求…" : "描述你的想法、看到的问题，或询问当前功能…"} aria-label="项目对话"
                 onKeyDown={e => {
@@ -797,20 +823,20 @@ export default function Workspace(props: {
                 {!props.modelEnabled || !project.spec ? <span>{props.modelEnabled ? "AI 对话" : "未配置模型，暂时无法生成"}</span> :
                   answering ? <span>点击发送，一起提交</span> : questions.length ?
                     <button className="plain-btn" disabled={locked} onClick={() => setSkipped(undefined)}>继续回答</button> :
-                    <button className="plain-btn discuss-toggle" aria-pressed={discussing} disabled={locked}
+                    <button className="plain-btn discuss-toggle" aria-pressed={discussing} disabled={locked || !!reference}
                       title={discussing ? "切回自动处理" : "先讨论需求。仅分析时不会生成修改。"}
                       onClick={() => { setMode("auto"); setIssueId(undefined); setDiscuss(!discussing); inputRef.current?.focus(); }}>
                       <Icon name={discussing ? "check" : "plan"} size={14}/>先讨论
                     </button>}
                 {project.draftVersionId && props.modelEnabled && !questions.length && !discussing && !proposal &&
-                  <DebugMode mode={debugMode} disabled={locked} change={value => {
+                  <DebugMode mode={debugMode} disabled={locked || !!reference} change={value => {
                     setMode(value);
                     setIssueId(undefined);
                     setDiscuss(value === "auto" ? undefined : false);
                     inputRef.current?.focus();
                   }}/>}
                 {project.draftVersionId && !questions.length && <button type="button" className="plain-btn visual-toggle"
-                  disabled={locked} aria-label="视觉检查" aria-haspopup="dialog" title="点选或框选草稿首屏，上传参考截图"
+                  disabled={locked || reference?.kind === "history"} aria-label="视觉检查" aria-haspopup="dialog" title="点选或框选草稿首屏，上传参考截图"
                   onClick={() => setVisual(project.draftVersionId)}><Icon name="select" size={16}/><b>视觉检查</b></button>}
                 {(web || answering || reading || proposal || debug.job) && <button className="plain-btn chat-expand" aria-expanded={reading}
                   onClick={() => setReading(value => !value)} aria-label={reading ? "收起对话" : "展开对话"}>
@@ -878,18 +904,27 @@ export default function Workspace(props: {
         versionId={visual} version={versionNumber(visual)} original={input}
         disabled={!props.modelEnabled ? "开发模型未配置。可以查看和复制检查结果。" :
           locked ? "请等待当前任务结束。" : proposal || questions.length ? "请先处理待确认方案或问题。" :
-            discussing ? "先讨论模式仅供查看。如需修改，请先切回自动处理。" : undefined}
-        close={() => setVisual(undefined)} insert={text => {
+            manual ? "当前模式仅供查看。如需引用，请先切回自动处理。" : undefined}
+        close={() => setVisual(undefined)} insert={(text, attachment) => {
           setVisual(undefined);
           setFocus(false);
           setMode("auto");
           setIssueId(undefined);
           setMessageError(undefined);
           if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
-          setInput(current => current ? current + "\n" + text : text);
+          setReference({ kind: "visual", attachment });
+          if (text.trim()) setInput(current => current.trim() ? current + "\n" + text : text);
           requestAnimationFrame(() => inputRef.current?.focus());
         }}/>}
       {past && <HistoryPreview web={!!web} version={past.version} projectUrl={projectUrl} number={past.number}
+        cite={props.modelEnabled && !locked && !proposal && !manual && !questions.length && !visualContext ? () => {
+          setReference({ kind: "history", ref: past.version.id, number: past.number });
+          setPast(undefined);
+          setCheckingTask(false);
+          setFocus(false);
+          if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
+          requestAnimationFrame(() => inputRef.current?.focus());
+        } : undefined}
         close={() => setPast(undefined)} history={() => { setPast(undefined); setMenu(true); }}/>}
       {dataApp && protecting && <ProtectionDrawer protection={protection} close={() => setProtecting(false)} hasProposal={!!proposal}
         disabled={locked} error={ruleError} reload={() => void readProtection()} hasDraft={!!project.draftVersionId}
