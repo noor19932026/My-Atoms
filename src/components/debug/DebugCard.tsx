@@ -40,8 +40,9 @@ export function DebugMode({ mode, change, disabled }: { mode: Mode; change: (nex
 }
 
 export default function DebugCard({ job, version, name, loaded, proposal, blocked, cancel, cancelling, resume, sync, replay,
-  locate, canLocate, ask, askDisabled }: {
+  locate, canLocate, ask, askDisabled, goalsInProposal }: {
   job: DebugJob; version?: string; name: (id: string) => string; loaded?: string;
+  goalsInProposal?: boolean;
   proposal?: string; blocked: boolean; cancel: () => void; cancelling: boolean;
   resume: (mode: Mode) => void; sync: () => void;
   replay?: () => void;
@@ -88,7 +89,7 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
       "未找到对应的待确认方案，请重新同步。"}</p>}
     {current && applied && <p role="status">{loaded === version ?
       "当前预览已加载对应版本。" : "尚未确认新版本预览已加载。"}</p>}
-    {job.task && job.task.goals.length > 0 && <details open>
+    {job.task && job.task.goals.length > 0 && !(matched && goalsInProposal) && <details open>
       <summary>本轮目标 · {job.task.goals.length} 项</summary>
       <ol className={styles.goals}>{job.task.goals.map((goal, i) => <li key={i}><span>{goal}</span></li>)}</ol>
       {!!job.task.preserve.length && <p>需要保留 · {job.task.preserve.join("、")}</p>}

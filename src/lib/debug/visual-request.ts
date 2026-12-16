@@ -1,6 +1,36 @@
-// VisualCheck 回填的首屏描述和建议属于参考资料。用户自己写下的约束优先。
-export function visualRequest(prompt: string) {
+import type { DebugJob } from "./types";
+
+export type LayoutGoal = NonNullable<NonNullable<DebugJob["task"]>["layout"]>;
+
+// A grounded turn with no layout requirement must not re-interpret the original text.
+export function layoutGoal(task?: DebugJob["task"]): LayoutGoal | undefined {
+  return task?.layout ?? (task?.grounded ? { viewport: "desktop", fit: false } : undefined);
+}
+
+export function layoutTarget(layout: LayoutGoal) {
+  return layout.target ?? (layout.selected === "画布" ? "@canvas" : undefined);
+}
+
+export function layoutGuide(layout?: LayoutGoal) {
+  if (!layout) return "";
+  return [
+    "目标以 task.layout 为准。不得根据截图或原话重复换算尺寸、追加禁滚动要求。保留原有必检行为。",
+    (layout.size || layout.fit) && "使用 " + layout.viewport + " 视口的 layout 实测，不用文字、源码或其他视口的数值代替。",
+    layout.size && "对 " + (layoutTarget(layout) ?? layout.selected ?? "目标元素") +
+      " 验证 CSS 显示尺寸 size=" + layout.size + (layout.preserveSize ? "，这是保留项。" : "。"),
+    layout.fit && "整页必须在 @page 用同一个 layout 的 fitX fitY 实测两个方向。",
+    layout.fit === false && "不要对整页施加纵向滚动限制。",
+  ].filter(Boolean).join("");
+}
+
+// The marker is a historical envelope, not a classifier for current requests.
+export function visualRequest(prompt: string, layout?: LayoutGoal) {
   const marker = /(?:^|\n)请结合以下(?:视觉|布局)检查建议调整界面，以我的要求为准。\r?\n(草稿 V\d+ (桌面|手机)首屏 [^\n]+)/.exec(prompt);
+  if (layout) return {
+    request: marker ? prompt.slice(0, marker.index).trim() : prompt,
+    scope: marker?.[1].trim(), ...layout,
+  };
+  // Compatibility for old jobs without a stored model decision.
   if (!marker) return;
   const request = prompt.slice(0, marker.index).trim();
   if (!request || /(?:按|采纳|应用|执行|落实).{0,10}(?:建议|全部|所有)/.test(request)) return;

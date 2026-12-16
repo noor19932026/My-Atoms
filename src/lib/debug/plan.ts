@@ -7,7 +7,7 @@ import { digest } from "../store";
 import { failedAttempts } from "./memory";
 import { repeatsPlan } from "./intent";
 import { alias, countTargetIssue, layoutIssue, layoutRef } from "./targets";
-import { visualRequest } from "./visual-request";
+import { layoutGoal, layoutGuide, layoutTarget, visualRequest, type LayoutGoal } from "./visual-request";
 import { toolGuide, type Workbench } from "./workbench";
 import { completeControlSequence, completeMotionLifecycle } from "./control-sequence";
 import type { Project } from "../types";
@@ -305,7 +305,36 @@ export function normalizeSuggestion(input: unknown, prompt = "", source = "") {
   return parsed.data;
 }
 
-export function verifyVisualGoal(plan: DebugPlan, prompt: string) {
+function dimensions(terms: string[]) {
+  const value = (key: string) => terms.find(t => t.startsWith(key + "="))?.split("=")[1];
+  return value("size") ?? (value("width") && value("height") ? value("width") + "x" + value("height") : undefined);
+}
+
+export function verifyVisualGoal(plan: DebugPlan, prompt: string, layout?: LayoutGoal) {
+  if (layout) {
+    const { size, fit, preserveSize, baseline, viewport } = layout;
+    if (preserveSize && (!baseline || baseline !== size)) reject("保留尺寸缺少一致的原始测量");
+    if ((size || fit) && viewport !== plan.viewport) reject("必须在选定的 " + viewport + " 视口实测");
+    const page = plan.checks.filter(c => c.assert === "layout" && c.target === "@page");
+    if (fit && !page.some(c => c.required && c.expected?.split(" ").includes("fitX") &&
+        c.expected.split(" ").includes("fitY"))) reject("整页无滚动要求必须用 @page 的 fitX fitY 核对");
+    if (fit === false && page.some(c => c.expected?.split(" ").includes("fitY")))
+      reject("不能把长页面正常的纵向滚动作为故障");
+    if (!size) return;
+    const target = layoutTarget(layout);
+    const candidates = plan.checks.filter(c => c.required && c.assert === "layout" &&
+      (target ? c.target === target : c.target !== "@page"));
+    if (target && candidates.some(c => {
+      const terms = c.expected?.split(" ") ?? [];
+      const [width, height] = size.split("x");
+      return terms.some(t => t.startsWith("size=") && t !== "size=" + size ||
+        t.startsWith("width=") && t !== "width=" + width || t.startsWith("height=") && t !== "height=" + height);
+    })) reject("目标对象的尺寸断言与冻结尺寸 size=" + size + " 冲突");
+    if (!candidates.some(c => (preserveSize || c.role === "goal") && dimensions(c.expected?.split(" ") ?? []) === size))
+      reject("请用 layout 对 " + (target ?? "选中对象") + " 实测 size=" + size);
+    return;
+  }
+  // Compatibility for saved plans predating structured goals.
   const visual = visualRequest(prompt);
   const request = visual?.request ?? prompt;
   if (/(?:页面|整页|首屏)(?:不要|不应有|没有|无|不能有|不出现|不显示)滚动条/.test(request) &&
@@ -323,9 +352,33 @@ export function verifyVisualGoal(plan: DebugPlan, prompt: string) {
   })) reject("请在选定视口使用 layout 测量选中对象的 CSS 尺寸 size=" + visual.size);
 }
 
-export function verifySuggestion(raw: unknown, prompt: string, data: boolean, source = "") {
-  const suggestion = rawPlan.safeParse(normalizeSuggestion(raw, prompt, source));
-  if (source && !data && suggestion.success && !/存储|持久化|数据库|保存后|刷新后/.test(prompt)) {
+// A proposed measurement sometimes repeats the screenshot's old size. Correct only
+// that exact mismatch and missing fit axes, never controls, check IDs or other metrics.
+export function alignLayoutPlan(plan: DebugPlan, layout?: LayoutGoal) {
+  if (!layout || layout.viewport !== plan.viewport) return plan;
+  const { size, baseline } = layout;
+  const target = layoutTarget(layout);
+  const checks = plan.checks.map(c => {
+    if (c.assert !== "layout" || !c.expected) return c;
+    const terms = c.expected.split(" ");
+    if (layout.fit && c.target === "@page" && (terms.includes("fitX") !== terms.includes("fitY")))
+      return { ...c, expected: c.expected + (terms.includes("fitX") ? " fitY" : " fitX") };
+    if (!size || !target || c.role !== "goal" || layout.preserveSize) return c;
+    const old = dimensions(terms);
+    if (c.target !== target && !(layout.selected === "画布" && c.target === "@canvas" && layoutRef.test(target))) return c;
+    if (old !== size && !(old && old === baseline)) return c;
+    const expected = terms.map(t => t.startsWith("size=") ? "size=" + size :
+      t.startsWith("width=") ? "width=" + size.split("x")[0] :
+      t.startsWith("height=") ? "height=" + size.split("x")[1] : t).join(" ");
+    return c.target === target && c.expected === expected ? c : { ...c, target, expected };
+  });
+  if (checks.every((c, i) => c === plan.checks[i])) return plan;
+  return validatePlan({ goal: plan.goal, viewport: plan.viewport, steps: plan.steps, checks });
+}
+
+export function verifySuggestion(raw: unknown, prompt: string, data: boolean, source = "", layout?: LayoutGoal) {
+  const suggestion = rawPlan.safeParse(normalizeSuggestion(raw, layout ? "" : prompt, source));
+  if (!layout && source && !data && suggestion.success && !/存储|持久化|数据库|保存后|刷新后/.test(prompt)) {
     for (const c of suggestion.data.checks) {
       if (c.assert === "persisted" && c.role === "regression" && c.expected &&
           /显示|重开|重置|初始|归零|重新计分/.test(c.title) && c.target === "@page" &&
@@ -333,11 +386,12 @@ export function verifySuggestion(raw: unknown, prompt: string, data: boolean, so
     }
   }
   const plan = validatePlan(suggestion.success ? suggestion.data : raw);
-  verifyVisualGoal(plan, prompt);
-  prompt = visualRequest(prompt)?.request ?? prompt;
+  verifyVisualGoal(plan, prompt, layout);
   const checks = plan.checks;
   const goals = checks.filter(c => c.role === "goal");
   if (!data && checks.some(c => c.assert === "persisted" || c.assert === "absent")) reject("该项目没有临时数据接口");
+  if (layout) return plan;
+  prompt = visualRequest(prompt)?.request ?? prompt;
   if (/静止|原地不动|不移动|没有移动|不走动/.test(prompt) && !goals.some(c => ["motion", "direction", "progress"].includes(c.assert)))
     reject("未验证连续变化");
   if (/方向键|转向/.test(prompt) && /无反应|没反应|没[有]?响应|没有反应|失灵|转向/.test(prompt) &&
@@ -353,12 +407,14 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
   context?: { task?: DebugJob["task"]; tools: Workbench; reserve: () => boolean; preview?: unknown }): Promise<DebugPlan> {
   signal?.throwIfAborted();
   const { version } = currentDraft(project);
-  if (!rejected && previous?.baseVersionId === version.id && previous.plan && validPlan(previous.plan) &&
-      repeatsPlan(prompt, previous.prompt)) return verifySuggestion({
+  const repeat = !rejected && previous?.baseVersionId === version.id && repeatsPlan(prompt, previous.prompt);
+  const layout = layoutGoal(context?.task ?? (repeat ? previous?.task : undefined));
+  if (repeat && previous?.plan && validPlan(previous.plan) &&
+      JSON.stringify(layout) === JSON.stringify(layoutGoal(previous.task))) return verifySuggestion({
     goal: previous.plan.goal, viewport: previous.plan.viewport, steps: previous.plan.steps, checks: previous.plan.checks,
-  }, prompt, !version.spec.web, version.spec.web?.tsx);
+  }, prompt, !version.spec.web, version.spec.web?.tsx, layout);
   if (!llmEnabled()) throw new Error("模型未配置或已停用，不能规划调试步骤。");
-  const visual = visualRequest(clean(prompt));
+  const visual = visualRequest(clean(prompt), layout);
   const memory = projectContext(project, visual?.request ?? prompt);
   const interactions = paths(version.files, !!version.spec.web, (s, max) => clean(s).slice(0, max)).slice(0, 24);
   const source = version.spec.web?.tsx;
@@ -380,7 +436,7 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
       + "如果要核对规则网格排布，只写一个 grid 检查覆盖完整网格。单元格内容规则交给单独的源码复核，禁止为网格附加任何 count、空字符串或整页文本断言。其他独立交互和目标保留。"
       : "";
     for (;;) {
-      raw = await chatJson({ system: [instructions, context && toolGuide, guidance, correction,
+      raw = await chatJson({ system: [instructions, context && toolGuide, guidance, correction, layoutGuide(layout),
         visual && "visual.scope 是截图中的原始位置和尺寸，仅帮助定位选中对象。只核实 feedback 中的要求。参考建议、当前视口大小和初始状态不能作为保留项。",
         visual?.size && "单元素尺寸用 layout，expected 必须包含 size=" + visual.size +
           "。以选中时的尺寸为基准，不能用本机重排后的大小重新换算。除非用户要求检查遮挡，否则不要添加 uncovered。能直接测量时不要返回 sourceOnly。",
@@ -404,5 +460,5 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
   signal?.throwIfAborted();
   if (raw && typeof raw === "object" && ("sourceOnly" in raw || "tool" in raw)) throw new Error("改用当前源码与运行记录核对目标。");
   if (raw && typeof raw === "object" && "clarify" in raw) reject("无法确定操作或可核实的预期");
-  return verifySuggestion(raw, prompt, !version.spec.web, source);
+  return verifySuggestion(raw, prompt, !version.spec.web, source, layout);
 }

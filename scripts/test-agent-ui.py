@@ -57,7 +57,7 @@ def check(browser, bundle, width, kind):
         url = urlsplit(req.url)
         assert req.url.startswith(host + "/")
         if url.path == path:
-            doc = '<meta charset="utf-8"><div id="root"></div><script>window.process={env:{}};window.prefix="/atoms-mini"'
+            doc = '<!doctype html><meta charset="utf-8"><div id="root"></div><script>window.process={env:{}};window.prefix="/atoms-mini"'
             doc += ';window.fixture=' + json.dumps(state) + ';</script><link rel="stylesheet" href="/ui.css"><script src="/ui.js"></script>'
             handler.fulfill(body=doc, content_type="text/html")
         elif url.path in ("/ui.css", "/ui.js"):

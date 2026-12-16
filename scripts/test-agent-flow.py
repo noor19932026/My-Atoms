@@ -78,7 +78,8 @@ def run(browser):
     expect(trial.get_by_text("5", exact=True)).to_be_visible()
     expect(app.get_by_text("松林计数", exact=True)).to_be_visible()
     print("PASS 新增与保留项、候选独立预览、作者边界", proposal["verification"]["outcome"], flush=True)
-    page.get_by_role("dialog").get_by_role("button", name="应用到草稿", exact=True).click()
+    label = "确认试用结果并应用" if proposal.get("evidence", {}).get("state") == "trial" else "应用到草稿"
+    page.get_by_role("dialog").get_by_role("button", name=label, exact=True).click()
     expect(app.get_by_text("秋日计数", exact=True)).to_be_visible(timeout=40000)
     final = wait_ready(2)
     assert post(endpoint, action="confirm")["run"]["id"] == final["runs"][-1]["id"]

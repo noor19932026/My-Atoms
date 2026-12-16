@@ -79,6 +79,7 @@ export default function Workspace(props: {
   const [past, setPast] = useState<{ version: VersionLite; number: number }>();
   const protectionRequest = useRef(0);
   const [proposal, setProposal] = useState(props.initialProposal);
+  const [confirming, setConfirming] = useState(false);
   const [diagnostics, setDiagnostics] = useState(props.initialDiagnostics);
   const logScope = capabilities.diagnostics && project.draftVersionId ? project.id + ":" + project.draftVersionId : undefined;
   const { logs, addLog, clearLogs } = usePreviewLogs(logScope);
@@ -448,11 +449,12 @@ export default function Workspace(props: {
     if (!proposal || locked || posting.current || (action === "confirm" && (proposal.conflicts?.length || debugMismatch))) return;
     posting.current = true;
     setBusy(true);
+    setConfirming(action === "confirm");
     try {
       const data = await post(projectUrl + "/proposals/" + proposal.id, { action });
       if (proposal.debugJobId) debug.sync();
       setRecheck(false);
-      if (data.run && !data.replay) {
+      if (data.run && !data.replay && !TERMINAL.has(data.run.status)) {
         setProposal(null);
         followRun(data.run);
       } else {
@@ -470,7 +472,7 @@ export default function Workspace(props: {
         }
         if (action === "adjust" && data.proposal) setToast("方案已调整，请确认保留的修改");
       }
-    } catch (error) { showError(error); } finally { posting.current = false; setBusy(false); }
+    } catch (error) { showError(error); } finally { posting.current = false; setBusy(false); setConfirming(false); }
   }
 
   async function replayDebug() {
@@ -700,6 +702,7 @@ export default function Workspace(props: {
               {debug.issue && <div role="alert">{debug.issue} <button className="btn btn-sm" onClick={debug.sync}>同步调试</button></div>}
               {debug.job && !responding && <DebugCard key={debug.job.id} job={debug.job} version={project.draftVersionId}
                 name={id => versions.some(v => v.id === id) ? "V" + versionNumber(id) : "历史草稿"}
+                goalsInProposal={!!proposal?.evidence?.goals.length && proposal.debugJobId === debug.job.id}
                 loaded={loadedVersion} cancel={debug.cancel} cancelling={debug.cancelling} proposal={proposal?.id}
                 blocked={locked || !!proposal || !!questions.length || !!input.trim() || !!reference}
                 canLocate={canLocateDiagnosis}
@@ -764,7 +767,8 @@ export default function Workspace(props: {
               </section>}
               {messageError && <Issue issue={messageError} busy={locked} dismiss={() => setMessageError(undefined)}
                 sync={() => void refresh().then(() => setMessageError(undefined)).catch(showError)}/>}
-              {busy && !running && !messageError && <RequestFeedback text={repairing ? "正在分析异常并检查修复候选…" : responding && debugMode !== "auto" ?
+              {busy && !running && !messageError && <RequestFeedback text={confirming ? "正在核对候选与当前草稿…" :
+                repairing ? "正在分析异常并检查修复候选…" : responding && debugMode !== "auto" ?
                 "正在提交调试任务…" : responding ? discussing ?
                 "正在整理需要确认的问题…" : answering ? "正在整理你的回答…" : "正在处理本轮消息…" : "正在提交…"}
                 detail={responding && (web || manual) ? "答疑不改变草稿，修改方案需确认后才会应用。" : undefined}/>}

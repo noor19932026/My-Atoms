@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { BuildArtifact } from "./builder";
 import type { DebugJob } from "./debug/types";
 import type { Diagnostic, Exchange, Project, Resource, Run, RunEvent, RunEventType, ShareCommand, Spec, Version } from "./types";
-import type { Candidate, Change, Impact, Proposal } from "./review";
+import type { Candidate, Change, Impact, Proposal, ProposalEvidence } from "./review";
 import type { Conflict, Protection, Rule } from "./protection-types";
 
 const root = process.env.ATOMS_DATA_DIR || path.join(process.cwd(), ".data");
@@ -39,6 +39,10 @@ function db() {
       run TEXT UNIQUE REFERENCES runs(id), body TEXT NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON proposals(pid) WHERE state='pending';
+    CREATE TABLE IF NOT EXISTS proposal_proofs (
+      proposal TEXT PRIMARY KEY REFERENCES proposals(id), baseline TEXT NOT NULL,
+      origin TEXT NOT NULL, build TEXT, checksum TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS web_preparations (
       pid TEXT PRIMARY KEY REFERENCES projects(id), id TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL
     );
@@ -542,14 +546,16 @@ export function beginRun(run: Run, initial?: { owner: string; project: Project; 
       const entry = proposalEntry(run.projectId, run.proposalId);
       if (entry?.run) {
         const previous = getRun(entry.run);
-        if (!previous || previous.projectId !== run.projectId) throw new StaleReview();
+        if (!previous || previous.projectId !== run.projectId || previous.proposalId !== run.proposalId ||
+            entry.state !== "accepted") throw new StaleReview();
         return previous;
       }
       if (entry?.state !== "pending" || entry.candidate.baseVersionId !== run.baseVersionId) throw new StaleReview();
       if (db().prepare("SELECT 1 FROM web_preparations WHERE pid=? AND expires>?").get(run.projectId, Date.now()))
         throw new StaleReview();
       assertNoOpenQuestions(run.projectId);
-      verifyDebug(run.projectId, entry.candidate);
+      verifyReview(run.projectId, entry.candidate);
+      if (entry.candidate.source === "llm" && entry.candidate.prompt !== run.prompt) throw new StaleReview();
       verifyImpact(run.projectId, entry.candidate);
       if (entry.candidate.conflicts?.length || (entry.candidate.ruleRevision ?? 0) !== (run.ruleRevision ?? 0))
         throw new StaleReview();
@@ -676,6 +682,7 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
     const project = projectById(pid);
     const current = activeRun(run.id);
     if (!project || current?.status !== "verifying" || current.projectId !== pid ||
+        current.mode !== run.mode || current.proposalId !== run.proposalId ||
         Date.now() - current.heartbeatAt >= leaseMs || (current.mode === "restore") !== !!restoredFrom ||
         current.baseVersionId !== project.draftVersionId || current.baseVersionId !== run.baseVersionId)
       throw new Error("任务已停止或基线已更改");
@@ -687,8 +694,10 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
     assertRevision(pid, current.ruleRevision, spec);
     if (current.proposalId) {
       const entry = proposalEntry(pid, current.proposalId);
-      if (!entry || entry.run !== run.id || JSON.stringify(entry.candidate.spec) !== JSON.stringify(spec)) throw new StaleReview();
-      verifyDebug(pid, entry.candidate, { files, artifact });
+      if (!entry || entry.state !== "accepted" || entry.run !== run.id ||
+          (entry.candidate.source === "llm" && current.prompt !== entry.candidate.prompt) ||
+          JSON.stringify(entry.candidate.spec) !== JSON.stringify(spec)) throw new StaleReview();
+      verifyReview(pid, entry.candidate, { files, artifact });
       verifyImpact(pid, entry.candidate);
       closeDebug(pid, current.proposalId, "applied", entry.candidate.manualReview
         ? "已按用户确认保存草稿，实际效果由用户核对。" : "已保存通过复测的草稿，线上版本保持不变。", summary.id);
@@ -989,6 +998,69 @@ function verifyImpact(pid: string, candidate: Candidate) {
 
 export type VerifiedBuild = { files: Version["files"]; artifact: BuildArtifact };
 type VerifiedRepair = VerifiedBuild & { job: DebugJob; owner: string };
+type ReviewBuild = VerifiedRepair | (VerifiedBuild & { owner?: string; task?: DebugJob["task"]; job?: undefined });
+
+// 新候选单独保存校验依据，防止篡改 JSON 或删除验证字段后退回旧版确认路径。
+// 旧提案沿用之前的校验。变更校验方法时显式更新版本，避免混用检查结果。
+const boundPrefix = "prop_s3_";
+type Binding = { baseline: string; origin: string; build: string | null };
+function baselineDigest(pid: string, candidate: Candidate) {
+  const project = projectById(pid);
+  const base = getVersion(pid, candidate.baseVersionId);
+  if (!base || project?.draftVersionId !== base.id || JSON.stringify(project.spec) !== JSON.stringify(base.spec) ||
+      !getArtifact(pid, base.artifactHash)) throw new StaleReview();
+  const rules = protection(pid);
+  if (rules.revision !== (candidate.ruleRevision ?? 0)) throw new ProtectionError();
+  return digest(JSON.stringify([base.id, base.runId, base.artifactHash, base.spec, base.files, rules.revision, rules.rules]));
+}
+
+function reviewChecksum(pid: string, owner: string, candidate: Candidate, binding: Binding) {
+  return digest(JSON.stringify(["review-v1", process.version, process.platform, process.env.NEXT_PUBLIC_ATOMS_BASE_PATH,
+    pid, owner, candidate, binding.baseline, binding.origin, binding.build]));
+}
+
+function checkBinding(pid: string, candidate: Candidate, build?: VerifiedBuild, checkBase = true): Binding | undefined {
+  if (!candidate.id.startsWith(boundPrefix)) {
+    if (candidate.evidence) throw new StaleReview();
+    return;
+  }
+  const row = db().prepare(`SELECT x.*,p.owner,c.body FROM proposal_proofs x JOIN proposals c ON c.id=x.proposal
+    JOIN projects p ON p.id=c.pid WHERE c.pid=? AND c.id=?`).get(pid, candidate.id);
+  if (!row || !isText(row.baseline) || !isText(row.origin) || !(row.build === null || isText(row.build)))
+    throw new StaleReview();
+  const binding = { baseline: row.baseline, origin: row.origin, build: row.build };
+  if (row.body !== JSON.stringify(candidate) || row.checksum !== reviewChecksum(pid, String(row.owner), candidate, binding) ||
+      (checkBase && binding.baseline !== baselineDigest(pid, candidate)) ||
+      (build && binding.build && binding.build !== buildDigest(build, true))) throw new StaleReview();
+  return binding;
+}
+
+function summarizeEvidence(candidate: Candidate, source: ProposalEvidence["source"],
+  task?: Pick<NonNullable<DebugJob["task"]>, "goals" | "preserve">): ProposalEvidence {
+  const report = candidate.verification;
+  const state = candidate.conflicts?.length || !candidate.impacts ? "blocked" :
+    candidate.manualReview || report?.outcome === "partial" || candidate.repair?.replay?.status === "needs_review" ? "trial" :
+    candidate.debugJobId || report?.outcome === "checked" || candidate.repair?.replay?.status === "passed" ? "checked" :
+    "unverified";
+  return { state, source, goals: task?.goals ?? [], preserve: task?.preserve ?? [] };
+}
+
+function checkReport(candidate: Candidate, build?: VerifiedBuild) {
+  const report = candidate.verification;
+  if (!report) return;
+  if (!["partial", "checked"].includes(report.outcome) || (build && report.digest !== build.artifact.hash))
+    throw new StaleReview();
+  if (report.checks !== undefined && (!Array.isArray(report.checks) ||
+      report.checks.some(c => !c || c.status === "failed" || (report.outcome === "checked" && c.status !== "passed"))))
+    throw new StaleReview();
+}
+
+// 确认、试用、调整和最终提交共用同一入口。调试记录另有原稿复现与必检通过证明。
+export function verifyReview(pid: string, candidate: Candidate, build?: VerifiedBuild) {
+  checkBinding(pid, candidate, build);
+  checkReport(candidate, build);
+  return verifyDebug(pid, candidate, build);
+}
 
 // 任务报告与候选在同一事务绑定。耗时不影响可执行内容，源码、页面、样式和运行环境必须一致。
 function debugProof(pid: string, owner: string, candidate: Candidate, body: string, buildDigest: string) {
@@ -996,15 +1068,16 @@ function debugProof(pid: string, owner: string, candidate: Candidate, body: stri
     pid, owner, candidate, body, buildDigest]));
 }
 
-function debugBuildDigest({ files, artifact }: VerifiedBuild) {
+function buildDigest({ files, artifact }: VerifiedBuild, includeMap = false) {
   const hash = digest(JSON.stringify(files));
   if (hash !== artifact.hash) throw new StaleReview();
-  return digest(JSON.stringify([hash, artifact.js, artifact.css, !!artifact.web]));
+  // 兼容旧调试记录的四元组，新候选额外绑定预览错误坐标。
+  return digest(JSON.stringify([hash, artifact.js, artifact.css, !!artifact.web, ...(includeMap ? [artifact.previewMap] : [])]));
 }
 
 function bindDebug(pid: string, candidate: Candidate, prep: string | undefined, verified: VerifiedRepair) {
   const { job, owner } = verified;
-  if (!prep || job.id !== candidate.debugJobId || job.baseVersionId !== candidate.baseVersionId ||
+  if (!prep || job.id !== candidate.debugJobId || job.baseVersionId !== candidate.baseVersionId || job.prompt !== candidate.prompt ||
       job.status !== "checking" || !job.attempts.length || candidate.conflicts?.length) throw new StaleReview();
   const attempt = job.attempts.at(-1)!;
   if (attempt.digest !== verified.artifact.hash || job.manualReview !== candidate.manualReview) throw new StaleReview();
@@ -1022,7 +1095,7 @@ function bindDebug(pid: string, candidate: Candidate, prep: string | undefined, 
   const next: DebugJob = { ...job, status: "pending_confirmation", proposalId: candidate.id, finishedAt: Date.now(),
     message: job.manualReview || "候选已通过原故障和必检项复测，等待确认。草稿和线上版本保持不变。" };
   const body = JSON.stringify(next);
-  const binding = debugBuildDigest(verified);
+  const binding = buildDigest(verified);
   const proof = binding + ":" + debugProof(pid, owner, candidate, body, binding);
   const saved = db().prepare(`UPDATE debug_jobs SET preparation=NULL, proposal=?, proof=?, body=?
     WHERE pid=? AND owner=? AND id=? AND revision=? AND preparation=? AND deadline>? AND body=?
@@ -1040,7 +1113,7 @@ export function verifyDebug(pid: string, candidate: Candidate, build?: VerifiedB
   if (!row || row.id !== candidate.debugJobId || job?.status !== "pending_confirmation" ||
       job.proposalId !== candidate.id || !isText(row.proof) || row.revision !== (candidate.ruleRevision ?? 0) ||
       process.env.ATOMS_DISABLE_DEBUG === "1" || process.env.ATOMS_DEBUG_REPRODUCE_ONLY === "1") throw new StaleReview();
-  const binding = build ? debugBuildDigest(build) : row.proof.split(":")[0];
+  const binding = build ? buildDigest(build) : row.proof.split(":")[0];
   if (row.proof !== binding + ":" + debugProof(pid, String(row.owner), candidate, String(row.body), binding))
     throw new StaleReview();
   return job;
@@ -1075,7 +1148,17 @@ function readCandidate(row?: Row) {
 
 export function pendingReview(pid: string) {
   const candidate = readCandidate(db().prepare("SELECT id,body FROM proposals WHERE pid=? AND state='pending'").get(pid));
-  return candidate ? publicReview(candidate) : null;
+  if (!candidate) return null;
+  try {
+    checkBinding(pid, candidate, undefined, false);
+    if (candidate.debugJobId) verifyDebug(pid, candidate);
+    return publicReview(candidate);
+  } catch (error) {
+    if (!(error instanceof StaleReview)) throw error;
+    return publicReview({ ...candidate, verification: undefined, repair: undefined, manualReview: undefined,
+      prompt: "候选与验证记录不一致，请取消后重新提交需求。", changes: [], unchanged: [], impacts: null,
+      evidence: { state: "blocked", source: "request", goals: [], preserve: [] } });
+  }
 }
 
 function assertNoOpenQuestions(pid: string) {
@@ -1095,7 +1178,7 @@ export function proposalEntry(pid: string, id: string) {
 }
 
 export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt" | "impacts" | "fingerprint">,
-  previousId?: string, preparationId?: string, discussion?: DiscussionGuard, verified?: VerifiedRepair) {
+  previousId?: string, preparationId?: string, discussion?: DiscussionGuard, verified?: ReviewBuild) {
   return transaction(() => {
     if (discussion) checkDiscussion(pid, preparationId, discussion);
     else if (preparationId && !db().prepare("SELECT 1 FROM web_preparations WHERE id=? AND pid=? AND expires>?")
@@ -1110,13 +1193,38 @@ export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt
     if (!project || project.draftVersionId !== draft.baseVersionId || pending?.id !== previousId ||
       db().prepare("SELECT id FROM runs WHERE pid=? AND active=1").get(pid)) throw new StaleReview();
     assertRevision(pid, draft.ruleRevision);
-    if (previousId && proposalEntry(pid, previousId)?.candidate.debugJobId) throw new StaleReview();
-    if (!!draft.debugJobId !== !!verified || (draft.manualReview && !verified)) throw new StaleReview();
-    const candidate: Candidate = { ...draft, ...impact(pid, draft.changes), id: uid("prop_"), createdAt: Date.now() };
+    const previous = previousId ? proposalEntry(pid, previousId)?.candidate : undefined;
+    if ((previousId && !previous) || previous?.debugJobId) throw new StaleReview();
+    const prior = previous && checkBinding(pid, previous);
+    if (!!draft.debugJobId !== !!verified?.job || (draft.manualReview && !verified?.job)) throw new StaleReview();
+    const owner = String(db().prepare("SELECT owner FROM projects WHERE id=?").get(pid)!.owner);
+    if (verified?.owner && verified.owner !== owner) throw new StaleReview();
+    const candidate: Candidate = { ...draft, ...impact(pid, draft.changes), id: uid(boundPrefix), createdAt: Date.now() };
+    const refresh = previous && !preparationId && !verified;
+    if (refresh && (candidate.prompt !== previous.prompt ||
+        JSON.stringify([candidate.spec, candidate.verification, candidate.repair]) !==
+          JSON.stringify([previous.spec, previous.verification, previous.repair]))) throw new StaleReview();
+    if (!verified && !refresh && (candidate.verification || candidate.repair)) throw new StaleReview();
+    checkReport(candidate, verified);
+    const task = verified?.job ? verified.job.task : verified?.task;
+    if (verified && candidate.verification && (JSON.stringify(candidate.verification.layout) !== JSON.stringify(task?.layout) ||
+        (candidate.verification.outcome === "checked" && !candidate.verification.checks?.length))) throw new StaleReview();
+    const inherited = !preparationId && previous?.evidence;
+    const source = verified?.job ? "debug" : candidate.repair ? "repair" : discussion?.answer ? "discussion" :
+      inherited ? inherited.source : "request";
+    candidate.evidence = summarizeEvidence(candidate, source, task ?? (inherited || undefined));
+    const binding: Binding = {
+      baseline: baselineDigest(pid, candidate),
+      origin: digest(JSON.stringify([candidate.prompt, source, task, discussion?.answer?.id,
+        previousId, prior?.origin, prior?.build])),
+      build: verified ? buildDigest(verified, true) : refresh ? prior?.build ?? null : null,
+    };
     replacePending(pid);
     db().prepare("INSERT INTO proposals(id,pid,state,body) VALUES(?,?,'pending',?)")
       .run(candidate.id, pid, JSON.stringify(candidate));
-    if (verified) bindDebug(pid, candidate, preparationId, verified);
+    db().prepare("INSERT INTO proposal_proofs(proposal,baseline,origin,build,checksum) VALUES(?,?,?,?,?)")
+      .run(candidate.id, binding.baseline, binding.origin, binding.build, reviewChecksum(pid, owner, candidate, binding));
+    if (verified?.job) bindDebug(pid, candidate, preparationId, verified);
     if (discussion?.answer) saveExchange(pid, discussion.answer);
     return publicReview(candidate);
   });

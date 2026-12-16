@@ -55,6 +55,7 @@ export async function propose(project: Project, prompt: string, owner: string, p
   const pending = supplement ? store.proposalEntry(project.id, previous.id) : null;
   if (supplement && (pending?.state !== "pending" || pending.candidate.spec.web?.kind !== before.web?.kind ||
       previous.baseVersionId !== project.draftVersionId)) throw new store.StaleReview();
+  if (pending) store.verifyReview(project.id, pending.candidate);
   const current = pending?.candidate.spec ?? before;
   const renew = preparationId && setInterval(() => {
     try { store.renewPreparation(project.id, preparationId); } catch { /* 写入时重新核对 */ }
@@ -84,7 +85,8 @@ export async function propose(project: Project, prompt: string, owner: string, p
       ? pending.candidate.prompt + "\n补充：" + prompt : prompt;
     const proposal = store.saveReview(project.id, { ...diff, spec, verification, prompt: combined, source: result.source,
       preparationMs: (pending?.candidate.preparationMs ?? 0) + elapsed,
-      model: llmModel("DEVELOPMENT"), baseVersionId: project.draftVersionId! }, previous?.id, preparationId, discussion);
+      model: llmModel("DEVELOPMENT"), baseVersionId: project.draftVersionId! }, previous?.id, preparationId, discussion,
+      { owner, files: result.files, artifact: result.artifact, task: result.task ?? task });
     stage = undefined;
     return { proposal };
   } finally {
@@ -99,6 +101,7 @@ export async function propose(project: Project, prompt: string, owner: string, p
 export async function reviseProposal(project: Project, candidate: Candidate, adjust: boolean) {
   const startedAt = Date.now();
   if (candidate.source !== "llm" || candidate.debugJobId) throw new store.StaleReview();
+  store.verifyReview(project.id, candidate);
   const { rules, revision } = store.protection(project.id);
   if (revision !== (candidate.ruleRevision ?? 0)) throw new store.ProtectionError();
   if (adjust && !candidate.conflicts?.length) throw new store.StaleReview();
@@ -107,9 +110,16 @@ export async function reviseProposal(project: Project, candidate: Candidate, adj
   if (!diff.changes.length) throw new store.ProtectionError("保留受保护内容后没有其他改动，请取消方案或补充需求。");
   const preparationMs = candidate.preparationMs === undefined ? undefined
     : candidate.preparationMs + Math.max(0, Date.now() - startedAt);
-  const repair = JSON.stringify(spec) === JSON.stringify(candidate.spec) ? candidate.repair : undefined;
+  const changed = JSON.stringify(spec) !== JSON.stringify(candidate.spec);
+  // 调整保护冲突改变了实际产物。重新构建后只能标记未验证，不能沿用旧产物的行为结论。
+  let build: store.VerifiedBuild | undefined;
+  if (changed) {
+    const files = spec.web ? webFiles(spec.web) : generateApp(spec);
+    build = { files, artifact: await (spec.web ? buildWeb(files) : buildProject(files)) };
+  }
+  const repair = changed ? undefined : candidate.repair;
   return store.saveReview(project.id, { ...candidate, spec, repair, ...diff, preparationMs,
-    verification: adjust ? undefined : candidate.verification }, candidate.id);
+    verification: changed ? undefined : candidate.verification }, candidate.id, undefined, undefined, build);
 }
 
 // 状态前缀只来自服务端的复验记录，模型给出的操作建议不参与判定。
@@ -144,6 +154,7 @@ export async function startRun(project: Project, prompt: string, mode: Run["mode
     cancelRequested: false, startedAt: Date.now(), heartbeatAt: Date.now(),
   };
   if (candidate) {
+    store.verifyReview(project.id, candidate);
     // 复验服务端保存的差异，确认时不重新调用模型，也不接受客户端提交候选。
     const diff = await analyzeChange(host(project, run), project.spec!, candidate.spec);
     if (JSON.stringify(diff.changes) !== JSON.stringify(candidate.changes)) throw new store.StaleReview();
@@ -166,10 +177,8 @@ export async function startRun(project: Project, prompt: string, mode: Run["mode
 async function execute(run: Run, project: Project, owner?: string, restore?: Version, candidate?: Candidate,
   approvedKind?: RunOptions["approvedKind"]) {
   async function checkRepair(build: store.VerifiedBuild) {
-    const report = candidate?.verification;
-    if (report && (report.outcome === "failed" || report.digest !== build.artifact.hash)) throw new store.StaleReview();
     if (!candidate?.debugJobId) return;
-    const job = store.verifyDebug(project.id, candidate, build);
+    const job = store.verifyReview(project.id, candidate, build);
     if (!job) throw new store.StaleReview();
     if (candidate.manualReview && job.manualReview === candidate.manualReview) return;
     await verifyRepair("beforeCommit", host(project, run), job, build.artifact.hash);

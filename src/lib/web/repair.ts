@@ -79,7 +79,7 @@ async function verifiedPatch(previous: WebContent, evidence: z.infer<typeof requ
       const result = await patch(previous, evidence, plan, correction);
       if (result.artifact.js === baselineJs) throw new PatchIssue("候选的可执行代码与原稿相同，请修改触发异常的逻辑");
       const replay = await verifyReplay(plan, result.artifact, result.web);
-      return { web: result.web, repair: { ...result.repair, replay } };
+      return { web: result.web, artifact: result.artifact, repair: { ...result.repair, replay } };
     } catch (error) {
       if (error instanceof ReplayUnavailable) throw new RepairFailure(503, error.message);
       const issue = error instanceof BuildError ? describeBuildFailure(error) :
@@ -151,7 +151,7 @@ export async function proposeRepair(project: Project, owner: string, body: unkno
     return store.saveReview(id, {
       ...review, spec, repair: result.repair, prompt, baseVersionId: versionId,
       source: "llm", model: llmModel("REPAIR"), preparationMs: Date.now() - started,
-    }, undefined, preparation, guard);
+    }, undefined, preparation, guard, { owner, files: webFiles(result.web), artifact: result.artifact });
   } finally {
     store.finishWebPreparation(preparation);
   }

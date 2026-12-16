@@ -128,7 +128,8 @@ try {
   for (const file of [
     "test-config.mjs", "test-agent-routing.mjs", "test-project-service.mjs", "test-agent-team.mjs",
     "test-p06-contracts.mjs", "test-p06-requests.mjs", "test-p06-decision.mjs", "test-p06-tools.mjs",
-    "test-p06-joint.mjs", "test-p06-design.mjs", "test-p06-visual.mjs",
+    "test-p06-joint.mjs", "test-p06-design.mjs", "test-p06-visual.mjs", "test-p06-views.mjs", "test-p06-goals.mjs",
+    "test-p06-candidates.mjs", "test-p06-delivery.mjs",
     ...(process.argv.includes("--browser") ? ["test-p06-readonly.mjs", "test-p06-recovery.mjs", "test-p06-routing.mjs"] : []),
     "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
@@ -144,7 +145,8 @@ try {
     ...(process.argv.includes("--browser") ? ["test-generation-repair-replay.mjs", "test-generation-delivery.mjs"] : []),
     "test-design-store.mjs", "test-design-agent.mjs", "test-design-handoff.mjs", "test-design-api.mjs",
   ]) {
-    const args = file === "test-debug-service.mjs" && process.argv.includes("--browser") ? ["--browser", "--http"] : [];
+    const args = !process.argv.includes("--browser") ? [] : file === "test-debug-service.mjs" ? ["--browser", "--http"] :
+      file === "test-p06-delivery.mjs" ? ["--browser"] : [];
     const task = spawn(process.execPath, ["scripts/" + file, ...args], { env, windowsHide: true, stdio: "inherit" });
     const [code] = await once(task, "exit");
     assert.equal(code, 0, file);
@@ -155,6 +157,7 @@ try {
     await browserCheck("test-agent-ui.py");
     await browserCheck("test-p06-ui.py");
     await browserCheck("test-p06-input.py");
+    await browserCheck("test-p06-candidates.py");
     await browserCheck("test-visual-ui.py");
     await browserCheck("test-debug-ui-offline.py");
     await browserCheck("test-debug-diagnosis-ui.py");

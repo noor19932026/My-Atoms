@@ -119,7 +119,7 @@ async function processTurn(head: Header, body: Record<string, unknown>, raw: str
   const { prompt } = visual;
   if (visual.selection && view?.kind !== "draft") return problem(409, "当前选区与引用版本不符。");
   const intent = await iterationIntent(owner, { id }, prompt, undefined, {
-    header: head, selection: visual.summary, mode: replyTo ? "reply" : body.discuss ? "discuss" : "auto",
+    header: head, visual, mode: replyTo ? "reply" : body.discuss ? "discuss" : "auto",
   });
   const now = workspaceHeader(id, owner, view);
   if (head.base !== now.base || head.pending !== now.pending || head.run !== now.run || head.note !== now.note)

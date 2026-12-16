@@ -13,7 +13,14 @@ export type Change = {
 export type Review = { changes: Change[]; unchanged: string[] };
 export type Impact = { index: number; count: number; manual: number; sample: number };
 export type RepairReplay = { status: "passed" | "needs_review"; detail: string };
+export type ProposalEvidence = {
+  state: "checked" | "trial" | "unverified" | "blocked";
+  source: "request" | "discussion" | "debug" | "repair";
+  goals: string[];
+  preserve: string[];
+};
 export type Proposal = Review & {
+  evidence?: ProposalEvidence;
   verification?: import("./debug/delivery").DeliveryReport;
   debugJobId?: string;
   manualReview?: string;

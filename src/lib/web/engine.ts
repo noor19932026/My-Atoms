@@ -134,12 +134,13 @@ export async function verifyCandidate(previous: WebContent, web: WebContent, pro
 
 // 每轮只申请一次真实补丁。编辑基准可以是已核验部分行为的隔离候选。
 export async function debugWeb(project: Project, instruction: string, prompt: string, signal: AbortSignal,
-  working?: WebContent, range?: RepairRange, format?: "literal" | "line", styleProbe?: { open: string[] }) {
+  working?: WebContent, range?: RepairRange, format?: "literal" | "line", styleProbe?: { open: string[] },
+  task?: DebugJob["task"]) {
   const previous = project.spec?.web;
   if (!previous || !llmEnabled()) throw new WebFailure(offlineHint);
   const memory = projectContext(project, prompt);
   signal.throwIfAborted();
-  const web = await writeWeb({ kind: previous.kind, prompt: instruction, memory, previous,
+  const web = await writeWeb({ kind: previous.kind, prompt: instruction, memory, previous, task,
     diagnosticRepair: true, feedback: prompt, styleProbe, diagnosticBase: working, diagnosticRange: format ? undefined : range,
     diagnosticFormat: format }, undefined, signal);
   signal.throwIfAborted();
@@ -165,9 +166,11 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
     if (expired) throw new WebFailure(expired);
     return true;
   }
-  if (managed && reserve()) {
+  if (managed && !task?.grounded && reserve()) {
     try {
+      const layout = task?.layout;
       task = await productAgent({ prompt, task, kind, signal, prior:memory?.originalRequest });
+      if (layout) task.layout = layout;
     } catch (error) {
       throw new WebFailure(error instanceof ScopeError ? error.message : "产品目标暂未整理完成，请重试。");
     }
@@ -223,11 +226,12 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
             (partial ? "部分样式请在预览中核对。" : "") + verification.message).slice(0, 480);
         }
         signal.throwIfAborted();
+        if (verification.retryGeneration === false) throw new WebFailure(verification.message);
         if (verification.outcome === "failed") throw new WebOutputError("behavior", verification.message);
       }
       // 确认前的提案也读取 web.summary，不把模型对素材或播放状态的猜测写入版本。
       if (web.kind === "game") web = { ...web, summary: gameSummary(web, prompt, true) };
-      return { spec: definition(web), files, source: "llm" as const, artifact, verification };
+      return { spec: definition(web), files, source: "llm" as const, artifact, verification, task };
     } catch (error) {
       const issue = generationIssue(error);
       // 服务不可用、取消、租约和事务冲突不属于模型输出错误。

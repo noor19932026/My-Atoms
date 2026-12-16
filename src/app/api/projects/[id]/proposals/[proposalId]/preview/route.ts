@@ -1,5 +1,5 @@
 import { accessProjectScope, missing } from "@/lib/session";
-import { proposalEntry, verifyDebug, protection, ownedProject } from "@/lib/store";
+import { proposalEntry, verifyReview, protection, ownedProject } from "@/lib/store";
 import { buildWeb, webFiles } from "@/lib/web/build";
 import { webResponse } from "@/lib/web/render";
 import { buildProject, renderPreviewHtml } from "@/lib/builder";
@@ -17,14 +17,14 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string; pr
   if (entry?.state !== "pending" ||
       entry.candidate.baseVersionId !== access.project.draftVersionId) return missing();
   try {
+    verifyReview(id, entry.candidate);
     const { spec } = entry.candidate;
     const files = spec.web ? webFiles(spec.web) : generateApp(spec);
     const artifact = await (spec.web ? buildWeb(files) : buildProject(files));
     if (proposalEntry(id, proposalId)?.state !== "pending" ||
         ownedProject(access.owner, id)?.draftVersionId !== entry.candidate.baseVersionId ||
         protection(id).revision !== (entry.candidate.ruleRevision ?? 0)) return missing();
-    verifyDebug(id, entry.candidate, { files, artifact });
-    if (entry.candidate.verification && entry.candidate.verification.digest !== artifact.hash) return missing();
+    verifyReview(id, entry.candidate, { files, artifact });
     if (spec.web) return webResponse({ artifact, title: spec.appName, accent: spec.accent }, true);
     return serveApp(renderPreviewHtml({ artifact, title: spec.appName, accent: spec.accent,
       projectId: id, token: "", readOnly: true }), true);

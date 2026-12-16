@@ -22,7 +22,7 @@ export type VisualContext = z.infer<typeof reference>;
 type Scope = { pid: string; owner: string };
 type Size = { width: number; height: number };
 export type VisualSelection = {
-  kind: "element" | "region" | "page"; label: string; tag?: string;
+  kind: "element" | "region" | "page"; label: string; tag?: string; target?: string;
   size: Size; x: number; y: number;
 };
 export type VisualInput = {
@@ -81,7 +81,7 @@ export function issueVisualContext(scope: Scope, page: CapturedPreview, query: S
   const screen = { width: page.width, height: page.height };
   const target = element || query.region || { ...screen, x: 0, y: 0 };
   const selected: VisualSelection = {
-    ...(element ? { kind: "element", tag: element.tag, label: labels.get(element.tag) ?? "元素" } :
+    ...(element ? { kind: "element", tag: element.tag, label: labels.get(element.tag) ?? "元素", target: "@ref:" + element.ref } :
       query.region ? { kind: "region", label: "选区" } : { kind: "page", label: "整个首屏" }),
     x: target.x, y: target.y, size: { width: target.width, height: target.height },
   };
@@ -156,11 +156,15 @@ export function resolveVisualInput(scope: Scope, prompt: string, visualContext?:
     prompt, selection: { ref: "selection", version: "draft", viewport: info.viewport },
     summary: (legacy ? "用户粘贴的未核实测量。" : "当前选区。") + describe(info) +
       (adoption === "all" ? "。用户勾选采纳全部建议，原话优先。" : "。建议仅供参考，未授权额外修改。"),
-    selected: { ...info.selected, size: { ...info.selected.size } },
+    selected: { ...info.selected, target: undefined, size: { ...info.selected.size } },
     versionNumber: info.versionNumber, verified: !legacy, adoption,
   };
   bound.set(result, info);
   return result;
+}
+
+export function selectionTarget(input: VisualInput) {
+  return bound.get(input)?.selected.target;
 }
 
 // Called only after the user's intent has been decided. Recheck after the model wait.

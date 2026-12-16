@@ -58,7 +58,8 @@ def check(browser, bundle, kind, prefix, width):
         url = urlsplit(req.url)
         assert req.url.startswith(host + "/"), req.url
         if url.path == path:
-            doc = '<meta charset="utf-8"><div id="root"></div><script>window.process={env:{}};window.prefix=' + json.dumps(prefix)
+            # Match production standards mode. Quirks mode conflates scoped CSS classes such as .e and .E.
+            doc = '<!doctype html><meta charset="utf-8"><div id="root"></div><script>window.process={env:{}};window.prefix=' + json.dumps(prefix)
             doc += ";window.fixture=" + json.dumps(state) + ';</script><link rel="stylesheet" href="/ui.css"><script src="/ui.js"></script>'
             handler.fulfill(body=doc, content_type="text/html")
         elif url.path in ("/ui.css", "/ui.js"):

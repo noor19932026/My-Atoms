@@ -22,8 +22,12 @@ export async function prepareData(project: Project, prompt: string, owner: strin
   };
   const frozen: DeliveryChecks = {};
   const seen = new Set<string>();
-  if (reserve()) {
-    try { task = await productAgent({ prompt, task, kind:"data", signal, prior:current && project.prompt }); }
+  if (!task?.grounded && reserve()) {
+    try {
+      const layout = task?.layout;
+      task = await productAgent({ prompt, task, kind:"data", signal, prior:current && project.prompt });
+      if (layout) task.layout = layout;
+    }
     catch (error) { throw new DataPlanFailure(error instanceof ScopeError ? error.message : "数据需求暂未整理完成，请重试。"); }
   }
   const memory = current && { ...projectContext(project, prompt), task };
@@ -40,8 +44,8 @@ export async function prepareData(project: Project, prompt: string, owner: strin
       original: current && (async () => ({ spec: current, artifact: await buildProject(generateApp(current)) })),
     }, reserve, frozen);
     signal.throwIfAborted();
-    if (verification.outcome !== "failed") return { spec, files, artifact, verification, source: next.source };
-    if (seen.has(artifact.hash) || !reserve())
+    if (verification.outcome !== "failed") return { spec, files, artifact, verification, source: next.source, task };
+    if (verification.retryGeneration === false || seen.has(artifact.hash) || !reserve())
       throw new DataPlanFailure("数据应用未通过检查，未写入新版本。" + verification.message);
     seen.add(artifact.hash);
     instruction = request + "\n上次隔离检查未通过，请对照本轮要求重新整理数据结构，不得修改其他字段来规避检查。观测资料：" +

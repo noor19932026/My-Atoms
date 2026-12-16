@@ -74,7 +74,12 @@ export type DebugAttempt = {
 
 export type DebugJob = {
   id: string;
-  task?: { presentation?: boolean; goals: string[]; preserve: string[]; criteria?: { quote:string; type:"goal"|"preserve" }[] };
+  task?: {
+    presentation?: boolean; goals: string[]; preserve: string[];
+    grounded?: boolean; criteria?: { quote:string; type:"goal"|"preserve" }[];
+    layout?: { viewport: "desktop" | "mobile"; selected?: string; target?: string; size?: string;
+      fit?: boolean; preserveSize?: boolean; baseline?: string; allowOverflowX?: boolean };
+  };
   issueId: string;
   modelCalls?: number;
   manualReview?: string;

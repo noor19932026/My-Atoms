@@ -1,0 +1,33 @@
+.targets, .card {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.targets ol { padding-left: 18px; margin: 0; }
+.targets summary, .card summary { padding: 3px 0; color: #3e528b; font-size: 12px; }
+.targets details p { max-height: 10em; overflow: auto; white-space: pre-wrap; }
+.card {
+  padding: 9px 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  color: #664419;
+  background: #fff6e7;
+}
+.card[data-candidate-state="checked"] { color: #116348; background: #eaf7f0; }
+.card[data-candidate-state="failed"], .card[data-candidate-state="blocked"] { color: #942a36; background: #fff0f0; }
+.card summary { color: inherit; font-weight: 500; }
+.card details { min-width: 0; }
+.card details[open] > summary { margin-bottom: 4px; }
+.item { border-top: 1px solid #44516023; padding-block: 4px; color: var(--text); }
+.item summary { display: flex; justify-content: space-between; gap: 5px; align-items: baseline; }
+.item summary::-webkit-details-marker { display: none; }
+.item summary::before { content: "▸"; color: var(--muted); }
+.item[open] summary::before { content: "▾"; }
+.item span { flex: 1; min-width: 0; }
+.item b { color: #904f02; white-space: nowrap; }
+.item[data-check-status="passed"] b { color: #116348; }
+.item[data-check-status="failed"] b { color: #a12c38; }
+.item p { color: #4a4d59; }
+.trialHint { max-height: 13dvh; overflow-y: auto; overflow-wrap: anywhere; }
