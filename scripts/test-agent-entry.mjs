@@ -11,7 +11,7 @@ const hook = registerHooks({ resolve(name, ctx, next) {
     name += name.endsWith("/modules") ? "/index.ts" : ".ts";
   return next(name, ctx);
 } });
-const [{ iterationIntent }, { readOnlyIntent }, { decide, constrainRevision }] = await Promise.all([
+const [{ creationIntent, iterationIntent }, { readOnlyIntent }, { decide, constrainRevision }] = await Promise.all([
   import("../src/lib/agent-intent.ts"), import("../src/lib/debug/intent.ts"), import("../src/lib/dialogue.ts"),
 ]);
 hook.deregister();
@@ -42,6 +42,13 @@ if (live) {
     return fetch(url, args);
   };
   try {
+    const approved = "按已确认方案开发厨房换算工具，输入克数并换算为千克，提供清空按钮。";
+    const retry = await creationIntent(scope.owner, "就按刚才我确认的那个再跑一遍，没别的要求。", approved);
+    assert.equal(retry.retry, true);
+    assert.equal(retry.kind, "tool");
+    const replace = await creationIntent(scope.owner, "刚才那个不要了，改做一个有分类筛选的摄影作品集网站。", approved);
+    assert.ok(!replace.retry && replace.kind === "site");
+    console.log("PASS 复用原确认方案与更换创建目标");
     const run = async (prompt, expected, previous) => {
       const result = await iterationIntent(scope.owner, saved, prompt, previous);
       console.log("INTENT", result.route, result.task?.goals.length, "goals", result.task?.preserve.length, "preserved");

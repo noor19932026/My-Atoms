@@ -53,10 +53,12 @@ async function infer<T extends z.ZodTypeAny>(owner: string, schema: T, system: s
 }
 
 export async function creationIntent(owner: string, prompt: string, failedRequest?: string) {
-  const result = await infer(owner, creation, [
-    '输出 {"kind":"game|site|tool|general|data","discuss":false}。根据用户希望完成的核心操作选择单机游戏、展示网站、交互工具、通用前端或持久化业务记录管理。',
+  const result = await infer(owner, failedRequest ? creation.required() : creation, [
+    failedRequest ? '必须输出 {"kind":"game|site|tool|general|data","discuss":布尔值,"retry":布尔值}，三个字段都必填。' :
+      '输出 {"kind":"game|site|tool|general|data","discuss":false}。',
+    "根据用户希望完成的核心操作选择单机游戏、展示网站、交互工具、通用前端或持久化业务记录管理。",
     "明确要求先讨论、仅提问、只分析、尚未确定产品用途或玩法时 discuss=true。常见应用有合理默认值且可直接创建时用 false。不能因出现示例文字、否定项、说明或历史要求而误判。",
-    failedRequest && "failedRequest 是上次未生成的创建请求。仅当用户要求按同一需求重试且没有任何新要求时附加 retry=true，按原需求选择类型。用户换题时不要继承旧条件。",
+    failedRequest && "failedRequest 是上次未生成的创建请求。先判定本次是否只要求继续执行原需求或已确认方案。如果是，retry=true，discuss=false，按原需求选择类型。如果有新要求、换题或只是提问，则 retry=false。换题时不要继承旧条件。",
   ].filter(Boolean).join("\n"), { prompt: clean(prompt), failedRequest: failedRequest && clean(failedRequest) });
   return { kind: result.kind, discuss: result.discuss,
     ...(failedRequest && result.retry && { retry: true }) };

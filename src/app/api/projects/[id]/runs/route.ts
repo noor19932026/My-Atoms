@@ -114,7 +114,7 @@ async function processTurn(head: Header, body: Record<string, unknown>, raw: str
     const approved = creating.retry && prompt === project.prompt ? getFrozenPrompt(owner, id) : undefined;
     if (!llmEnabled("DEVELOPMENT")) return problem(503, offlineHint);
     const run = await startRun(project, prompt, "create", { parentRunId: last?.id, requester: owner,
-      buildPrompt: approved?.prompt, approvedKind: approved?.kind ?? creating.kind });
+      buildPrompt: approved?.prompt, approvedKind: approved?.kind ?? creating.kind, approvedBrief: approved?.brief });
     return Response.json({ run });
   }
   const visual = resolveVisualInput({ pid: id, owner }, raw, body.visualContext);

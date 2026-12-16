@@ -209,7 +209,7 @@ export function getFrozenPrompt(owner: string, projectId: string) {
     .get(owner, projectId);
   if (!row?.build_prompt) return;
   const version = versionSchema.parse(JSON.parse(String(row.body)));
-  if (version.source === "llm") return { prompt: String(row.build_prompt), kind: version.brief.kind };
+  if (version.source === "llm") return { prompt: String(row.build_prompt), kind: version.brief.kind, brief: version.brief };
 }
 
 // 仅供已授权项目读取。关联当前作者、项目和首次任务，不导出 build_prompt 或切换目标前的消息。

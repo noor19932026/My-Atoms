@@ -104,6 +104,10 @@ const late = assert.rejects(activity.commitWhenReady(previous.lease, () => save(
 activity.resolveActivity(scope, "correct", "supersede");
 assert.ok(previous.signal.aborted);
 assert.equal(current().status, "superseded");
+const unrelated = store.beginWebPreparation(pid, base);
+assert.throws(() => activity.beginActivity(scope, "wrong", base, "无关目标", 2, unrelated), store.StaleReview);
+assert.throws(() => activity.beginActivity(scope, "correct", base, "跳过修订", 3, unrelated), store.StaleReview);
+store.finishWebPreparation(unrelated);
 const revised = begin("correct", 2);
 assert.throws(() => activity.cancelActivity(scope, "previous", 1), store.StaleReview);
 assert.throws(() => activity.cancelActivity(scope, "correct", 1), store.StaleReview);

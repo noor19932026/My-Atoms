@@ -77,6 +77,12 @@ export function beginActivity(scope: Scope, requestId: string, baseVersionId: st
     const { owner, pid } = scope;
     const old = lookup(sql, scope);
     if (old && active(old)) throw new StaleReview();
+    // A revision is a continuation of the immediately preceding task. A different task
+    // may have won admission between releasing the old lease and requesting this one.
+    if (revision > 1 && (old?.status !== "superseded" || old.revision + 1 !== revision ||
+        old.baseVersionId !== baseVersionId || !sql.prepare(`SELECT 1 FROM activity_inputs
+          WHERE owner=? AND pid=? AND preparation=? AND id=? AND resolution='supersede'`)
+          .get(owner, pid, old.preparation, requestId))) throw new StaleReview();
     const saved = sql.prepare(`INSERT OR IGNORE INTO workspace_activities(owner,pid,id,revision,base,preparation,rules,prompt,status)
       SELECT p.owner,p.id,?,?,?,w.id,COALESCE(r.revision,0),?,'running' FROM projects p
       JOIN web_preparations w ON w.pid=p.id LEFT JOIN protections r ON r.pid=p.id

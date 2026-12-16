@@ -1,6 +1,6 @@
 # P0-6 主 Agent 与自主任务执行架构设计方案
 
-2026-12-16 · 设计稿 v1 · **[S1 只读试点本地验收通过](p0-6-s1-acceptance.md)，未全量切换**
+2026-12-16 · 设计稿 v1 · [S1 只读试点](p0-6-s1-acceptance.md) · [S2～S5 实施与验收记录](p0-6-delivery.md)
 
 [六项产品决策](development-plan.md#p0-6-主-agent-与按需调度) · [现状审查与实测](p0-6-agent-audit.md) · [现有执行流程](p0-5-agent.md) · [架构与事务约束](Project_Architecture_Blueprint.md)
 

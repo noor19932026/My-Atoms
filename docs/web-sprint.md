@@ -4,7 +4,7 @@
 
 ## P0-6 当前协作入口
 
-2026-12-16 已按[四会话分工](p0-6-s0/work-plan.md)完成 [S1-01～04 开发](p0-6-s1.md)及 [S1-05～06 本地验收](p0-6-s1-acceptance.md)。沿用 [S0 开发准备](p0-6-s0/README.md)、[p06.v1 契约](../src/lib/agents/contracts.ts)和[冻结基线](p0-6-s0/baseline.md)。以下批次的文件归属只适用于当时的任务。
+2026-12-16 已按[四会话分工](p0-6-s0/work-plan.md)完成 [S1-01～04 开发](p0-6-s1.md)及 [S1-05～06 本地验收](p0-6-s1-acceptance.md)。[S2～S5 实施结果](p0-6-delivery.md)包含实际调用量、双作者与五类应用记录。沿用 [S0 开发准备](p0-6-s0/README.md)、[p06.v1 契约](../src/lib/agents/contracts.ts)和[冻结基线](p0-6-s0/baseline.md)。以下批次的文件归属只适用于当时的任务。
 
 ## P0-3 下一批开发
 

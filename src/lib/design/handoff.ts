@@ -37,7 +37,8 @@ export async function createInitial(
     id: uid("p_"), slug: uid("").slice(0, 16), name: brief?.title || prompt.slice(0, 24),
     prompt, status: "draft", spec: null, createdAt: now, updatedAt: now,
   };
-  const run = await startRun(project, prompt, "create", { owner, bind: approved?.bind ?? bindDirect, buildPrompt, approvedKind: kind });
+  const run = await startRun(project, prompt, "create", { owner, bind: approved?.bind ?? bindDirect, buildPrompt,
+    approvedKind: kind, approvedBrief: brief });
   return { project, run };
 }
 

@@ -140,6 +140,7 @@ type RunOptions = {
   bind?: store.InitialBinding;
   buildPrompt?: string;
   approvedKind?: WebKind | "data";
+  approvedBrief?: import("./design/types").DesignBrief;
 };
 
 export async function startRun(project: Project, prompt: string, mode: Run["mode"], options: RunOptions = {}): Promise<Run> {
@@ -171,12 +172,18 @@ export async function startRun(project: Project, prompt: string, mode: Run["mode
   if (reserved.id !== run.id) return reserved;
   // Keep the frozen build instruction out of the public project, run and chat log.
   const execution = options.buildPrompt ? { ...run, prompt: options.buildPrompt } : run;
-  void execute(execution, project, owner ?? options.requester, restore, candidate, options.approvedKind);
+  void execute(execution, project, owner ?? options.requester, restore, candidate, options.approvedKind, options.approvedBrief);
   return run;
 }
 
 async function execute(run: Run, project: Project, owner?: string, restore?: Version, candidate?: Candidate,
-  approvedKind?: RunOptions["approvedKind"]) {
+  approvedKind?: RunOptions["approvedKind"], approved?: RunOptions["approvedBrief"]) {
+  // A confirmed design already contains the model's goals. Re-extracting them from
+  // flattened prose can truncate long briefs and lose the author's confirmed constraints.
+  const frozen = approved && run.mode === "create" && approved.kind === approvedKind ? {
+    grounded: true, goals: [...new Set([approved.goal, ...approved.features, ...approved.acceptanceCriteria])],
+    preserve: [...approved.constraints],
+  } : undefined;
   async function checkRepair(build: store.VerifiedBuild) {
     if (!candidate?.debugJobId) return;
     const job = store.verifyReview(project.id, candidate, build);
@@ -208,7 +215,7 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
       }, 20_000);
       try {
         const prepared = candidate ? await buildConfirmed(run, candidate) :
-          await prepareWeb(project, run.prompt, kind, owner!, run);
+          await prepareWeb(project, run.prompt, kind, owner!, run, undefined, frozen);
         const { spec, source, artifact, files } = prepared;
         run.source = source;
         run.summary = candidate?.manualReview ? "已按用户确认保存新草稿，请核对实际效果。" : candidate?.debugJobId
@@ -230,7 +237,7 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
     const timer = !candidate && setInterval(() => {
       try { store.renewRun(run.id); } catch { /* 写入版本时再次核对租约 */ }
     }, 20_000);
-    const data = candidate ? undefined : await prepareData(project, run.prompt, owner!, run.id)
+    const data = candidate ? undefined : await prepareData(project, run.prompt, owner!, run.id, undefined, frozen)
       .finally(() => { if (timer) clearInterval(timer); });
     const { spec, source, verification } = candidate ?? data!;
     run.source = source;
