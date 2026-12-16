@@ -74,7 +74,10 @@ export type DebugAttempt = {
 
 export type DebugJob = {
   id: string;
+  partial?: import("../agents/partial").PartialReport;
   task?: {
+    rebuildPlan?: DebugPlan;
+    rejectedDigest?: string;
     presentation?: boolean; goals: string[]; preserve: string[];
     grounded?: boolean; criteria?: { quote:string; type:"goal"|"preserve" }[];
     layout?: { viewport: "desktop" | "mobile"; selected?: string; target?: string; size?: string;

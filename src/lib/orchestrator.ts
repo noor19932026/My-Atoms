@@ -19,6 +19,7 @@ import type { WebKind } from "./web/types";
 import * as store from "./store";
 import type { Project, Run, Spec, Version } from "./types";
 import type { DebugJob } from "./debug/types";
+import { commitWhenReady } from "./agents/activity";
 
 function host(project: Project, run?: Run) {
   return { projectId: project.id, baseVersionId: project.draftVersionId, requestId: run?.id ?? store.uid("req_"),
@@ -76,17 +77,17 @@ export async function propose(project: Project, prompt: string, owner: string, p
     if (unchanged) {
       const exchange = { id: store.uid("msg_"), ts: Date.now(), durationMs: elapsed, prompt, kind: "unchanged" as const,
         text: unchanged, baseVersionId: project.draftVersionId };
-      if (discussion) store.saveDiscussion(project.id, exchange, preparationId, discussion);
-      else store.saveExchange(project.id, exchange);
+      await commitWhenReady(preparationId, () => store.savePreparedExchange(project.id, exchange, preparationId, discussion));
       stage = "unchanged";
       return { exchange };
     }
     const combined = pending && !prompt.startsWith(pending.candidate.prompt)
       ? pending.candidate.prompt + "\n补充：" + prompt : prompt;
-    const proposal = store.saveReview(project.id, { ...diff, spec, verification, prompt: combined, source: result.source,
+    const proposal = await commitWhenReady(preparationId, () => store.saveReview(project.id, {
+      ...diff, spec, verification, prompt: combined, source: result.source,
       preparationMs: (pending?.candidate.preparationMs ?? 0) + elapsed,
       model: llmModel("DEVELOPMENT"), baseVersionId: project.draftVersionId! }, previous?.id, preparationId, discussion,
-      { owner, files: result.files, artifact: result.artifact, task: result.task ?? task });
+      { owner, files: result.files, artifact: result.artifact, task: result.task ?? task }));
     stage = undefined;
     return { proposal };
   } finally {

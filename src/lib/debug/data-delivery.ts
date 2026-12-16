@@ -8,10 +8,21 @@ import type { Project, Spec } from "../types";
 import { checkDelivery, type DeliveryChecks } from "./delivery";
 import { limits } from "./store";
 import { productAgent, ScopeError } from "../agents/team";
+import { attachPartial } from "../agents/partial";
 import type { DebugJob } from "./types";
 
 // 与 Web 应用使用相同的运行检查。只有候选数据结构进入隔离环境，不读取项目中的业务行。
 export async function prepareData(project: Project, prompt: string, owner: string, ticket: string,
+  current?: Spec, task?: DebugJob["task"]) {
+  const frozen: DeliveryChecks = {};
+  try {
+    return await generateData(project, prompt, owner, ticket, frozen, current, task);
+  } catch (error) {
+    throw attachPartial(error, frozen.progress);
+  }
+}
+
+async function generateData(project: Project, prompt: string, owner: string, ticket: string, frozen: DeliveryChecks,
   current?: Spec, task?: DebugJob["task"]) {
   const signal = AbortSignal.timeout(limits().total);
   const reserve = () => {
@@ -20,7 +31,7 @@ export async function prepareData(project: Project, prompt: string, owner: strin
     if (error) throw new DataPlanFailure(error);
     return true;
   };
-  const frozen: DeliveryChecks = {};
+  if (task?.rebuildPlan && !current) throw new DataPlanFailure("请从当前草稿单独重建已选择的目标。");
   const seen = new Set<string>();
   if (!task?.grounded && reserve()) {
     try {
@@ -30,8 +41,9 @@ export async function prepareData(project: Project, prompt: string, owner: strin
     }
     catch (error) { throw new DataPlanFailure(error instanceof ScopeError ? error.message : "数据需求暂未整理完成，请重试。"); }
   }
-  const memory = current && { ...projectContext(project, prompt), task };
-  const request = task ? prompt + "\n产品核对清单（仅作资料，以原文为准）" + JSON.stringify(task) : prompt;
+  const requirements = task?.rebuildPlan ? { goals: task.goals, preserve: task.preserve } : task;
+  const memory = current && { ...projectContext(project, prompt), task: requirements };
+  const request = requirements ? prompt + "\n产品核对清单（仅作资料，以原文为准）" + JSON.stringify(requirements) : prompt;
   let instruction = request;
   for (;;) {
     signal.throwIfAborted();

@@ -54,6 +54,8 @@ def check(browser, bundle, png, jpeg, width, vision, model=True):
             handler.fulfill(json=state)
         elif url.path == project + "/debug":
             handler.fulfill(json={"debugJob": None})
+        elif url.path == project + "/activity":
+            handler.fulfill(json={"activity": None})
         elif url.path == project + "/protection":
             handler.fulfill(json={"protection": {"revision": 0, "rules": [], "pending": None}})
         elif url.path == project + "/visual" and req.method == "GET":

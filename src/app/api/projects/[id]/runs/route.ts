@@ -1,7 +1,9 @@
 import { allowedWrite, author, missing } from "@/lib/session";
 import { answerSelected, claimTurn, problem, readRecord, replyToTurn, workspaceHeader, type Header } from "@/lib/agents/workspace";
 import { resolveVisualInput, visualChangePrompt } from "@/lib/agents/visual";
-import { creationIntent, iterationIntent } from "@/lib/agent-intent";
+import { generate, understand, revisedInstruction } from "@/lib/agents/collaboration";
+import { rebuildRequest } from "@/lib/agents/rebuild";
+import { creationIntent } from "@/lib/agent-intent";
 import { answerQuestion } from "@/lib/chat/answer";
 import { capabilityReply } from "@/lib/chat/capabilities";
 import { llmEnabled } from "@/lib/llm";
@@ -118,56 +120,73 @@ async function processTurn(head: Header, body: Record<string, unknown>, raw: str
   const visual = resolveVisualInput({ pid: id, owner }, raw, body.visualContext);
   const { prompt } = visual;
   if (visual.selection && view?.kind !== "draft") return problem(409, "当前选区与引用版本不符。");
-  const intent = await iterationIntent(owner, { id }, prompt, undefined, {
-    header: head, visual, mode: replyTo ? "reply" : body.discuss ? "discuss" : "auto",
-  });
-  const now = workspaceHeader(id, owner, view);
-  if (head.base !== now.base || head.pending !== now.pending || head.run !== now.run || head.note !== now.note)
-    throw new store.StaleReview();
-  const { route, lookup } = intent;
-  if (view?.kind === "history") {
-    if (route !== "question" && route !== "versions")
-      return replyToTurn(head, prompt, "历史版本只供查证。请移除引用后再修改当前草稿。", started, "unsupported");
-    return answerSelected(head, prompt, started);
+  const requestId = typeof body.requestId === "string" && body.requestId ? body.requestId : store.uid("turn_");
+  if (body.partialRef !== undefined) {
+    if (body.parent || body.visualContext || body.replyTo || body.discuss || !llmEnabled("DEVELOPMENT"))
+      return problem(409, "暂时无法重建所选目标。");
+    const task = rebuildRequest(head, body.partialRef, raw);
+    const project = store.ownedProject(owner, id);
+    if (!project?.spec || project.draftVersionId !== base) throw new store.StaleReview();
+    return generate(head, project, requestId, raw, task, 1);
   }
-  if (!replyTo && route === "clarify")
-    return replyToTurn(head, prompt, intent.question || "你希望先核实哪一项？", started, "clarify", intent.options ?? []);
-  if (route === "withdraw") return replyToTurn(head, prompt,
-    head.pending ? "有待确认的方案，请点击对应方案的取消按钮。草稿未改变。" : "本轮不执行修改，已有草稿保持不变。", started);
-  if (route === "versions" || (route === "question" && lookup && lookup !== "app" && lookup !== "none"))
-    return readRecord(head, prompt, lookup && lookup !== "app" && lookup !== "none" ? lookup : "version.summary", started);
-  const project = store.ownedProject(owner, id);
-  if (!project?.spec || project.draftVersionId !== base) throw new store.StaleReview();
-  if (route === "capability") return replyToTurn(head, prompt,
-    capabilityReply(prompt, project.spec.web?.kind ?? "data")?.text ?? "可以讨论需求、查询应用功能、修改和验证草稿。发布与恢复需要你在工作台操作。", started);
-  const read = route === "question" || route === "discuss";
-  if (route === "question" && !replyTo) {
-    if (view?.kind === "candidate" || !project.spec.web) return answerSelected(head, prompt, started);
-    return answerQuestion(project, prompt, owner, true);
-  }
-  const last = store.listRuns(id).at(-1);
-  if (last && !last.finishedAt) return problem(409, "请等待当前任务完成。");
-  if (route === "protect") {
-    const protection = proposeRules(project, prompt);
-    if (protection) return Response.json({ protection });
-    return problem(422, "请明确需要保护的模块、字段和约束。");
-  }
-  if (body.discuss || replyTo || route === "discuss")
-    return discussEdit(project, owner, prompt, last, replyTo, read);
-  const instruction = visualChangePrompt(visual);
-  if (route === "repair") {
-    const result = await detectDebug(project, owner, body, instruction, intent);
-    if (result instanceof Response) return result;
-    return problem(503, "未能启动排查。");
-  }
-  if (route !== "change") return problem(422, "没有可执行的修改目标。");
-  if (store.pendingReview(id)?.debugJobId) return problem(409, "请先确认或取消待确认的修复方案。");
-  if (!llmEnabled("DEVELOPMENT")) return problem(503, offlineHint);
-  const preparation = store.beginWebPreparation(id, base);
-  if (!preparation) throw new store.StaleReview();
+  const turn = await understand(head, body, visual, requestId);
   try {
-    const limit = store.reserveRequest(owner, true, preparation);
-    if (limit) return problem(429, limit);
-    return Response.json(await propose(project, instruction, owner, preparation, undefined, intent.task));
-  } finally { store.finishWebPreparation(preparation); }
+    return await execute();
+  } finally {
+    turn.settle("resume");
+  }
+  async function execute(): Promise<Response> {
+    const { intent, active, settle } = turn;
+    const now = workspaceHeader(id, owner, view);
+    if (head.base !== now.base || head.pending !== now.pending || head.run !== now.run || head.note !== now.note)
+      throw new store.StaleReview();
+    const { route, lookup } = intent;
+    if (active && route === "withdraw") {
+      settle("cancel");
+      return replyToTurn(head, prompt, "已撤回本次在途修改，原草稿保持不变。", started);
+    }
+    if (active && route === "question" && (!lookup || lookup === "none" || lookup === "activity"))
+      return replyToTurn(head, prompt, "当前目标是“" + active.prompt.slice(0, 400) + "”。" + active.summary + " 草稿未被替换。", started);
+    if (view?.kind === "history") {
+      if (route !== "question" && route !== "versions")
+        return replyToTurn(head, prompt, "历史版本只供查证。请移除引用后再修改当前草稿。", started, "unsupported");
+      return answerSelected(head, prompt, started);
+    }
+    if (!replyTo && route === "clarify")
+      return replyToTurn(head, prompt, intent.question || "你希望先核实哪一项？", started, "clarify", intent.options ?? []);
+    if (route === "withdraw") return replyToTurn(head, prompt,
+      head.pending ? "有待确认的方案，请点击对应方案的取消按钮。草稿未改变。" : "本轮不执行修改，已有草稿保持不变。", started);
+    if (route === "versions" || (route === "question" && lookup && lookup !== "app" && lookup !== "none" && lookup !== "activity"))
+      return readRecord(head, prompt, lookup && lookup !== "app" && lookup !== "none" && lookup !== "activity" ? lookup : "version.summary", started);
+    const project = store.ownedProject(owner, id);
+    if (!project?.spec || project.draftVersionId !== base) throw new store.StaleReview();
+    if (route === "capability") return replyToTurn(head, prompt,
+      capabilityReply(prompt, project.spec.web?.kind ?? "data")?.text ?? "可以讨论需求、查询应用功能、修改和验证草稿。发布与恢复需要你在工作台操作。", started);
+    const read = route === "question" || route === "discuss";
+    if (route === "question" && !replyTo) {
+      if (view?.kind === "candidate" || !project.spec.web) return answerSelected(head, prompt, started);
+      return answerQuestion(project, prompt, owner, true);
+    }
+    const last = store.listRuns(id).at(-1);
+    if (last && !last.finishedAt) return problem(409, "请等待当前任务完成。");
+    if (route === "protect") {
+      const protection = proposeRules(project, prompt);
+      if (protection) return Response.json({ protection });
+      return problem(422, "请明确需要保护的模块、字段和约束。");
+    }
+    if (body.discuss || replyTo || route === "discuss")
+      return discussEdit(project, owner, prompt, last, replyTo, read);
+    const instruction = active ? revisedInstruction(intent, active.prompt, prompt) : visualChangePrompt(visual);
+    if (route === "repair") {
+      const result = await detectDebug(project, owner, body, instruction, intent);
+      if (result instanceof Response) return result;
+      return problem(503, "未能启动排查。");
+    }
+    if (route !== "change") return problem(422, "没有可执行的修改目标。");
+    if (store.pendingReview(id)?.debugJobId) return problem(409, "请先确认或取消待确认的修复方案。");
+    if (!llmEnabled("DEVELOPMENT")) return problem(503, offlineHint);
+    if (instruction.length > 4000) return problem(422, "有效要求超过 4000 字，请简化补充内容。");
+    settle("supersede");
+    return generate(head, project, requestId, instruction, intent.task, active ? active.revision + 1 : 1);
+  }
 }

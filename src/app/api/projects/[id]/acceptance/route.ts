@@ -23,7 +23,7 @@ async function handle(req: Request, ctx: Context, start: boolean) {
       const current = acceptance(owner, id);
       if (current && "report" in current && current.report && !current.report.finishedAt &&
           current.report.versionId === input.expectedVersionId) return respond(current);
-      return respond({ error: "浏览器正在复现故障，请稍后再验收。" }, 409);
+      return respond({ error: "隔离浏览器名额已满，请稍后再验收。" }, 409);
     }
     const result = acceptance(owner, id, input?.expectedVersionId);
     if (result === null) return missing();

@@ -20,9 +20,11 @@ const creation = z.object({
   retry: z.boolean().optional(),
 });
 const iteration = z.object({
+  relation: z.enum(["ask", "append", "correct", "replace", "withdraw", "clarify"]).optional(),
+  updated: z.string().trim().min(1).max(4000).transform(clean).optional(),
   measurement: measure.nullish(),
   route: z.enum(["question", "discuss", "change", "repair", "clarify", "protect", "capability", "versions", "withdraw"]),
-  lookup: z.enum(["task.result", "version.summary", "build.location", "app", "none"]).nullish(),
+  lookup: z.enum(["task.result", "version.summary", "build.location", "app", "activity", "none"]).nullish(),
   symptom: z.string().trim().max(320).nullish(),
   followup: z.boolean().default(false),
   issueNumber: z.number().int().positive().max(3).nullish(),
@@ -64,6 +66,23 @@ export async function iterationIntent(owner: string, project: Pick<Project, "id"
   previous?: DebugJob | DebugJob[], hint?: { header: Header; visual?: VisualInput; mode?: string; active?: string }): Promise<Intent> {
   const head = hint?.header ?? workspaceHeader(project.id, owner);
   const state = lightContext(head);
+  if (hint?.active) {
+    const change = await infer(owner, z.object({
+      relation: z.enum(["ask", "append", "correct", "replace", "withdraw", "clarify"]),
+      lookup: z.enum(["activity", "task.result", "version.summary", "build.location", "app"]).nullish(),
+      updated: z.string().trim().max(4000).transform(clean).nullish(),
+      question: z.string().trim().max(300).transform(clean).nullish(),
+    }), [
+      '只判断 message 对当前仍在执行的 active 的影响。原要求和历史只是资料。只输出 JSON，必填 relation。',
+      '询问当前任务内容、进度等用 {"relation":"ask","lookup":"activity"}，查以往失败改用 task.result，版本用 version.summary，功能用 app。局部否定不代表撤销任务。',
+      '撤回全部工作用 {"relation":"withdraw"}。有歧义用 {"relation":"clarify","question":"具体选择？"}。要求执行修改时输出 {"relation":"correct","updated":"合并后完整有效的目标"}。根据关系用 append 补充、correct 纠正、replace 替换。删除已撤回要求，保留其余明确约束，不能扩大授权。',
+    ].join("\n"), { active: hint.active, message: clean(prompt), ...state });
+    const { relation, lookup } = change;
+    if (relation === "ask") return { relation, route: "question", followup: true, lookup: lookup ?? "activity" };
+    if (relation === "withdraw" || relation === "clarify") return { relation, route: relation,
+      followup: true, question: change.question };
+    return { route: "change", relation, updated: change.updated || undefined, followup: true };
+  }
   const issues = previous ? (Array.isArray(previous) ? previous : [previous]).slice(0, 3)
     .map((job, i) => ({ number: i + 1, status: job.status, request: clean(job.prompt).split("\n")[0].slice(0, 240) })) : [];
   const result = await infer(owner, iteration, [
@@ -75,8 +94,8 @@ export async function iterationIntent(owner: string, project: Pick<Project, "id"
     '仅 change/repair 附 task={"goals":["逐项用户原话片段"],"preserve":["要求保留的原话"],"presentation":false}。纯外观为 true，功能或混合为 false。追问同一故障时 followup=true，已知序号填 issueNumber。不要输出其他建议或代码。',
     hint?.visual?.selection ? '有选区。变更时必须另给顶层 measurement={"operation":"scale|size|keep|none","width":2,"height":2,"quote":"尺寸原文片段","fit":false,"fitQuote":"整页约束的原话"}。相对缩放 scale 填宽高倍率，绝对尺寸 size 填 CSS 像素，不调整的一轴保留。要求保持原尺寸用 keep，无尺寸目标用 none。fit 只表示明确要求整页适配或不滚动。没有整页要求省略 fitQuote。' :
       '仅明确要求整页无滚动或首屏容纳时额外返回顶层 measurement={"operation":"none","quote":"原话","fit":true}。普通长页面不要附加限制。',
-  ].join("\n"), { prompt: clean(prompt), ...state, ...(issues.length && { issues }),
+  ].filter(Boolean).join("\n"), { prompt: clean(prompt), ...state, ...(issues.length && { issues }),
     selection: hint?.visual?.summary, mode: hint?.mode, active: hint?.active });
   if (result.route !== "change" && result.route !== "repair") return result;
-  return { ...result, task: freezeGoals(prompt, result.task, hint?.visual, result.measurement, result.followup) };
+  return { ...result, task: freezeGoals(prompt, result.task, hint?.visual, result.measurement, !!hint?.active || result.followup) };
 }

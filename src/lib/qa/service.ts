@@ -6,6 +6,7 @@ import { digest, getArtifact, getRun, getVersion } from "../store";
 import { getFrozenPrompt } from "../design/store";
 import { webResponse } from "../web/render";
 import { browserEnvironment, pythonExecutable } from "./python";
+import { acquireBrowser } from "./browser";
 import type { BuildArtifact } from "../builder";
 
 const names = {
@@ -154,15 +155,17 @@ type CandidateChecks = {
   candidate?: { kind: "add" | "divide" | "split"; enter: boolean; field?: 1 | 2; places?: number };
 };
 
-function runBrowser(html: string, policy: string, checks: Check[], numeric?: Numeric, edit?: CandidateChecks): Promise<Check[]> {
+async function runBrowser(html: string, policy: string, checks: Check[], numeric?: Numeric, edit?: CandidateChecks): Promise<Check[]> {
   const env = browserEnvironment();
-  return new Promise((resolve, reject) => {
+  const permit = await acquireBrowser(45_000);
+  if (!permit) throw new BrowserTimeout();
+  return new Promise<Check[]>((resolve, reject) => {
     const child = spawn(pythonExecutable(),
       ["-X", "utf8", path.join(process.cwd(), "src/lib/qa/runner.py")],
-      { env, windowsHide: true, timeout: 45000, killSignal: "SIGKILL", stdio: ["pipe", "pipe", "ignore"] });
+      { env, windowsHide: true, timeout: permit.remaining, killSignal: "SIGKILL", stdio: ["pipe", "pipe", "ignore"] });
     let output = "";
     child.on("error", reject);
-    child.stdin.on("error", err => reject(child.killed ? new BrowserTimeout() : err));
+    child.stdin.on("error", () => { if (!child.killed) child.kill("SIGKILL"); });
     child.stdout.setEncoding("utf8").on("data", part => {
       output += part;
       if (output.length > 8192) child.kill("SIGKILL");
@@ -181,7 +184,7 @@ function runBrowser(html: string, policy: string, checks: Check[], numeric?: Num
     });
     child.stdin.end(JSON.stringify({ html, policy, numeric, checks: checks.map(c => c.id),
       candidate: edit?.candidate, stackInputs: edit?.stackInputs }));
-  });
+  }).finally(permit.release);
 }
 
 // 仅检查未确认的内存产物。不创建报告，不写入当前草稿，也不读取项目数据。

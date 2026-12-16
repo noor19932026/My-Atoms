@@ -16,6 +16,7 @@ import { projectContext } from "../context/project";
 import { checkPaint, paintSummary } from "../qa/paint";
 import { limits } from "../debug/store";
 import { productAgent, ScopeError } from "../agents/team";
+import { attachPartial, partialEvidence } from "../agents/partial";
 import { checkDelivery, type DeliveryChecks, type DeliveryReport } from "../debug/delivery";
 import type { DebugJob, Observation } from "../debug/types";
 
@@ -150,13 +151,24 @@ export async function debugWeb(project: Project, instruction: string, prompt: st
 // 工作台生成与修改只记录请求，按任务有效期和验证进展决定是否继续。确认时复用候选，不再规划或生成。
 export async function prepareWeb(project: Project, prompt: string, kind: WebKind, owner: string,
   run?: Run, preparationId?: string, task?: DebugJob["task"]) {
+  const frozen: DeliveryChecks = {};
+  try {
+    return await generateWeb(project, prompt, kind, owner, frozen, run, preparationId, task);
+  } catch (error) {
+    throw attachPartial(error, frozen.progress);
+  }
+}
+
+async function generateWeb(project: Project, prompt: string, kind: WebKind, owner: string, frozen: DeliveryChecks,
+  run?: Run, preparationId?: string, task?: DebugJob["task"]) {
   if (!llmEnabled()) throw new WebFailure(offlineHint);
   if (kind === "site" && /预约|报名|预订/.test(prompt) && needsService(prompt)) throw new WebFailure(serviceHint);
   const previous = project.spec?.web;
   const memory = previous && project.draftVersionId ? projectContext(project, prompt) : undefined;
   const managed = !!(run || preparationId);
   const signal = AbortSignal.timeout(limits().total);
-  const frozen: DeliveryChecks = {};
+  if (task?.rebuildPlan && (!previous || !preparationId || run))
+    throw new WebFailure("请从当前草稿单独重建已选择的目标。");
   let announced = false;
   let round = 0;
   const errors = new Set<string>();
@@ -176,7 +188,9 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
     }
   }
   const styleProbe = previous && cosmeticEdit(prompt, task?.presentation) ? { open: [] as string[] } : undefined;
-  const request = { kind, prompt, previous, memory, task, adaptive: managed, styleProbe };
+  const request = { kind, prompt, previous, memory,
+    task: task?.rebuildPlan ? { goals: task.goals, preserve: task.preserve, presentation: task.presentation } : task,
+    adaptive: managed, styleProbe };
   let original: BuildArtifact | undefined;
   let paintFailed = false;
   let correction: { issue: Issue; files?: WebContent } | undefined;
@@ -211,6 +225,7 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
           if (paint.some(row => row.status === "failed") ||
               (paintFailed && (!paint.length || paint.some(row => row.status !== "passed")))) {
             paintFailed = true;
+            frozen.progress = partialEvidence(task, prompt, frozen.plan, paint);
             throw new WebOutputError("behavior", "样式复测未通过。" + paintSummary(paint));
           }
         }
@@ -226,6 +241,7 @@ export async function prepareWeb(project: Project, prompt: string, kind: WebKind
             (partial ? "部分样式请在预览中核对。" : "") + verification.message).slice(0, 480);
         }
         signal.throwIfAborted();
+        if (task?.rebuildPlan && verification.outcome === "partial") throw new WebFailure("重建目标尚未全部核实，保留原稿。");
         if (verification.retryGeneration === false) throw new WebFailure(verification.message);
         if (verification.outcome === "failed") throw new WebOutputError("behavior", verification.message);
       }

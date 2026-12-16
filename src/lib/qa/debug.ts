@@ -11,6 +11,7 @@ import type { Spec } from "../types";
 import { webResponse } from "../web/render";
 import { basePath } from "../app-path";
 import { browserEnvironment, pythonExecutable } from "./python";
+import { acquireBrowser } from "./browser";
 import { candidateCalculation } from "./service";
 
 type Input = { plan: DebugPlan; spec: Spec; artifact: BuildArtifact; signal?: AbortSignal; timeoutMs?: number };
@@ -297,16 +298,20 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
   let dir: string | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let cancel: (() => void) | undefined;
+  let permit: Awaited<ReturnType<typeof acquireBrowser>> = null;
   try {
     const page = spec.web && webResponse({ artifact, title: spec.appName, accent: spec.accent, diagnostics: inspect }, true);
     const html = await page?.text();
     if (!page) dir = await mkdtemp(path.join(tmpdir(), "atoms-debug-"));
+    permit = await acquireBrowser(timeoutMs, signal);
+    if (!permit) return unknown(signal?.aborted ? "本次验证已取消。" : "隔离浏览器繁忙，未完成本次验证。");
+    const remaining = permit.remaining;
     return await new Promise<Result>((resolve) => {
       const fail = () => resolve(unknown("隔离浏览器或临时数据接口不可用，请核对运行环境。"));
       cancel = () => resolve(unknown("本次验证已取消。"));
       signal?.addEventListener("abort", cancel, { once: true });
       if (signal?.aborted) return cancel();
-      timer = setTimeout(() => resolve(unknown("运行验证超时，未取得完整结果。")), Math.min(timeoutMs, 120000));
+      timer = setTimeout(() => resolve(unknown("运行验证超时，未取得完整结果。")), remaining);
       function launch(command: string, args: string[], receive: (msg: string) => void) {
         const child = spawn(command, args, { windowsHide: true,
           env: dir ? { ...env, ATOMS_DATA_DIR: dir } : env, stdio: "pipe" });
@@ -396,6 +401,7 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
     if (cancel) signal?.removeEventListener("abort", cancel);
     for (const child of children) if (child.exitCode === null) child.kill("SIGKILL");
     await Promise.all(exits);
+    permit?.release();
     if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 3 });
   }
 }

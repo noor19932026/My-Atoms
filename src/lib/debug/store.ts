@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import * as core from "../store";
+import { browserBusy } from "../qa/browser";
 import { normalizeDiagnosis } from "./diagnosis";
 import type { Project } from "../types";
 import type { DebugDiagnosis, DebugJob } from "./types";
@@ -70,10 +71,7 @@ export function getJob(scope: Scope, id?: string) {
 }
 
 export function debugBrowserBusy() {
-  return core.debugTransaction(sql => {
-    recover(sql, Date.now());
-    return !!sql.prepare("SELECT 1 FROM debug_jobs WHERE preparation IS NOT NULL").get();
-  });
+  return browserBusy();
 }
 
 function signature(cmd: Command) {
@@ -164,15 +162,11 @@ export function enqueue(scope: Scope, cmd: Command, prompt: string, issueId?: st
     if (prior) return { job: prior };
     if (!project.spec || project.draftVersionId !== cmd.baseVersionId) throw stale();
     if (core.pendingReview(pid)) throw new DebugError(409, "请先确认或取消待处理方案，再排查已保存的草稿。");
-    if (sql.prepare("SELECT 1 FROM debug_jobs WHERE preparation IS NOT NULL").get())
-      throw new DebugError(409, "正在进行另一项调试，请稍后重试。");
-    if (sql.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='qa_reports'").get() &&
-        Number(sql.prepare(`SELECT count(*) AS n FROM qa_reports WHERE CASE WHEN json_valid(body) THEN
-          json_extract(body,'$.status') IN ('queued','running') AND json_extract(body,'$.startedAt')>? END`)
-          .get(now - 60_000)?.n) >= 2) throw new DebugError(409, "浏览器验收繁忙，请稍后再试。");
+    if (sql.prepare("SELECT 1 FROM debug_jobs WHERE pid=? AND preparation IS NOT NULL").get(pid))
+      throw new DebugError(409, "该项目正在进行另一项调试，请稍后重试。");
     const deadline = now + limits().total;
     const preparation = acquire(pid, cmd.baseVersionId, Math.min(now + leaseMs, deadline));
-    if (!preparation) throw new DebugError(409, "正在处理其他任务，请稍后再试。");
+    if (!preparation) throw new DebugError(409, "正在进行另一项调试或开发，名额暂满，请稍后再试。");
     const revision = core.protection(pid).revision;
     const job: DebugJob = { id: core.uid("dbg_"), issueId: issueId ?? core.uid("issue_"),
       prompt, task, modelCalls: intentCalls, baseVersionId: cmd.baseVersionId, attempts: [], startedAt: now, status: "queued", message: "已接收，等待排查。" };

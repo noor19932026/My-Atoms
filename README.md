@@ -188,6 +188,7 @@ LLM_VISION_MODEL=qwen3-vl-plus
 | `ATOMS_DATA_DIR` | 持久化目录，默认 `.data`。部署时使用独立的持久可写目录 |
 | `ATOMS_REQUESTS_PER_MINUTE` | 仅针对非模型操作（如社区 Remix）的单作者每分钟上限，默认 30 |
 | `ATOMS_CONCURRENCY` | 可选的并行构建数上限，默认为 0，表示不限。保留同一项目的任务互斥 |
+| `ATOMS_BROWSER_CONCURRENCY` | 单机浏览器检查同时运行数，默认 1，可设为 2。调试与验收共用，不占额外的开发名额 |
 | `ATOMS_DISABLE_DIAGNOSTICS=1` | 关闭工作台附加诊断和相应接口 |
 | `ATOMS_AGENT_READONLY=1` | 在有草稿的工作台显示[查上次任务](docs/p0-6-s1.md)入口。默认关闭。只核实已有记录，不启动开发或发布 |
 | `ATOMS_DISABLE_COMPARE=1` | 隐藏工作台对比入口并停用对比接口 |

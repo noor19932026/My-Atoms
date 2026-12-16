@@ -21,6 +21,7 @@ import { candidateDiff, failedAttempts, repairInstruction } from "./memory";
 import { baselineDiagnosis, boundedEvidence, refineDiagnosis, normalizeDiagnosis } from "./diagnosis";
 import { reviewSourceFix, reviewUncovered } from "./source-review";
 import { productAgent, resolveDispute, ScopeError } from "../agents/team";
+import { debugProgress } from "../agents/partial";
 import { sourceObservations } from "./source-observations";
 import { repairRange } from "./repair-scope";
 import { normalizeClockOrder } from "./clock-order";
@@ -161,6 +162,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
   }
   function finish(state: DebugJob["status"], message: string) {
     if (job.diagnosis) job.diagnosis = normalizeDiagnosis(job.diagnosis, true);
+    if (state === "failed" || state === "needs_review" || state === "timed_out") job.partial = debugProgress(job);
     Object.assign(job, { status: state, message: clean(message).slice(0, 280), finishedAt: Date.now() });
     checkpoint(ticket, job);
   }

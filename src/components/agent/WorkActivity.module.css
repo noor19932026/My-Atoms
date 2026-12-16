@@ -1,0 +1,19 @@
+.report {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  border: 1px solid #d1d9fd;
+  border-radius: 13px;
+  background: #f9faff;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.report header { display: flex; align-items: center; justify-content: space-between; color: #3749b2; }
+.report p { margin: 0; white-space: pre-wrap; }
+.report ul { margin: 2px 0; padding-left: 18px; }
+.report .summary { color: var(--muted); max-height: 7em; overflow: auto; }
+.report .answer { padding-left: 10px; border-left: 2px solid #aab9fc; }
+.report [role=alert] { color: var(--red); }
+.report small { font-size: 12px; }

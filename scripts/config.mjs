@@ -44,6 +44,8 @@ if (mode === "dev" || mode === "start") {
       const v = env[name];
       if (v !== undefined && (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)))) fail(name + " 应为非负整数");
     }
+    if (env.ATOMS_BROWSER_CONCURRENCY !== undefined && !["1", "2"].includes(env.ATOMS_BROWSER_CONCURRENCY))
+      fail("ATOMS_BROWSER_CONCURRENCY 仅支持 1 或 2");
     if (!["on-demand", "auto", "off"].includes(env.ATOMS_PROJECT_SERVICES || "on-demand"))
       fail("ATOMS_PROJECT_SERVICES 仅支持 on-demand、auto、off");
     if (env.ATOMS_PROJECT_SERVICE_LIMIT && !/^([1-9]|1[0-6])$/.test(env.ATOMS_PROJECT_SERVICE_LIMIT))

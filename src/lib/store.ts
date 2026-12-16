@@ -83,6 +83,21 @@ function db() {
       owner TEXT NOT NULL, pid TEXT NOT NULL REFERENCES projects(id), id TEXT NOT NULL,
       signature TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER, body TEXT, PRIMARY KEY(owner,pid,id)
     );
+    CREATE TABLE IF NOT EXISTS workspace_activities (
+      owner TEXT NOT NULL, pid TEXT NOT NULL REFERENCES projects(id), id TEXT NOT NULL, revision INTEGER NOT NULL,
+      base TEXT NOT NULL, preparation TEXT UNIQUE NOT NULL, rules INTEGER NOT NULL, prompt TEXT NOT NULL,
+      status TEXT NOT NULL, PRIMARY KEY(owner,pid,id)
+    );
+    CREATE TABLE IF NOT EXISTS activity_inputs (
+      owner TEXT NOT NULL, pid TEXT NOT NULL, id TEXT NOT NULL, preparation TEXT NOT NULL REFERENCES workspace_activities(preparation),
+      expires INTEGER NOT NULL, resolution TEXT, PRIMARY KEY(owner,pid,id)
+    );
+    CREATE INDEX IF NOT EXISTS activity_pending ON activity_inputs(preparation,expires) WHERE resolution IS NULL;
+    CREATE TABLE IF NOT EXISTS partial_reports (
+      ref TEXT PRIMARY KEY, pid TEXT NOT NULL REFERENCES projects(id), owner TEXT NOT NULL,
+      base TEXT NOT NULL, request_id TEXT NOT NULL, rules INTEGER NOT NULL, report TEXT NOT NULL, rebuild TEXT,
+      UNIQUE(pid,owner,request_id)
+    );
     CREATE TABLE IF NOT EXISTS protections (
       pid TEXT PRIMARY KEY REFERENCES projects(id), revision INTEGER NOT NULL, rules TEXT NOT NULL, pending TEXT
     );
@@ -390,6 +405,15 @@ export function saveDiscussion(pid: string, note: Exchange, preparation: string 
   });
 }
 
+// The lease also protects a no-change response. A late worker cannot post its stale interpretation.
+export function savePreparedExchange(pid: string, note: Exchange, preparation?: string, guard?: DiscussionGuard) {
+  transaction(() => {
+    if (guard) checkDiscussion(pid, preparation, guard);
+    if (preparation) finishCandidate(pid, preparation);
+    saveExchange(pid, note);
+  });
+}
+
 function limit(name: string, fallback: number) {
   const n = Number(process.env[name]);
   return Number.isSafeInteger(n) && n >= 0 ? n : fallback;
@@ -443,6 +467,25 @@ export function finishWebPreparation(id: string) {
   db().prepare("DELETE FROM web_preparations WHERE id=?").run(id);
 }
 
+export class ActivityPaused extends Error {}
+
+// Called inside the SAME write transaction as the proposal/exchange. A follow-up that
+// arrived first owns the decision. Once this succeeds a later pause/cancel cannot win.
+function finishCandidate(pid: string, preparation: string) {
+  const sql = db();
+  const row = sql.prepare(`SELECT a.status,a.owner=p.owner AND a.base=json_extract(p.body,'$.draftVersionId')
+      AND a.rules=COALESCE(r.revision,0) AS current
+    FROM web_preparations w JOIN projects p ON p.id=w.pid
+    LEFT JOIN workspace_activities a ON a.preparation=w.id AND a.pid=w.pid
+    LEFT JOIN protections r ON r.pid=p.id WHERE w.pid=? AND w.id=? AND w.expires>?`).get(pid, preparation, Date.now());
+  if (!row) throw new StaleReview();
+  if (row.status === null) return; // Standalone repair or legacy discussion.
+  if (!row.current) throw new StaleReview();
+  if (row.status === "checking") throw new ActivityPaused();
+  if (row.status !== "running") throw new StaleReview();
+  sql.prepare("UPDATE workspace_activities SET status='completed' WHERE preparation=?").run(preparation);
+}
+
 // A proposal can stop before a Run or candidate exists. Store its stage only, never its
 // prompt, exception, project data or preparation lease. A late worker cannot replace newer history.
 export function recordPreparationResult(pid: string, owner: string, base: string, preparation: string,
@@ -452,7 +495,11 @@ export function recordPreparationResult(pid: string, owner: string, base: string
   db().prepare(`INSERT INTO agent_preparation_results(id,pid,owner,base_version,stage,at)
     SELECT ?,p.id,p.owner,?,?,? FROM projects p JOIN web_preparations w ON w.pid=p.id
     WHERE p.id=? AND p.owner=? AND json_extract(p.body,'$.draftVersionId')=?
-      AND w.id=? AND w.expires>?`).run(uid("apr_"), base, stage, now, pid, owner, base, preparation, now);
+      AND w.id=? AND w.expires>? AND NOT EXISTS (
+        SELECT 1 FROM workspace_activities a WHERE a.preparation=w.id AND
+          (a.owner<>p.owner OR a.base<>? OR a.status NOT IN ('running','completed') OR
+            a.rules<>COALESCE((SELECT revision FROM protections WHERE pid=p.id),0)))`)
+    .run(uid("apr_"), base, stage, now, pid, owner, base, preparation, now, base);
 }
 
 // 模型调用仅记录时间与任务有效性，不按次数或频率拦截。非模型操作单独计数。
@@ -1181,8 +1228,7 @@ export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt
   previousId?: string, preparationId?: string, discussion?: DiscussionGuard, verified?: ReviewBuild) {
   return transaction(() => {
     if (discussion) checkDiscussion(pid, preparationId, discussion);
-    else if (preparationId && !db().prepare("SELECT 1 FROM web_preparations WHERE id=? AND pid=? AND expires>?")
-      .get(preparationId, pid, Date.now())) throw new StaleReview();
+    if (preparationId) finishCandidate(pid, preparationId);
     if (previousId && !preparationId) {
       if (db().prepare("SELECT 1 FROM web_preparations WHERE pid=? AND expires>?").get(pid, Date.now()))
         throw new StaleReview();

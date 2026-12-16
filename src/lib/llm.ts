@@ -1,3 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+// Nested calls in a single proposal share cancellation. Other projects have independent contexts.
+const proposalSignal = new AsyncLocalStorage<AbortSignal>();
+export function withProposalSignal<T>(signal: AbortSignal, work: () => T) {
+  return proposalSignal.run(signal, work);
+}
+
 // Only the explicitly selected profile may supply credentials. Never search other providers for a missing value.
 const roles = {
   INTENT: "INTENT", TASK: "INTENT",
@@ -127,6 +135,9 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
   if ("error" in config) throw new Error(config.error);
   const { maxTokens, timeoutMs } = config.limits(args.stage);
   const deadline = AbortSignal.timeout(timeoutMs);
+  const signals = [deadline, args.signal, proposalSignal.getStore()].filter((s): s is AbortSignal => !!s);
+  const signal = AbortSignal.any(signals);
+  signal.throwIfAborted();
   const res = await fetch(config.endpoint, {
     method: "POST",
     redirect: "error",
@@ -144,7 +155,7 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
       max_tokens: maxTokens,
       ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
     }),
-    signal: args.signal ? AbortSignal.any([args.signal, deadline]) : deadline,
+    signal,
   });
 
   if (!res.ok) {

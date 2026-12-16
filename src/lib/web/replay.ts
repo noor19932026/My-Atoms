@@ -4,6 +4,7 @@ import type { BuildArtifact } from "../builder";
 import type { LogEntry } from "../preview-log";
 import type { RepairReplay } from "../review";
 import { browserEnvironment, pythonExecutable } from "../qa/python";
+import { acquireBrowser } from "../qa/browser";
 import { webResponse } from "./render";
 import { PatchIssue } from "./repair-patch";
 import type { WebContent } from "./types";
@@ -30,20 +31,22 @@ async function probe(stage: "original" | "candidate", artifact: BuildArtifact, w
   if (!page.ok || !policy) return "unavailable";
   const payload = JSON.stringify({ stage, html: await page.text(), policy, expected });
   const env = browserEnvironment();
+  const permit = await acquireBrowser(25_000);
+  if (!permit) return "unavailable";
   return new Promise<string>(resolve => {
     const child = spawn(pythonExecutable(),
       ["-X", "utf8", path.join(process.cwd(), "src/lib/web/replay.py")],
-      { env, windowsHide: true, timeout: 25000, killSignal: "SIGKILL", stdio: ["pipe", "pipe", "ignore"] });
+      { env, windowsHide: true, timeout: permit.remaining, killSignal: "SIGKILL", stdio: ["pipe", "pipe", "ignore"] });
     let output = "";
     child.on("error", () => resolve("unavailable"));
-    child.stdin.on("error", () => resolve("unavailable"));
+    child.stdin.on("error", () => { if (!child.killed) child.kill("SIGKILL"); });
     child.stdout.setEncoding("utf8").on("data", chunk => {
       output += chunk;
       if (output.length > 128) child.kill("SIGKILL");
     });
     child.on("close", code => resolve(code === 0 ? output.trim() : "unavailable"));
     child.stdin.end(payload);
-  });
+  }).finally(permit.release);
 }
 
 export async function prepareReplay(artifact: BuildArtifact, web: WebContent,

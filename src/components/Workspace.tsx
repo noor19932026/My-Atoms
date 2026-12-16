@@ -8,6 +8,8 @@ import PreviewPane from "./PreviewPane";
 import VisualCheck, { type VisualAttachment } from "./VisualCheck";
 import RuntimeService from "./RuntimeService";
 import RequestCard from "./agent/RequestCard";
+import { WorkControls, WorkProgress } from "./agent/WorkActivity";
+import { useWorkActivity, type Ticket, type PartialResult } from "./agent/useWorkActivity";
 import DebugCard, { DebugMode } from "./debug/DebugCard";
 import { diagnosisQuestion } from "./debug/Diagnosis";
 import type { DebugEvidence } from "@/lib/debug/types";
@@ -203,7 +205,24 @@ export default function Workspace(props: {
   }, [projectUrl, applyProtection]);
 
   const debug = useDebug(projectUrl, project.draftVersionId, refresh);
-  const locked = busy || running || debug.busy;
+  const releaseRequest = useCallback(() => {
+    // An associated message, cancellation or newer revision now owns the pending turn.
+    refreshId.current++;
+    posting.current = false;
+    submission.current = undefined;
+    setSending("");
+    setBusy(false);
+    setReference(old => old?.kind === "visual" ? undefined : old);
+  }, []);
+  const syncActivity = useCallback(async () => {
+    await refresh();
+    setRecheck(false);
+  }, [refresh]);
+  const work = useWorkActivity(projectUrl, project.draftVersionId, releaseRequest, syncActivity);
+  const collaborating = !!work.task && !running && !debug.busy;
+  const locked = busy || running || debug.busy || !!work.task;
+  const canRebuild = props.modelEnabled && !locked && !proposal && !questions.length &&
+    !protection?.pending && !!project.draftVersionId;
   const visualContext = reference?.kind === "visual" ? reference.attachment.context : undefined;
   const referenceChanged = !!reference && (proposal || questions.length || manual ||
     (reference.kind === "visual" ? reference.attachment.context.versionId !== project.draftVersionId :
@@ -251,7 +270,9 @@ export default function Workspace(props: {
       (last.finishedAt ?? 0) >= Math.max(proposal?.createdAt ?? 0, debug.job?.finishedAt ?? debug.job?.startedAt ?? 0) &&
       !responding && !busy && !release;
     const first = panel.querySelector(latest ? "[data-latest-reply]" : ".design-question");
-    if (messageError) {
+    if (work.task || work.partial || work.error) {
+      panel.querySelector("[data-activity]")?.scrollIntoView({ block: "nearest" });
+    } else if (messageError) {
       panel.querySelector(".request-error")?.scrollIntoView({ block: "nearest" });
     } else if (first) {
       panel.scrollTop += first.getBoundingClientRect().top - panel.getBoundingClientRect().top - 12;
@@ -262,7 +283,13 @@ export default function Workspace(props: {
         target?.scrollIntoView({ block: "nearest" });
       }
     }
-  }, [messages, last, busy, running, responding, messageError, focus, reading, answering, proposal, recheck, protection?.pending?.id, protection?.revision, release, debug.job?.id, debug.job?.status]);
+  }, [messages, last, busy, running, responding, messageError, focus, reading, answering, proposal, recheck, protection?.pending?.id,
+    protection?.revision, release, debug.job?.id, debug.job?.status, work.task?.requestId, work.task?.status,
+    work.partial, work.error, work.answer, work.notice]);
+
+  useEffect(() => {
+    if ((work.task || work.partial) && window.matchMedia("(max-width: 820px)").matches) setReading(true);
+  }, [work.task?.requestId, work.partial]);
 
   useEffect(() => {
     rememberProject(props.project.id);
@@ -316,13 +343,15 @@ export default function Workspace(props: {
     return () => { closed = true; stream.close(); };
   }, [activeId, refresh, showError]);
 
-  async function post(url: string, payload: object, blockedTitle = "请先处理以下冲突") {
+  async function post(url: string, payload: object, blockedTitle = "请先处理以下冲突", ticket?: Ticket) {
     const res = await fetch(url, {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
     });
     const data = await res.json().catch(() => null);
+    if (ticket && !ticket.current) return;
     if (!data) throw new Error("未收到可核对的响应，请同步后再试。");
     if (!res.ok) {
+      if (ticket && data.partial) return data;
       if (res.status === 409 && data.code !== "in_progress") {
         if (data.conflicts?.length) setBlocked({ reason: blockedTitle, conflicts: data.conflicts });
         await refresh();
@@ -490,42 +519,50 @@ export default function Workspace(props: {
     } catch (error) { showError(error); } finally { posting.current = false; setBusy(false); }
   }
 
-  async function send() {
-    if (!canSend || posting.current) return;
+  async function send(partial?: PartialResult) {
+    if (posting.current || (partial ? !canRebuild || partial !== work.partial || !partial.keep.length : !canSend)) return;
     posting.current = true;
-    const prompt = draft.message;
-    const explicit = debugMode !== "auto";
+    const prompt = partial ? partial.keep.join("\n") : draft.message;
+    const explicit = !partial && debugMode !== "auto";
     const options = answering ? { replyTo: turn?.exchangeId } : { discuss: discussing };
     const baseVersionId = project.draftVersionId;
     const view = reference?.kind === "history" ? { kind: "history", ref: reference.ref } :
       proposal ? { kind: "candidate", ref: proposal.id } :
         baseVersionId ? { kind: "draft", ref: baseVersionId } : undefined;
-    const body = { prompt, ...options, view, visualContext,
+    const body = partial ? { prompt, baseVersionId, partialRef: partial.ref } : { prompt, ...options, view, visualContext,
       ...(!discussing && !questions.length && baseVersionId && view?.kind !== "history" &&
         { baseVersionId, debug: true }) };
     // A changed view, attachment or adoption choice is a different submission, even with identical text.
     const key = JSON.stringify(body);
     if (!explicit && submission.current?.key !== key) submission.current = { key, id: requestId() };
+    const ticket = !explicit && submission.current && baseVersionId ? work.start(submission.current.id) : undefined;
     setBusy(true);
     setToast("");
     setRelease(undefined);
     setSending(prompt);
     setMessageError(undefined);
-    if (!manual) setInput("");
+    if (!manual && !partial) setInput("");
     let accepted = false;
     try {
-      if (explicit || askingDiagnosis) await sendPreviewEvidence();
+      if (explicit || (!partial && askingDiagnosis)) await sendPreviewEvidence();
       const data = await post(projectUrl + (explicit ? "/debug" : "/runs"),
         explicit ? { prompt, ...debug.payload(debugMode, prompt, issueId) } :
-          { ...body, requestId: submission.current?.id });
+          { ...body, requestId: submission.current?.id }, undefined, ticket);
+      if (ticket && !ticket.current) return;
+      if (ticket && data.partial) {
+        work.done(ticket, data.partial, data.error);
+        submission.current = undefined;
+        if (!partial && !manual) setInput(previous => previous || input);
+        return;
+      }
       if (!data.proposal && !data.exchange && !data.protection && !data.run && !data.debugJob) throw new Error("未收到处理结果");
       debug.accepted(data.debugJob);
       submission.current = undefined;
-      if (visualContext) setReference(undefined);
+      if (visualContext && !partial) setReference(undefined);
       setMode("auto");
       setIssueId(undefined);
       accepted = true;
-      if (manual) setInput("");
+      if (manual && !partial) setInput("");
       draft.clear();
       setDiscuss(undefined);
       setSkipped(undefined);
@@ -542,13 +579,17 @@ export default function Workspace(props: {
         followRun(data.run);
       }
     } catch (error) {
+      if (ticket && !ticket.current) return;
       if (!explicit && error instanceof RejectedMessage && error.code !== "in_progress") submission.current = undefined;
-      if (!accepted && !manual) setInput(previous => previous || input);
+      if (!accepted && !manual && !partial) setInput(previous => previous || input);
       setMessageError(messageIssue(error, accepted, !!project.draftVersionId));
     } finally {
-      posting.current = false;
-      setSending("");
-      setBusy(false);
+      if (!ticket || ticket.current) {
+        if (ticket) work.done(ticket);
+        posting.current = false;
+        setSending("");
+        setBusy(false);
+      }
     }
   }
 
@@ -698,7 +739,7 @@ export default function Workspace(props: {
                     finishedAt={line.finishedAt} durationMs={line.durationMs}/>}
                 </div>;
               })}
-              {responding && <div className="msg msg-me"><UserMessage text={sending}/></div>}
+              {responding && !collaborating && <div className="msg msg-me"><UserMessage text={sending}/></div>}
               {debug.issue && <div role="alert">{debug.issue} <button className="btn btn-sm" onClick={debug.sync}>同步调试</button></div>}
               {debug.job && !responding && <DebugCard key={debug.job.id} job={debug.job} version={project.draftVersionId}
                 name={id => versions.some(v => v.id === id) ? "V" + versionNumber(id) : "历史草稿"}
@@ -767,7 +808,8 @@ export default function Workspace(props: {
               </section>}
               {messageError && <Issue issue={messageError} busy={locked} dismiss={() => setMessageError(undefined)}
                 sync={() => void refresh().then(() => setMessageError(undefined)).catch(showError)}/>}
-              {busy && !running && !messageError && <RequestFeedback text={confirming ? "正在核对候选与当前草稿…" :
+              <WorkProgress work={work} rebuild={canRebuild ? report => void send(report) : undefined}/>
+              {busy && !running && !messageError && !collaborating && <RequestFeedback text={confirming ? "正在核对候选与当前草稿…" :
                 repairing ? "正在分析异常并检查修复候选…" : responding && debugMode !== "auto" ?
                 "正在提交调试任务…" : responding ? discussing ?
                 "正在整理需要确认的问题…" : answering ? "正在整理你的回答…" : "正在处理本轮消息…" : "正在提交…"}
@@ -784,7 +826,9 @@ export default function Workspace(props: {
             key={project.draftVersionId} projectId={project.id} versionId={project.draftVersionId}
             reproduce={canReproduce ? prepareReproduction : undefined}
             version={versionNumber(project.draftVersionId)} open={taskOpen} change={setCheckingTask}/>}
-          <div className="composer" hidden={taskOpen}>
+          {collaborating && !taskOpen && <WorkControls work={work} enabled={props.modelEnabled}
+            reading={reading} expand={() => setReading(value => !value)}/>}
+          <div className="composer" hidden={taskOpen || collaborating}>
             {!props.modelEnabled && <p className={feedbackStyles.offline} role="status">
               模型未启用。已有草稿和对话仍可查看，配置模型后刷新即可继续。
             </p>}
