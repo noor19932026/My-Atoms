@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { Run } from "@/lib/types";
+import type { TurnUsage } from "@/lib/usage-types";
 import { completionTime, formatDuration, runDuration } from "@/lib/turn-time";
 import StudioDialog from "./StudioDialog";
 import { Icon } from "./StudioIcons";
@@ -56,9 +57,60 @@ export function UserMessage({ text, className = "bubble" }: { text: string; clas
   </div>;
 }
 
-export function MessageFooter({ text, task, finishedAt, durationMs, copyLabel = "复制回复", statusLabel }: {
+const stages = new Map(Object.entries({
+  TASK: "任务判断", INTENT: "意图理解", PLAN: "需求规划", ITERATION: "修改讨论",
+  WEB_GENERATE: "生成页面", WEB_EDIT: "修改页面", REPAIR: "修复", QUESTION: "项目答疑",
+  DIAGNOSIS: "故障分析", DIAGNOSTICS: "运行诊断", ACCEPTANCE: "验收", VISION: "视觉分析",
+  DEVELOPMENT: "应用开发", DEFAULT: "默认阶段",
+}));
+const number = new Intl.NumberFormat("zh-CN");
+
+function Tokens({ name, value, missing }: { name: string; value: number | null; missing: number }) {
+  return <div className={styles.tokens}>
+    <dt>{name} Token</dt>
+    <dd>{value == null ? "未返回" : (missing ? "已知 " : "") + number.format(value)}</dd>
+    {missing > 0 && <dd className={styles.missing}>缺少 {missing} 次记录</dd>}
+  </div>;
+}
+
+export function TurnUsageDetails({ usage }: { usage?: TurnUsage }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const panel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (open) panel.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
+  // Older turns may only have a model name, a reserved call count or a duration.
+  if (!usage || !Number.isSafeInteger(usage.requests) || usage.requests < 0) return null;
+  const { requests, inputTokens, outputTokens, missingInput, missingOutput } = usage;
+  const label = "LLM " + requests + " 次";
+  return <>
+    <button type="button" className={styles.usage} data-turn-usage={requests} aria-expanded={open}
+      aria-controls={open ? id : undefined} aria-label={label + (open ? "，收起用量明细" : "，查看用量明细")}
+      onClick={() => setOpen(value => !value)}>
+      {label}<Icon name={open ? "up" : "down"} size={12}/>
+    </button>
+    {open && <div ref={panel} id={id} role="region" aria-label="LLM 用量明细" className={styles.details}
+      data-turn-usage-details="" data-input-tokens={inputTokens ?? "unknown"} data-output-tokens={outputTokens ?? "unknown"}
+      data-missing-input={missingInput} data-missing-output={missingOutput}>
+      <strong>{requests ? "本轮实际请求 " + requests + " 次" : "本轮未发起模型请求"}</strong>
+      <dl>
+        <Tokens name="输入" value={inputTokens} missing={missingInput}/>
+        <Tokens name="输出" value={outputTokens} missing={missingOutput}/>
+      </dl>
+      {!!usage.stages.length && <dl className={styles.stages}>
+        {usage.stages.map(({ stage, requests: count }) => <div key={stage} data-usage-stage={stage} data-requests={count}>
+          <dt>{stages.get(stage) ?? "其他阶段"} <span>{stage}</span></dt>
+          <dd>{count} 次</dd>
+        </div>)}
+      </dl>}
+    </div>}
+  </>;
+}
+
+export function MessageFooter({ text, task, finishedAt, durationMs, copyLabel = "复制回复", statusLabel, usage }: {
   text: string; task?: Run; finishedAt?: number; durationMs?: number; copyLabel?: string;
-  statusLabel?: string;
+  statusLabel?: string; usage?: TurnUsage;
 }) {
   const end = task?.finishedAt ?? finishedAt;
   const timestamp = end !== undefined ? completionTime(end) : undefined;
@@ -76,6 +128,7 @@ export function MessageFooter({ text, task, finishedAt, durationMs, copyLabel = 
         {partial ? "构建耗时" : "总耗时"} {formatDuration(duration)}
       </span>}
     {timestamp && end !== undefined && <time dateTime={new Date(end).toISOString()} title="北京时间">{timestamp} {statusLabel ?? status}</time>}
+    <TurnUsageDetails usage={usage ?? task?.usage}/>
     <CopyMessage text={text} label={copyLabel}/>
   </div>;
 }

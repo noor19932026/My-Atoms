@@ -132,7 +132,7 @@ try {
     "test-p06-candidates.mjs", "test-p06-delivery.mjs", "test-p06-collaboration.mjs", "test-p06-partial.mjs", "test-p06-activity.mjs",
     ...(process.argv.includes("--browser") ? ["test-p06-readonly.mjs", "test-p06-recovery.mjs", "test-p06-routing.mjs"] : []),
     "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
-    "test-turn-time.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
+    "test-turn-time.mjs", "test-turn-usage-store.mjs", "test-turn-usage-failure.mjs", "test-turn-usage.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
     "test-project-context.mjs", "test-app-questions.mjs", "test-answer-evidence.mjs",
     "test-debug-plan.mjs", "test-debug-service.mjs", "test-debug-evidence.mjs", "test-agent-entry.mjs",
     ...(process.argv.includes("--browser") ? ["test-agent-loop.mjs", "test-agent-observe.mjs", "test-agent-workbench.mjs", "test-style-delivery.mjs"] : []),
@@ -151,6 +151,11 @@ try {
     const [code] = await once(task, "exit");
     assert.equal(code, 0, file);
   }
+  if (!process.argv.includes("--browser") && process.argv.includes("--usage")) {
+    await browserCheck("test-message-footer.py");
+    await browserCheck("test-turn-usage-ui.py");
+    await browserCheck("test-debug-ui-offline.py");
+  }
   if (process.argv.includes("--browser")) {
     await browserCheck("test-design-browser.py");
     await browserCheck("test-debug-ui-browser.py");
@@ -163,6 +168,7 @@ try {
     await browserCheck("test-debug-ui-offline.py");
     await browserCheck("test-debug-diagnosis-ui.py");
     await browserCheck("test-message-footer.py");
+    await browserCheck("test-turn-usage-ui.py");
     await browserCheck("test-preview-log.py");
     await browserCheck("test-acceptance-ui-replay-browser.py");
     await browserCheck("test-acceptance-service-rules.py");

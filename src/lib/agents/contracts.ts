@@ -194,6 +194,11 @@ const terminalStates: Record<typeof endEvents[number], TaskState[]> = {
 };
 // A reconnect must recover the actual reply, even if all SSE events have expired.
 export const snapshot = z.object({
+  usage: z.object({
+    requests: natural, inputTokens: natural.nullable(), outputTokens: natural.nullable(),
+    missingInput: natural, missingOutput: natural,
+    stages: z.array(z.object({ stage: z.string().regex(/^[A-Z_]{1,64}$/), requests: natural }).strict()).max(32),
+  }).strict().optional(),
   protocol: z.literal(protocol), requestId: id, task: taskRevision, lastSeq: seq,
   terminal: z.enum(endEvents).nullable(), summary: line(480), code: errorCode.optional(),
   result: z.object({

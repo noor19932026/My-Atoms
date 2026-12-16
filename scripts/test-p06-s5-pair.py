@@ -53,7 +53,7 @@ def exercise(page):
         if frozen and "四舍五入保留1位小数" in str(frozen.json()["session"]["brief"]):
             field.fill("7250")
             action.click()
-            expect(root).to_contain_text("7.3 千克")
+            expect(root).to_contain_text(re.compile(r"(?<!\d)7\.3\s*千克"))
             button(page, "清空").click()
     else:
         expect(root.locator("h1")).to_contain_text("云岚双景" if edited else "云岚小展")

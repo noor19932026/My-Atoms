@@ -1,5 +1,6 @@
 import { accessProjectScope } from "@/lib/session";
 import { features } from "@/lib/features";
+import { projectUsage } from "@/lib/usage";
 import { conversation } from "@/lib/dialogue";
 import * as store from "@/lib/store";
 
@@ -12,11 +13,13 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
   if (!scope) return Response.json({ error: "项目不存在" }, { status: 404 });
   const { project, owner } = scope;
 
-  const [files, versions, runs] = await Promise.all([
+  const usage = projectUsage(id);
+  const [files, versions, rawRuns] = await Promise.all([
     store.getFiles(project),
     store.listVersions(id),
     store.listRuns(id),
   ]);
+  const runs = rawRuns.map(usage.run);
 
   return Response.json({
     project,
@@ -32,8 +35,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
       fileCount: v.fileCount,
     })),
     runs,
-    history: conversation(project, runs, versions),
-    proposal: store.pendingReview(id),
+    history: conversation(project, runs, versions, usage.byRef),
+    proposal: usage.proposal(store.pendingReview(id)),
     diagnostics: features().diagnostics ? store.diagnostics(id) : [],
     events: runs.length ? store.getEvents(runs[runs.length - 1].id) : [],
     balance: store.getBalance(owner),

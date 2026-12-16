@@ -73,6 +73,7 @@ export type DebugAttempt = {
 };
 
 export type DebugJob = {
+  usage?: import("../usage-types").TurnUsage;
   id: string;
   partial?: import("../agents/partial").PartialReport;
   task?: {

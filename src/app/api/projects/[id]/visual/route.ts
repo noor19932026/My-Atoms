@@ -3,6 +3,7 @@ import { digest, getArtifact, getVersion, ownedProject, reserveRequest, uid } fr
 import { capturePreview, type CapturedPreview } from "@/lib/qa/debug";
 import { analyzeVisual, authorizeVisualImages, selectionOf, visualRequest, VisualError } from "@/lib/visual";
 import { issueVisualContext, revokeVisualCapture } from "@/lib/agents/visual";
+import { projectTurn } from "@/lib/usage";
 import { visionStatus } from "@/lib/llm";
 
 export const runtime = "nodejs";
@@ -69,6 +70,11 @@ async function body(req: Request) {
 }
 
 export async function POST(req: Request, ctx: Context) {
+  const { id } = await ctx.params;
+  return projectTurn(id, () => inspect(req, ctx));
+}
+
+async function inspect(req: Request, ctx: Context) {
   const { id } = await ctx.params;
   const scope = await accessProjectScope(id, req);
   if (!scope) return missing();

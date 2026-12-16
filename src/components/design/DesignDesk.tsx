@@ -105,7 +105,7 @@ export default function DesignDesk({ modelName }: { modelName: string | null }) 
                 {m.role === "user" ? <UserMessage text={m.text} className="design-bubble"/> : <>
                   <span className="agent-name"><span className="bot"><Icon name="spark" size={15}/></span>Atoms Mini</span>
                   <div className="design-bubble">{m.text}</div>
-                  <MessageFooter text={m.text} finishedAt={m.ts} durationMs={duration}/>
+                  <MessageFooter text={m.text} finishedAt={m.ts} durationMs={duration} usage={m.usage}/>
                 </>}
               </div>;
             })}

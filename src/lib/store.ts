@@ -83,6 +83,14 @@ function db() {
       owner TEXT NOT NULL, pid TEXT NOT NULL REFERENCES projects(id), id TEXT NOT NULL,
       signature TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER, body TEXT, PRIMARY KEY(owner,pid,id)
     );
+    CREATE TABLE IF NOT EXISTS turn_usage_calls (
+      turn TEXT NOT NULL, call TEXT NOT NULL, stage TEXT NOT NULL,
+      input_tokens INTEGER, output_tokens INTEGER, PRIMARY KEY(turn,call)
+    );
+    CREATE TABLE IF NOT EXISTS turn_usage_links (
+      scope TEXT NOT NULL, ref TEXT NOT NULL, turn TEXT NOT NULL, PRIMARY KEY(scope,ref)
+    );
+    CREATE INDEX IF NOT EXISTS turn_usage_by_turn ON turn_usage_links(turn);
     CREATE TABLE IF NOT EXISTS workspace_activities (
       owner TEXT NOT NULL, pid TEXT NOT NULL REFERENCES projects(id), id TEXT NOT NULL, revision INTEGER NOT NULL,
       base TEXT NOT NULL, preparation TEXT UNIQUE NOT NULL, rules INTEGER NOT NULL, prompt TEXT NOT NULL,

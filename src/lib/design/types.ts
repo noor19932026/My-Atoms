@@ -13,7 +13,7 @@ export type DesignBrief = {
 };
 
 export type DesignQuestion = { id: string; question: string; options: string[]; recommended?: string };
-export type DesignMessage = { id: string; role: "user" | "assistant"; text: string; ts: number };
+export type DesignMessage = { usage?: import("../usage-types").TurnUsage; id: string; role: "user" | "assistant"; text: string; ts: number };
 export type DesignResult = {
   resetContext?: boolean;
   brief: DesignBrief;

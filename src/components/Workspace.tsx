@@ -17,6 +17,7 @@ import { useDebug, type Mode } from "./debug/useDebug";
 import { usePreviewLogs } from "./usePreviewLogs";
 import type { RuntimeFrame, RuntimeLog } from "@/lib/preview-log";
 import type { ChatLine, Diagnostic, Project, Run, RunEvent } from "@/lib/types";
+import type { TurnUsage } from "@/lib/usage-types";
 import type { Conflict, Protection } from "@/lib/protection-types";
 import type { Proposal } from "@/lib/review";
 import { ConflictList, ProtectionCard, ProtectionDrawer, type ProtectionAction } from "./ProtectionPanel";
@@ -24,7 +25,7 @@ import HistoryPreview from "./HistoryPreview";
 import { ComparePanel, DiagnosticPanel, ProposalCard, type ReviewAction } from "./ReviewPanels";
 import { STATUS, RequestFeedback, TaskSteps, VersionCard, linkResults } from "./RunHistory";
 import type { VersionLite } from "./RunHistory";
-import { MessageFooter, UserMessage } from "./MessageFooter";
+import { MessageFooter, TurnUsageDetails, UserMessage } from "./MessageFooter";
 import { Icon, Mark } from "./StudioIcons";
 import StudioDialog from "./StudioDialog";
 import ShareDialog from "./community/ShareDialog";
@@ -102,6 +103,7 @@ export default function Workspace(props: {
   const [discuss, setDiscuss] = useState<boolean>();
   const [skipped, setSkipped] = useState<string>();
   const [messageError, setMessageError] = useState<ReturnType<typeof messageIssue>>();
+  const [failedUsage, setFailedUsage] = useState<TurnUsage>();
   const [sharing, setSharing] = useState(false);
   const [release, setRelease] = useState<{ version: number; url: string; copied: boolean }>();
   const [menu, setMenu] = useState(false);
@@ -351,6 +353,7 @@ export default function Workspace(props: {
     if (ticket && !ticket.current) return;
     if (!data) throw new Error("未收到可核对的响应，请同步后再试。");
     if (!res.ok) {
+      if (ticket || url === projectUrl + "/runs" || url === projectUrl + "/debug") setFailedUsage(data.usage);
       if (ticket && data.partial) return data;
       if (res.status === 409 && data.code !== "in_progress") {
         if (data.conflicts?.length) setBlocked({ reason: blockedTitle, conflicts: data.conflicts });
@@ -541,6 +544,7 @@ export default function Workspace(props: {
     setRelease(undefined);
     setSending(prompt);
     setMessageError(undefined);
+    setFailedUsage(undefined);
     if (!manual && !partial) setInput("");
     let accepted = false;
     try {
@@ -736,7 +740,7 @@ export default function Workspace(props: {
                     <Questions draft={draft} locked={locked}/>
                   </div>}
                   {line.role === "ai" && <MessageFooter text={repair ? [repair.label, repairScope, repair.detail].join("\n") : line.text} task={result?.task}
-                    finishedAt={line.finishedAt} durationMs={line.durationMs}/>}
+                    finishedAt={line.finishedAt} durationMs={line.durationMs} usage={line.usage}/>}
                 </div>;
               })}
               {responding && !collaborating && <div className="msg msg-me"><UserMessage text={sending}/></div>}
@@ -809,6 +813,9 @@ export default function Workspace(props: {
               {messageError && <Issue issue={messageError} busy={locked} dismiss={() => setMessageError(undefined)}
                 sync={() => void refresh().then(() => setMessageError(undefined)).catch(showError)}/>}
               <WorkProgress work={work} rebuild={canRebuild ? report => void send(report) : undefined}/>
+              {(messageError || work.partial) && failedUsage && <div className="msg" data-failed-turn="">
+                <TurnUsageDetails usage={failedUsage}/>
+              </div>}
               {busy && !running && !messageError && !collaborating && <RequestFeedback text={confirming ? "正在核对候选与当前草稿…" :
                 repairing ? "正在分析异常并检查修复候选…" : responding && debugMode !== "auto" ?
                 "正在提交调试任务…" : responding ? discussing ?

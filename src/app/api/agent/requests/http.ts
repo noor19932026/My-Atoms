@@ -1,3 +1,5 @@
+import { readOnlyUsage } from "@/lib/usage";
+import type { Snapshot } from "@/lib/agents/contracts";
 import { protocol } from "@/lib/agents/contracts";
 import type { RequestError } from "@/lib/agents/contracts";
 import { AgentRequestError } from "@/lib/agents/requests";
@@ -10,6 +12,11 @@ const status: Record<RequestError["code"], number> = {
 
 export function json(body: object, status = 200) {
   return Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
+}
+
+export function snapshotResponse(view: Snapshot) {
+  const usage = view.terminal && readOnlyUsage(view.task.taskId);
+  return json(usage ? { ...view, usage } : view);
 }
 
 export async function withAuthor(req: Request, work: (actor: string) => Response | Promise<Response>) {

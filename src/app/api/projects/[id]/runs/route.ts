@@ -1,3 +1,4 @@
+import { projectTurn } from "@/lib/usage";
 import { allowedWrite, author, missing } from "@/lib/session";
 import { answerSelected, claimTurn, problem, readRecord, replyToTurn, workspaceHeader, type Header } from "@/lib/agents/workspace";
 import { resolveVisualInput, visualChangePrompt } from "@/lib/agents/visual";
@@ -23,7 +24,8 @@ import { detectDebug } from "@/lib/debug/http";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-async function discussEdit(project: Project, owner: string, prompt: string, last?: Run, replyTo?: string, readOnly = false) {
+async function discussEdit(project: Project, owner: string, prompt: string, linkDiscussion: (id: string) => void,
+  last?: Run, replyTo?: string, readOnly = false) {
   const { id, draftVersionId, spec } = project;
   if (!draftVersionId || !spec) return Response.json({ error: "请在生成首版后讨论修改。" }, { status: 409 });
   const notes = store.listExchanges(id);
@@ -59,7 +61,10 @@ async function discussEdit(project: Project, owner: string, prompt: string, last
     store.checkDiscussion(id, preparation, guard);
     const nextLimit = store.reserveRequest(owner, true, preparation);
     if (nextLimit) return Response.json({ error: nextLimit }, { status: 429 });
-    return Response.json(await propose(project, result.instruction, owner, preparation, guard));
+    const review = await propose(project, result.instruction, owner, preparation, guard);
+    // Only a saved proposal creates a separate discussion reply. Both views refer to one turn.
+    if (review.proposal) linkDiscussion(note.id);
+    return Response.json(review);
   } finally {
     store.finishWebPreparation(preparation);
   }
@@ -92,12 +97,12 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     if (!llmEnabled("TASK")) return problem(503, offlineHint);
     const finish = claimTurn(head, body);
     if (finish instanceof Response) return finish;
-    const result = await processTurn(head, body, prompt).catch(failure);
+    const result = await projectTurn(id, link => processTurn(head, body, prompt, link).catch(failure));
     return finish ? await finish(result) : result;
   } catch (error) { return failure(error); }
 }
 
-async function processTurn(head: Header, body: Record<string, unknown>, raw: string) {
+async function processTurn(head: Header, body: Record<string, unknown>, raw: string, linkDiscussion: (id: string) => void) {
   const started = Date.now();
   const { pid: id, owner, view, base } = head;
   const replyTo = body.replyTo as string | undefined;
@@ -175,7 +180,7 @@ async function processTurn(head: Header, body: Record<string, unknown>, raw: str
       return problem(422, "请明确需要保护的模块、字段和约束。");
     }
     if (body.discuss || replyTo || route === "discuss")
-      return discussEdit(project, owner, prompt, last, replyTo, read);
+      return discussEdit(project, owner, prompt, linkDiscussion, last, replyTo, read);
     const instruction = active ? revisedInstruction(intent, active.prompt, prompt) : visualChangePrompt(visual);
     if (route === "repair") {
       const result = await detectDebug(project, owner, body, instruction, intent);

@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { features } from "@/lib/features";
+import { projectUsage } from "@/lib/usage";
 import { conversation } from "@/lib/dialogue";
 import Workspace from "@/components/Workspace";
 import * as store from "@/lib/store";
@@ -14,18 +15,20 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   const project = entry && await accessProject(entry.id);
   if (!project) notFound();
 
-  const [files, versions, runs] = await Promise.all([
+  const usage = projectUsage(project.id);
+  const [files, versions, rawRuns] = await Promise.all([
     store.getFiles(project),
     store.listVersions(project.id),
     store.listRuns(project.id),
   ]);
+  const runs = rawRuns.map(usage.run);
 
   const latest = versions[0] ?? null;
   const lastRun = runs.length ? runs[runs.length - 1] : null;
 
   const capabilities = features();
   const readOnlyAgent = process.env.ATOMS_AGENT_READONLY === "1";
-  const history = conversation(project, runs, versions);
+  const history = conversation(project, runs, versions, usage.byRef);
   const events = lastRun ? store.getEvents(lastRun.id) : [];
 
   return (
@@ -43,7 +46,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
       initialRuns={runs}
       initialRun={lastRun}
       initialHistory={history}
-      initialProposal={store.pendingReview(project.id)}
+      initialProposal={usage.proposal(store.pendingReview(project.id))}
       capabilities={capabilities}
       initialDiagnostics={capabilities.diagnostics ? store.diagnostics(project.id) : []}
       modelEnabled={llmEnabled()}

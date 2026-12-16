@@ -35,7 +35,7 @@ function ProposalFooter({ proposal }: { proposal: Proposal }) {
     ...(proposal.conflicts?.map(conflict => conflict.message) ?? []),
   ].filter(Boolean).join("\n");
   return <MessageFooter text={text} copyLabel="复制方案" finishedAt={proposal.createdAt}
-    durationMs={proposal.preparationMs}/>;
+    durationMs={proposal.preparationMs} usage={proposal.usage}/>;
 }
 
 function CodeChanges({ file }: { file: FileChange }) {

@@ -1,3 +1,4 @@
+import { usageTurn } from "@/lib/usage";
 import { after } from "next/server";
 import { acceptRequest, AgentRequestError, executeRequest } from "@/lib/agents/requests";
 import { runReadOnly } from "@/lib/agents/decision";
@@ -10,7 +11,11 @@ export function POST(req: Request) {
     if (process.env.ATOMS_AGENT_READONLY !== "1")
       throw new AgentRequestError("not_found", "资源不存在。");
     const { receipt, ticket } = acceptRequest(actor, await req.json().catch(() => null));
-    if (ticket) after(() => executeRequest(ticket, runReadOnly));
+    if (ticket) after(() => executeRequest(ticket, context => {
+      const turn = usageTurn();
+      turn.link("agent:" + context.taskId, "request");
+      return turn.run(() => runReadOnly(context));
+    }));
     return json(receipt, 202);
   });
 }

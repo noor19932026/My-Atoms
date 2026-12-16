@@ -20,6 +20,7 @@ export type ProposalEvidence = {
   preserve: string[];
 };
 export type Proposal = Review & {
+  usage?: import("./usage-types").TurnUsage;
   evidence?: ProposalEvidence;
   verification?: import("./debug/delivery").DeliveryReport;
   debugJobId?: string;

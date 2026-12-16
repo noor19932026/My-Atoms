@@ -1,5 +1,6 @@
 "use client";
 
+import { TurnUsageDetails } from "../MessageFooter";
 import { useEffect, useRef } from "react";
 import { Icon } from "../StudioIcons";
 import { useAgentRequest } from "./useAgentRequest";
@@ -79,6 +80,7 @@ export default function RequestCard({ projectId, versionId, version, open, chang
             {progress.resultRef && <span>{progress.resultRef === versionId ? "版本" : "任务"} {progress.resultRef}</span>}
             {result.evidence.map(id => <span key={id}>[证据 {id}]</span>)}
           </details>}
+          {progress.usage && <TurnUsageDetails usage={progress.usage}/>}
           {showReproduction && <>
             <small>需要检查实际操作时，可切换到仅复现。补充操作步骤并点击「发送」后才会开始。</small>
             <button type="button" className="btn btn-sm" onClick={reproduce}>转到仅复现</button>

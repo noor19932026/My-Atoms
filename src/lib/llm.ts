@@ -6,6 +6,14 @@ export function withProposalSignal<T>(signal: AbortSignal, work: () => T) {
   return proposalSignal.run(signal, work);
 }
 
+// A started HTTP attempt counts even if it later times out or yields an invalid completion.
+// Background workers inherit the request's meter, independently of cancellation or other turns.
+type ModelMeter = (stage: string) => (input: number | null, output: number | null) => void;
+const modelMeter = new AsyncLocalStorage<ModelMeter>();
+export function withModelMeter<T>(meter: ModelMeter, work: () => T) {
+  return modelMeter.run(meter, work);
+}
+
 // Only the explicitly selected profile may supply credentials. Never search other providers for a missing value.
 const roles = {
   INTENT: "INTENT", TASK: "INTENT",
@@ -138,6 +146,8 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
   const signals = [deadline, args.signal, proposalSignal.getStore()].filter((s): s is AbortSignal => !!s);
   const signal = AbortSignal.any(signals);
   signal.throwIfAborted();
+  const message = content(args);
+  const record = modelMeter.getStore()?.(args.stage ?? "DEFAULT");
   const res = await fetch(config.endpoint, {
     method: "POST",
     redirect: "error",
@@ -149,7 +159,7 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
       model: config.model,
       messages: [
         { role: "system", content: args.system },
-        { role: "user", content: content(args) },
+        { role: "user", content: message },
       ],
       temperature: config.temperature,
       max_tokens: maxTokens,
@@ -158,20 +168,23 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
     signal,
   });
 
-  if (!res.ok) {
-    throw new Error(`模型调用失败 ${res.status}`);
-  }
-
-  const json = (await res.json()) as {
+  const json = (await res.json().catch(error => {
+    if (res.ok) throw error;
+    return {};
+  })) as {
     choices?: { message?: { content?: string }; finish_reason?: string }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
 
-  if (args.onUsage) {
+  if (args.onUsage || record) {
     const count = (n?: number) => n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : null;
-    args.onUsage(count(json.usage?.prompt_tokens), count(json.usage?.completion_tokens));
+    const input = count(json?.usage?.prompt_tokens);
+    const output = count(json?.usage?.completion_tokens);
+    record?.(input, output);
+    args.onUsage?.(input, output);
   }
-  const text = json.choices?.[0]?.message?.content;
+  if (!res.ok) throw new Error(`模型调用失败 ${res.status}`);
+  const text = json?.choices?.[0]?.message?.content;
   if (!text || typeof text !== "string") throw new InvalidModelOutput("模型返回为空");
   if (json.choices?.[0]?.finish_reason === "length") throw new InvalidModelOutput("模型输出超长");
   return text;

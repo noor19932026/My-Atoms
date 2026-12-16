@@ -1,3 +1,4 @@
+import { projectTurn } from "@/lib/usage";
 import { accessProjectScope, missing } from "@/lib/session";
 import { diagnostics, getVersion, ownedProject, ProtectionError, recordDiagnostic, reserveRequest, saveExchange, StaleReview, uid } from "@/lib/store";
 import { previewFinding, previewRuntimeFinding } from "@/lib/diagnosis";
@@ -22,6 +23,11 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
 }
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const { id } = await ctx.params;
+  return projectTurn(id, () => diagnose(req, ctx));
+}
+
+async function diagnose(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
   const scope = await accessProjectScope(id, req);
   if (!scope || !features().diagnostics) return missing();

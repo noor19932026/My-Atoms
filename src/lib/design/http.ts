@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { allowedWrite, author, missing, sharedDemo } from "../session";
+import { designUsage, usageTurn } from "../usage";
 import { applyCommand } from "./service";
 import { DesignError, getSession, getSessionOwner, listSessions, type DesignCommand } from "./store";
 
@@ -27,12 +28,29 @@ export async function readSessions(id?: string) {
   try {
     if (id) {
       const owner = sharedDemo() ? getSessionOwner(id) : await author();
-      return owner ? json({ session: getSession(owner, id) }) : missing();
+      return owner ? json({ session: designUsage(getSession(owner, id)) }) : missing();
     }
     const owner = await author();
-    return json({ sessions: owner ? listSessions(owner, sharedDemo()) : [] });
+    return json({ sessions: owner ? listSessions(owner, sharedDemo()).map(session => designUsage(session)) : [] });
   } catch (error) {
     return failure(error);
+  }
+}
+
+async function respond(command: DesignCommand) {
+  const turn = usageTurn();
+  try {
+    const result = await turn.run(() => applyCommand(command));
+    if ("run" in result && result.run && result.project) {
+      // Only the first confirmation owns the asynchronous build. Replay cannot replace a binding.
+      turn.link("project:" + result.project.id, "run:" + result.run.id);
+    }
+    return json({ ...result, session: designUsage(result.session, command.action === "confirm" ? undefined : turn) });
+  } catch (error) {
+    const result = failure(error);
+    const usage = turn.totals();
+    if (!usage) return result;
+    return json({ ...await result.json(), usage }, result.status);
   }
 }
 
@@ -51,7 +69,7 @@ export async function writeSession(request: Request, action: DesignCommand["acti
       const data = create.safeParse(body);
       if (!data.success) return json({ error: "请输入 1 到 4000 字的需求并提供请求编号" }, 400);
       const owner = await author(true);
-      return json(await applyCommand({ action, owner, ...data.data }));
+      return respond({ action, owner, ...data.data });
     }
     if (!id) return missing();
     const owner = sharedDemo() ? getSessionOwner(id) : await author();
@@ -60,7 +78,7 @@ export async function writeSession(request: Request, action: DesignCommand["acti
     if (!data.success) return json({ error: "请检查消息内容、需求修订号和请求编号" }, 400);
     const { expectedRevision, requestId } = data.data;
     const text = "message" in data.data && typeof data.data.message === "string" ? data.data.message : undefined;
-    return json(await applyCommand({ owner, sessionId: id, action, expectedRevision, requestId, prompt: text }));
+    return respond({ owner, sessionId: id, action, expectedRevision, requestId, prompt: text });
   } catch (error) {
     return failure(error);
   }

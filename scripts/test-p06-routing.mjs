@@ -43,9 +43,17 @@ await local(async ({ env, author, meter, live }) => {
   if (process.argv.includes("--design")) {
     const design = await api("design-sessions", { requestId: "new", prompt: "讨论一个摄影作品集网站，先询问分类需求。" });
     const s = design.session;
+    const first = s.messages.at(-1).usage;
+    assert.ok(first.requests > 0 && first.inputTokens > 0 && first.outputTokens > 0);
     const replaced = await api("design-sessions/" + s.id + "/messages", { requestId: "next", expectedRevision: s.revision,
       message: "换个项目，之前的都不要了。做一个厘米换算米的单页交互工具，可输入和清空，其余你定。" });
     assert.equal(replaced.session.brief.kind, "tool");
+    const messages = (await api("design-sessions/" + s.id)).session.messages;
+    const replies = messages.filter(m => m.role === "assistant");
+    assert.deepEqual(replies[0].usage, first);
+    assert.ok(replies[1].usage.requests >= 2 && replies[1].usage.inputTokens > 0);
+    assert.deepEqual(replies[1].usage, replaced.session.messages.at(-1).usage);
+    console.log("PASS 需求讨论分轮记录并在重读后保留用量");
     assert.doesNotMatch(JSON.stringify(replaced.session.brief), /摄影|作品集/);
     console.log("PASS 真实讨论换题不继承旧目标");
   }

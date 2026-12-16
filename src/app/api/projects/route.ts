@@ -1,3 +1,4 @@
+import { projectTurn } from "@/lib/usage";
 import { author, allowedWrite, missing, sharedDemo } from "@/lib/session";
 import { NextRequest } from "next/server";
 import * as store from "@/lib/store";
@@ -16,7 +17,11 @@ export async function GET() {
   return Response.json({ projects, balance: store.getBalance(owner) });
 }
 
-export async function POST(req: NextRequest) {
+export function POST(req: NextRequest) {
+  return projectTurn(undefined, () => createProject(req));
+}
+
+async function createProject(req: NextRequest) {
   if (!allowedWrite(req)) return missing();
   const body = await req.json().catch(() => ({}));
   const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";

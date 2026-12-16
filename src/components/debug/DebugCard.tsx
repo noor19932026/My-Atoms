@@ -125,9 +125,8 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
       <summary>复现步骤 · {job.plan.viewport === "mobile" ? "手机" : "桌面"} · {job.plan.steps.length} 步</summary>
       <ol>{job.plan.steps.map((step, i) => <li key={i}>{stepText(step)}</li>)}</ol>
     </details>}
-    {(job.attempts.length > 0 || job.modelCalls !== undefined || planError) && <details>
+    {(job.attempts.length > 0 || planError) && <details>
       <summary>处理记录{job.attempts.length > 0 && " · 尝试 " + job.attempts.length + " 轮"}</summary>
-      {job.modelCalls !== undefined && <small>模型请求计数 {job.modelCalls} 次</small>}
       {planError && <p>{job.message}</p>}
       {job.attempts.map(a => <div key={a.round}>
         <strong>第 {a.round} 轮 · {a.result}</strong><p>{a.cause}</p><p>{a.change}</p>
@@ -144,6 +143,6 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
         <button type="button" onClick={sync}>重新同步</button>}
     </footer>
     {job.finishedAt !== undefined && <MessageFooter text={summary} copyLabel="复制调试报告" statusLabel="结束"
-      finishedAt={job.finishedAt} durationMs={job.finishedAt - job.startedAt}/>}
+      finishedAt={job.finishedAt} durationMs={job.finishedAt - job.startedAt} usage={job.usage}/>}
   </section>;
 }

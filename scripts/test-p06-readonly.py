@@ -44,6 +44,13 @@ def check(browser):
                           terminal=snapshot["terminal"], error=snapshot.get("code"))), flush=True)
     assert snapshot["terminal"] == ("completed" if live else "blocked")
     if live:
+        usage = snapshot["usage"]
+        assert usage["requests"] == 1 and usage["stages"] == [{"stage": "TASK", "requests": 1}]
+        assert usage["inputTokens"] > 0 and usage["outputTokens"] > 0
+        end.locator("[data-turn-usage='1']").click()
+        panel = end.locator("[data-turn-usage-details]")
+        assert panel.get_attribute("data-input-tokens") == str(usage["inputTokens"])
+        assert panel.get_attribute("data-output-tokens") == str(usage["outputTokens"])
         assert snapshot["resultRef"] == os.environ["P06_JOB"]
         assert "出现开放提示" in page.locator("[data-agent-answer]").inner_text()
         assert snapshot["result"]["evidence"]
@@ -52,6 +59,7 @@ def check(browser):
         assert os.environ["P06_JOB"] in evidence.inner_text()
         assert all(ref in evidence.inner_text() for ref in snapshot["result"]["evidence"])
     else:
+        assert "usage" not in snapshot
         assert snapshot["code"] == "model_unavailable" and box.input_value() == question
     assert page.request.post(endpoint, data={**payload, "text": "其它问题"}).status == 409
     visitor = browser.new_context()

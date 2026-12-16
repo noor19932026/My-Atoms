@@ -12,6 +12,7 @@ import { projectEvidence } from "./evidence";
 import type { DebugJob } from "./types";
 import { cancelJob, DebugError, enqueue, getJob, previousIssues, replay } from "./store";
 import { abortDebug, runDebug } from "./service";
+import { projectTurn, projectUsage } from "../usage";
 import { validPlan } from "./plan";
 
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
@@ -47,7 +48,7 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   const cmd = parsed.data;
   const scope = { owner, pid: project.id };
   const previous = replay(scope, cmd);
-  if (previous) return response({ debugJob: visibleJob(previous) });
+  if (previous) return response({ debugJob: visibleJob(projectUsage(project.id).job(previous)) });
   if (!project.spec || project.draftVersionId !== cmd.baseVersionId)
     throw new DebugError(409, "草稿已变化，请刷新后重新排查。");
   const history = (cmd.issueId || cmd.mode === "reproduce" || resolved?.followup) ? previousIssues(scope, project) : [];
@@ -110,14 +111,16 @@ export async function debugRoute(req: Request, ctx: Context, action: "list" | "s
     const { project, owner } = access;
     const scope = { pid: id, owner };
     if (action === "start") {
-      const result = await dispatch(project, owner, await req.json().catch(() => null));
-      if (!(result instanceof Response)) throw new DebugError(422, "请重新描述调试目标。");
-      return result;
+      return await projectTurn(id, async () => {
+        const result = await dispatch(project, owner, await req.json().catch(() => null)).catch(failure);
+        if (!(result instanceof Response)) throw new DebugError(422, "请重新描述调试目标。");
+        return result;
+      });
     }
-    if (action === "list") return response({ debugJob: visibleJob(getJob(scope)) });
+    if (action === "list") return response({ debugJob: visibleJob(projectUsage(id).job(getJob(scope))) });
     if (!jobId || !key.safeParse(jobId).success) return missing();
     const job = action === "cancel" ? cancelJob(scope, jobId) : getJob(scope, jobId);
     if (job?.status === "cancelled") abortDebug(job.id);
-    return job ? response({ debugJob: visibleJob(job) }) : missing();
+    return job ? response({ debugJob: visibleJob(projectUsage(id).job(job)) }) : missing();
   } catch (error) { return failure(error); }
 }

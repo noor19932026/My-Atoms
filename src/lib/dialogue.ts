@@ -128,7 +128,8 @@ export function sourceLabel(run: Run) {
   return undefined;
 }
 
-export function conversation(project: Project, runs: Run[], versions = store.listVersions(project.id)) {
+export function conversation(project: Project, runs: Run[], versions = store.listVersions(project.id),
+  usage?: Map<string, import("./usage-types").TurnUsage>) {
   const byRun = new Map(versions.map(v => [v.runId, v.id]));
   const turns: { ts: number; lines: ChatLine[] }[] = [];
   for (const r of runs) {
@@ -138,9 +139,9 @@ export function conversation(project: Project, runs: Run[], versions = store.lis
     if (complete) {
       const prior = r.summary ? undefined : store.getEvents(r.id).find(e => e.type === "assistant.reply");
       const text = r.summary || (typeof prior?.data.text === "string" && prior.data.text) || "草稿已就绪。";
-      lines.push({ role: "ai", text, source: sourceLabel(r), ...link });
+      lines.push({ role: "ai", text, source: sourceLabel(r), ...(r.usage && { usage: r.usage }), ...link });
     } else if (r.status === "cancelled" || r.status === "failed") {
-      lines.push({ role: "ai", text: r.error || "已取消，草稿保持不变。", ...link });
+      lines.push({ role: "ai", text: r.error || "已取消，草稿保持不变。", ...(r.usage && { usage: r.usage }), ...link });
     }
     turns.push({ ts: r.startedAt, lines });
   }
@@ -152,7 +153,7 @@ export function conversation(project: Project, runs: Run[], versions = store.lis
       { role: "me", text: note.prompt },
       { role: "ai", text: note.text, exchangeKind: note.kind, choices: active ? note.choices : undefined,
         questions: active ? note.questions : undefined, exchangeId: active ? note.id : undefined, source: note.model,
-        finishedAt: note.ts, durationMs: note.durationMs },
+        finishedAt: note.ts, durationMs: note.durationMs, usage: usage?.get("exchange:" + note.id) },
     ] });
   });
   return turns.sort((a, b) => a.ts - b.ts).flatMap(t => t.lines);

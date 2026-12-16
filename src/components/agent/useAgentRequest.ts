@@ -14,6 +14,7 @@ type Progress = {
   question?: string;
   accepted?: boolean;
   understanding?: string;
+  usage?: Snapshot["usage"];
   result?: Snapshot["result"];
   resultRef?: string;
   actions?: Snapshot["actions"];
@@ -74,7 +75,7 @@ export function useAgentRequest(projectId: string, versionId: string, open: bool
     if (value.terminal) {
       if (value.terminal === "completed" || value.terminal === "waiting_for_user") edit("");
       finish(ticket, { phase: value.terminal, summary: value.summary, result: value.result,
-        resultRef: value.resultRef, actions: value.actions, code: value.code });
+        usage: value.usage, resultRef: value.resultRef, actions: value.actions, code: value.code });
       return;
     }
     setProgress(prev => ({ ...prev, phase: value.lastSeq === 1 ? "received" : "syncing",

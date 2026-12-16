@@ -70,6 +70,7 @@ export type RunStatus =
   | "cancelled";
 
 export interface Run {
+  usage?: import("./usage-types").TurnUsage;
   id: string;
   projectId: string;
   prompt: string;
@@ -112,6 +113,7 @@ export interface Diagnostic {
 }
 
 export interface Exchange {
+  usage?: import("./usage-types").TurnUsage;
   id: string;
   /** 未核实的答复仍可展示，但不可作为后续会话的依据。 */
   memoryEligible?: boolean;
@@ -130,6 +132,7 @@ export interface Exchange {
 }
 
 export interface ChatLine {
+  usage?: import("./usage-types").TurnUsage;
   exchangeKind?: Exchange["kind"];
   role: "me" | "ai";
   text: string;
