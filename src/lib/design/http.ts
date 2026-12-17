@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { attached, readChatBody } from "../chat/attachments";
 import { allowedWrite, author, missing, sharedDemo } from "../session";
 import { designUsage, usageTurn } from "../usage";
 import { applyCommand } from "./service";
@@ -57,19 +58,15 @@ async function respond(command: DesignCommand) {
 export async function writeSession(request: Request, action: DesignCommand["action"], id?: string) {
   if (!allowedWrite(request)) return missing();
   try {
-    const raw = await request.text();
-    if (Buffer.byteLength(raw) > 32768) return json({ error: "请求内容过长" }, 413);
-    let body: unknown;
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      return json({ error: "请求格式无效" }, 400);
-    }
+    const payload = await readChatBody(request, 32768);
+    if (payload instanceof Response) return payload;
+    const { attachments, ...body } = payload;
+    if (attachments && action === "cancel") return json({ error: "取消操作不接受附件" }, 400);
     if (action === "create") {
       const data = create.safeParse(body);
       if (!data.success) return json({ error: "请输入 1 到 4000 字的需求并提供请求编号" }, 400);
       const owner = await author(true);
-      return respond({ action, owner, ...data.data });
+      return attached(attachments, () => respond({ action, owner, ...data.data }));
     }
     if (!id) return missing();
     const owner = sharedDemo() ? getSessionOwner(id) : await author();
@@ -78,7 +75,7 @@ export async function writeSession(request: Request, action: DesignCommand["acti
     if (!data.success) return json({ error: "请检查消息内容、需求修订号和请求编号" }, 400);
     const { expectedRevision, requestId } = data.data;
     const text = "message" in data.data && typeof data.data.message === "string" ? data.data.message : undefined;
-    return respond({ owner, sessionId: id, action, expectedRevision, requestId, prompt: text });
+    return attached(attachments, () => respond({ owner, sessionId: id, action, expectedRevision, requestId, prompt: text }));
   } catch (error) {
     return failure(error);
   }

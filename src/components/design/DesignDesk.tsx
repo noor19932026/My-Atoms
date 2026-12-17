@@ -11,6 +11,7 @@ import { activeRevision, discussionLabel } from "./client";
 import DiscussionHistory from "./DiscussionHistory";
 import { AnswerActions, Questions, useAnswers } from "./Question";
 import { useDiscussion } from "./useDiscussion";
+import { ChatFiles } from "../ChatFiles";
 
 const actions = {
   load: "正在读取讨论…", messages: "正在处理你的回复…", plan: "正在整理方案…",
@@ -19,7 +20,7 @@ const actions = {
 
 export default function DesignDesk({ modelName, access }: { modelName: string | null; access?: import("@/lib/invite").InviteAccess }) {
   const viewer = access === "viewer";
-  const { session, busy, issue, reply, setReply, sending, open, leave, submit, retry, waitingForAnswer, failedAction } =
+  const { uploads, session, busy, issue, reply, setReply, sending, open, leave, submit, retry, waitingForAnswer, failedAction } =
     useDiscussion(!!modelName);
   const [history, setHistory] = useState(false);
   const [cancel, setCancel] = useState(false);
@@ -30,12 +31,12 @@ export default function DesignDesk({ modelName, access }: { modelName: string | 
   const current = !!session && activeRevision(session) && !waitingForAnswer && !failedAction;
   const ready = current && session?.status === "pending_confirmation" && !!modelName;
   const mustResend = failedAction === "messages" || !!session?.pendingMessage;
-  const locked = !!busy || !!issue?.reload;
+  const locked = !!busy || !!issue?.reload || uploads.pending;
   const questions = current && !archived && modelName ? session.questions : [];
   const draft = useAnswers(`${session?.id}:${session?.revision}`, questions, reply);
   const { message } = draft;
-  const hasDraft = !!message;
-  const canSend = hasDraft && !locked && message.length <= 4000;
+  const hasDraft = !!message || !!uploads.payload && uploads.active.key !== uploads.last.key;
+  const canSend = !!message && !locked && message.length <= 4000;
   const leaving = busy === "confirm" || busy === "opening" || busy === "cancel";
 
   useEffect(() => {
@@ -124,7 +125,8 @@ export default function DesignDesk({ modelName, access }: { modelName: string | 
                 <Icon name="plan" size={14}/>{current ? "整理方案" : "用 AI 重新整理"}</button>
             </div>}
             {mustResend && !waitingForAnswer && <p className="pending-reply">上次修改尚未完成，请核对后重新发送。</p>}
-            <form onSubmit={e => { e.preventDefault(); send(); }}>
+            <form {...uploads.handlers(locked)} onSubmit={e => { e.preventDefault(); send(); }}>
+              <ChatFiles files={uploads} disabled={locked}/>
               <textarea ref={input} aria-label="讨论回复" value={reply} readOnly={locked}
                 placeholder={questions.length ? "可以逐题选择，也可以在这里写下你的想法…" :
                   ready ? "想修改哪些功能、界面或验收要求？" : "写下你的回答，或补充使用场景…"}
@@ -142,7 +144,7 @@ export default function DesignDesk({ modelName, access }: { modelName: string | 
             </form>
           </div> : <p className="discussion-archive">讨论已结束，历史消息仅供查看。</p>}
         </section>
-        <BriefPanel session={session} locked={locked} hasDraft={hasDraft} editing={edit} confirming={busy === "confirm" || busy === "opening"}
+        <BriefPanel session={session} locked={locked} hasDraft={hasDraft} attachmentCount={uploads.active.items.length} editing={edit} confirming={busy === "confirm" || busy === "opening"}
           available={!!modelName} current={current} mustResend={mustResend}
           loading={waitingForAnswer} confirm={() => submit("confirm")} planning={() => submit("plan")}/>
       </main>

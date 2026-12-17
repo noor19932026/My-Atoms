@@ -6,7 +6,7 @@ import type { DebugJob } from "../debug/types";
 import { memoryPolicy } from "../context/policy";
 import type { WebContent, WebKind } from "./types";
 import { cssProblem } from "./css-patch";
-import { behaviorIntent, cosmeticEdit, changeClauses, mobileIntent } from "./change-intent";
+import { behaviorIntent, cosmeticEdit, changeClauses, mobileIntent, ruleCopy } from "./change-intent";
 import { audioGuidance, direction as game, gameAudioIntent } from "./directions/game";
 import { direction as site } from "./directions/site";
 import { direction as tool } from "./directions/tool";
@@ -444,6 +444,8 @@ export function webPrompt(request: WebRequest, repair?: Repair) {
       : "确保在任一数字输入框按回车均能执行计算，原计算按钮仍然有效。";
     if (behavior?.places !== undefined) instructions += "计算结果需要固定显示 " + behavior.places + " 位小数，整数结果也要按要求补零。";
   }
+  const copy = previous && ruleCopy(feedback);
+  if (copy) instructions += "\n同步在页面常显说明中写清新规则，包含“" + copy + "”及其含义。没有说明就补充，不要只修改示例、占位符或摘要。";
   const positional = request.diagnosticRepair
     ? lineProtocol.replace("基于带行号的原始源码重新完成最后一条修改。上一组修改全部作废，保留其他行为和设计。",
       "基于 currentApp 提供的带行号编辑基准生成补丁。所有行号均来自该基准，保留已验证的行为。")

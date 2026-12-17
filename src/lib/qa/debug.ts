@@ -64,7 +64,8 @@ function valid(plan: DebugPlan) {
         !Number.isInteger(c.after) || c.after < 1 || c.after > plan.steps.length ||
         (c.from !== undefined && ((snapshots.get(c.from) ?? Infinity) >= c.after ||
           plan.steps[snapshots.get(c.from)! - 1]?.target !== c.target)) ||
-        (c.expected !== undefined && !short(c.expected, 120)) ||
+        (c.expected === "" ? c.assert !== "equals" || !/^@input:[1-9]\d*$/.test(c.target)
+          : c.expected !== undefined && !short(c.expected, 120)) ||
         typeof c.title !== "string" || layoutIssue(c) ||
         weakGridCheck(plan.checks, c) ||
         (c.assert === "grid" && ((c.target !== "@page" && !layoutRef.test(c.target)) || !validGrid(c.expected))) ||

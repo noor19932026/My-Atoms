@@ -7,7 +7,8 @@ import { rebuildRequest } from "@/lib/agents/rebuild";
 import { creationIntent } from "@/lib/agent-intent";
 import { answerQuestion } from "@/lib/chat/answer";
 import { capabilityReply } from "@/lib/chat/capabilities";
-import { llmEnabled } from "@/lib/llm";
+import { chatText, hasChatFiles, llmEnabled } from "@/lib/llm";
+import { attached, readChatBody } from "@/lib/chat/attachments";
 import { discussChange } from "@/lib/design/iteration";
 import { projectContext } from "@/lib/context/project";
 import type { Exchange, Project, Run } from "@/lib/types";
@@ -84,9 +85,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   if (!allowedWrite(req)) return missing();
   const { id } = await ctx.params;
   try {
-    const body = await req.json().catch(() => null);
     const actor = await author();
     const head = workspaceHeader(id, actor);
+    const body = await readChatBody(req);
+    if (body instanceof Response) return body;
     const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt || prompt.length > 4000 || "images" in body || "image" in body || "captureId" in body ||
         (body.debug !== undefined && typeof body.debug !== "boolean") ||
@@ -107,14 +109,17 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       const key = "offline_" + store.digest(JSON.stringify([messageKey(body.requestId), body]));
       return recordMessage(id, head.base, key, prompt, async () => Response.json({error:offlineHint},{status:503}));
     }
-    const finish = claimTurn(head, body);
-    if (finish instanceof Response) return finish;
-    const result = await recordMessage(id, head.base, messageKey(body.requestId), prompt, async link => {
-      try {
-        return await processTurn(target, body, prompt, link);
-      } catch (error) { return failure(error); }
+    return await attached(body.attachments, async () => {
+      const finish = claimTurn(head, body);
+      if (finish instanceof Response) return finish;
+      const result = await recordMessage(id, head.base, messageKey(body.requestId), prompt, async link => {
+        try {
+          const { attachments, ...command } = body;
+          return await processTurn(target, command, prompt, link);
+        } catch (error) { return failure(error); }
+      });
+      return finish ? await finish(result) : result;
     });
-    return finish ? await finish(result) : result;
   } catch (error) { return failure(error); }
 }
 
@@ -162,6 +167,14 @@ async function processTurn(head: Header, body: Record<string, unknown>, raw: str
     if (head.base !== now.base || head.pending !== now.pending || head.run !== now.run || head.note !== now.note)
       throw new store.StaleReview();
     const { route, lookup } = intent;
+    if (route === "question" && hasChatFiles() && !replyTo && !visual.selection &&
+        view?.kind !== "history" && (!lookup || ["general", "none"].includes(lookup))) {
+      const limit = store.reserveRequest(owner, true);
+      if (limit) return problem(429, limit);
+      const answer = await chatText({ stage: "QUESTION", user: prompt,
+        system: "仅根据本轮所附图文资料回答用户。区分可见证据和推测，按图片顺序编号，不声称查看了未提供的项目或执行了修改。不要输出链接、HTML 或敏感数据。" });
+      return replyToTurn(head, prompt, answer, started, "answer", undefined, false);
+    }
     if (route === "question" && lookup === "general") {
       if (!intent.answer || replyTo || visual.selection)
         return replyToTurn(head, prompt, "你想了解一般原理，还是核对当前项目的实际实现？", started, "clarify",

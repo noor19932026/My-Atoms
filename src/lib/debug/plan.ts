@@ -32,7 +32,7 @@ const rawPlan = z.object({
     id: key, title: safe(100), target,
     assert: z.enum(["changed", "stable", "progress", "equals", "contains", "visible", "hidden",
       "count", "grid", "layout", "motion", "direction", "restarted", "persisted", "absent", "noError"]),
-    from: key.optional(), expected: safe(120).optional(), required: z.boolean(),
+    from: key.optional(), expected: z.union([safe(120), z.literal("")]).optional(), required: z.boolean(),
     role: z.enum(["goal", "regression"]), after: z.number().int().positive(),
   }).strict()).min(1).max(6),
 }).strict();
@@ -40,6 +40,8 @@ const rawPlan = z.object({
 // 产品任务把保留项称为 preserve，执行计划称为 regression。仅在模型建议入口统一名称。
 const suggestedPlan = rawPlan.extend({
   checks: z.array(rawPlan.shape.checks.element.extend({
+    after: z.union([rawPlan.shape.checks.element.shape.after, z.string().regex(/^[1-9]\d?$/).transform(Number)]),
+    expected: z.union([rawPlan.shape.checks.element.shape.expected, z.number().int().safe().transform(String)]),
     role: z.enum(["goal", "regression", "preserve"]).transform(v => v === "preserve" ? "regression" as const : v),
   })).min(1).max(6),
 });
@@ -47,6 +49,10 @@ const suggestedPlan = rawPlan.extend({
 function limit(name: string, max: number) {
   const value = Number(process.env[name]);
   return Number.isInteger(value) && value >= 2 && value < max ? value : max;
+}
+
+export function planBudget() {
+  return { maxSteps: limit("ATOMS_DEBUG_MAX_STEPS", 12), maxChecks: limit("ATOMS_DEBUG_MAX_CHECKS", 6) - 1 };
 }
 
 function reject(reason: string, field = "constraints"): never {
@@ -83,7 +89,11 @@ export function validatePlan(raw: unknown): DebugPlan {
   const input = rawPlan.safeParse(raw);
   if (!input.success) {
     const field = input.error.issues[0].path.filter(p => typeof p === "number" || /^[a-z]+$/i.test(p)).join(".");
-    const reason = field.endsWith(".assert") ? "不支持该断言，使用以下名称之一 " + rawPlan.shape.checks.element.shape.assert.options.join("、")
+    const reason = field === "steps" ? "steps 必须是数组，包含 1 至 " + planBudget().maxSteps + " 个动作，每次输入和点击都算一步"
+      : field === "checks" ? "checks 必须是数组，包含 1 至 " + planBudget().maxChecks + " 项，系统另加运行检查"
+      : field.endsWith(".after") ? "after 必须是从 1 开始的整数步骤编号，不能超过实际操作数"
+      : field.endsWith(".expected") ? "expected 必须是最多 120 字符的安全文本，检查输入框清空用 equals 和空字符串"
+      : field.endsWith(".assert") ? "不支持该断言，使用以下名称之一 " + rawPlan.shape.checks.element.shape.assert.options.join("、")
       : /\.(id|as|from)$/.test(field) ? "编号必须以英文字母开头，限40位，只用字母、数字、下划线或短横线"
       : field.endsWith(".target")
       ? "检查目标无法匹配。使用实际控件文字或受支持的页面对象，布局检查使用 layout"
@@ -131,7 +141,9 @@ export function validatePlan(raw: unknown): DebugPlan {
     if (!rule.required) reject("修复计划不能跳过保留项");
     if (rule.role === "goal" && rule.assert === "noError")
       reject("必须独立验证原故障");
-    if (expected.has(rule.assert) !== !!rule.expected) reject("缺少或多余的期望值");
+    if (expected.has(rule.assert) !== (rule.expected !== undefined)) reject("缺少或多余的期望值");
+    if (rule.expected === "" && (rule.assert !== "equals" || !/^@input:[1-9]\d*$/.test(rule.target)))
+      reject("空字符串只能用 equals 核对指定的 @input:序号 是否清空");
     if (weakGridCheck(checks, rule))
       reject("整页出现数字无法证明它在网格中。请用 grid 的 numbers=N 核实至少 N 个含数字的格子，分数另选实际控件", "grid.numeric_evidence");
     if (rule.assert === "grid" && ((rule.target !== "@page" && !layoutRef.test(rule.target)) || !validGrid(rule.expected)))
@@ -209,6 +221,8 @@ export function retargetsLayout(plan: DebugPlan, revised: DebugPlan, gaps: Check
 }
 
 export const interactionGuide = [
+  "数字输入框只能填写浏览器接受的数值字符串或清空。测试正整数限制优先填写 0 或负数，不能向 type=number 填入字母。重置前先写入非空值。",
+  '核对输入框清空时使用 {"assert":"equals","target":"@input:1","expected":""}，序号按实际控件填写，after 指向实际重置操作。其他目标不得断言空字符串。',
   "每个场景必须写出完整动作序列。两次不同输入要分别填值和执行，再分别核对各自的 after。若验证某操作能恢复状态，必须实际触发该操作，再观察恢复后的结果。不能给同一步安排互相矛盾的结果。",
   '示意结构 {"goal":"用户想看到的结果","viewport":"desktop","steps":[{"action":"click","target":"控件名称"}],"checks":[{"id":"goal1","title":"结果核对","assert":"contains","target":"@page","expected":"预期文字","required":true,"role":"goal","after":1}]}。可选项不用则省略，不写 null。id、as 和 from 用英文字母开头的短标识。不能验证时返回 {"clarify":true}。',
   "预期来自用户或明确的已确认目标，不能照抄待修代码的错误行为。目标必须覆盖用户指出的实际结果，不得只检查按钮状态或页面存在。不要假设不存在的步骤。保留项用 regression，全为必检。after 从1开始，表示在完成第几步后立刻检查。不要自行添加 noError，系统会补。",
@@ -467,8 +481,7 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
           fields: c.fields.map(f => f.label), save: "保存", list: "@row",
         })) : undefined,
         previousRequest: previous && clean(previous.prompt), evidence: evidence.slice(0, 12),
-        priorAttempts: previous ? failedAttempts(previous) : [], maxSteps: limit("ATOMS_DEBUG_MAX_STEPS", 12),
-        maxChecks: limit("ATOMS_DEBUG_MAX_CHECKS", 6) - 1 }), stage: "ACCEPTANCE", signal });
+        priorAttempts: previous ? failedAttempts(previous) : [], ...planBudget() }), stage: "ACCEPTANCE", signal });
       if (!context || !await context.tools.execute(raw) || !context.reserve()) break;
     }
   } catch {

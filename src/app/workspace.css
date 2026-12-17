@@ -78,6 +78,13 @@
 .work-pane { position: relative; border: 1px solid var(--line-2); border-radius: 17px; overflow: hidden; background: white; }
 .work-actions { position: absolute; top: 0; right: 0; height: 44px; padding: 0 15px; gap: 16px; }
 .work-actions button { font-size: 12px; }
+.work-pane:has(.work-actions > :nth-child(3)) .preview-slot .browser { padding-right: 210px; }
+@media (max-width: 820px) {
+  .work-pane:has(.work-actions > :nth-child(3)) .preview-slot .browser { padding-right: 175px; }
+}
+@media (max-width: 395px) {
+  .work-pane:has(.work-actions > :nth-child(3)) .preview-slot .browser { padding-right: 150px; }
+}
 .frame-wrap { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
 .browser, .code-heading { flex: 0 0 44px; gap: 10px; padding: 0 141px 0 14px; border-bottom: 1px solid var(--line); }
 .browser .tab { font-size: 12px; height: 26px; border-radius: 7px; padding-inline: 9px; }

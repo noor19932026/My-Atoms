@@ -7,7 +7,7 @@ import { clean } from "../context/policy";
 import { digest } from "../store";
 import { horizontalRegression, inspectPreview, runChecks } from "../qa/debug";
 import { evidenceFiles } from "./diagnosis";
-import { alignLayoutPlan, validPlan, validatePlan, verifyVisualGoal, interactionGuide } from "./plan";
+import { alignLayoutPlan, validPlan, validatePlan, verifyVisualGoal, interactionGuide, normalizeSuggestion, planBudget } from "./plan";
 import { layoutGoal, layoutGuide, visualRequest, type LayoutGoal } from "./visual-request";
 import { toolGuide, viewFacts, workbench, type Workbench } from "./workbench";
 import type { DebugJob, DebugPlan, Observation } from "./types";
@@ -208,6 +208,7 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
         '能以少量操作客观核对核心目标时，返回 {"outcome":"inspect","detail":"目标","plan":{...}}。以下交互格式仅适用于 plan。',
         "paint 是原稿及本次候选在相同操作后对同一选择器的计算样式测量。仅以对应元素的数值为依据。首屏不含目标时不能用无关文字或布局代替。样式已核实且没有其他目标时选 done。",
         !measuredStyle && interactionGuide,
+        !measuredStyle && "steps 总数不得超过 maxSteps，checks 不超过 maxChecks，每次填写和点击各占一步。先核对一组核心输入和结果，再安排必要回归，不穷举边界。after 为 1 到实际步数的整数。expected 不得为空，重置可核对旧结果隐藏。无法覆盖的目标明确留待人工核对。",
         !measuredStyle && "可用 grid 检查规则网格，target 固定 @page，expected 为行数x列数或行数x列数@宽x高，数字为正整数。首屏检查用 wait 300ms。避免随机初值、登录及外部操作。",
         !measuredStyle && !mandatory && toolGuide, !measuredStyle && !mandatory && '没有合适自动用例且无明确偏差时返回 {"outcome":"done","detail":"仍需核对项"}。',
         layoutGuide(layout),
@@ -215,7 +216,7 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
         mandatory && "下一步必须使用 inspect 返回 plan。不得以单次工具测量、文字或源码替代必检布局与保留项。",
         visual?.size && "用 layout 实测选中元素的 size=" + visual.size + "，截图内的旧尺寸仅供定位。",
       ].filter(Boolean).join("\n"), user: JSON.stringify({ request: visual?.request ?? clean(prompt), visual, task, paint: input.paint, source: evidenceFiles(files),
-        files: bench.index, preview: viewFacts(loaded), results: bench.history, invalidPlan,
+        ...planBudget(), files: bench.index, preview: viewFacts(loaded), results: bench.history, invalidPlan,
         previousPlan: proposed && { viewport: proposed.viewport, steps: proposed.steps, checks: proposed.checks } }) });
     } catch {
       signal?.throwIfAborted();
@@ -250,12 +251,13 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
     if (answer.data.outcome !== "inspect" || !loaded.ready) return partial();
     let plan: DebugPlan;
     try {
-      const next = validatePlan(answer.data.plan);
+      const next = validatePlan(normalizeSuggestion(answer.data.plan));
       const previous = proposed;
       proposed = next;
       plan = method(next, previous);
     } catch (error) {
-      if (invalidPlan) return partial("自动验收方法与本轮目标不符，未要求重新修改候选。");
+      if (invalidPlan) return partial("自动验收计划未通过校验。" +
+        (error instanceof Error ? clean(error.message).slice(0, 280) : "") + "请在预览中核对。");
       invalidPlan = "上次计划不可执行。先修正测量方法，保留原操作、检查编号、行为目标和所有必检回归，不要为了测试修改产品。" +
         (error instanceof Error ? clean(error.message).slice(0, 280) : "");
       continue;

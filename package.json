@@ -10,6 +10,7 @@
     "setup": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/setup.mjs",
     "dev": "node scripts/config.mjs dev",
     "build": "next build",
+    "build:isolated": "node scripts/build-isolated.mjs",
     "start": "node scripts/config.mjs start",
     "config:check": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/config.mjs check",
     "test:config": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/test-config.mjs",

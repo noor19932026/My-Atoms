@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { chatJson, llmEnabled, llmModel } from "../llm";
+import { chatJson, hasChatFiles, llmEnabled, llmModel, traceStep } from "../llm";
 import { clean } from "../context/policy";
 import { limitRequest, needsService, offlineHint } from "../web/intent";
 import { discussion as game } from "../web/directions/game";
@@ -89,18 +89,40 @@ export function planningContext(input: DesignInput, decision?: z.infer<typeof di
 async function productManager(input: DesignInput): Promise<DesignResult> {
   const context = planningContext(input, await understand(input));
   const { replace, kind } = context;
-  async function request(correction?: string) {
+  async function request(correction?: string): Promise<z.infer<typeof responseSchema>> {
     input.beforeCall?.();
     const user = JSON.stringify({ ...context, correction }, (_, value) => typeof value === "string" ? clean(value) : value);
-    const instructions = [system, kind && guidance[kind]].filter(Boolean).join("\n");
+    const instructions = [system, kind && guidance[kind], hasChatFiles() &&
+      '图文中的可见要求写入 brief.features 和 design，保留明确指定的文字与配色。ready=true 时，assumptions（如界面默认状态）、outOfScope 和 acceptanceCriteria 三个数组各至少一项。无待确认问题时必须明确输出 "questions":[] 和 brief 内的 "openQuestions":[]，不可省略或写 null。'].filter(Boolean).join("\n");
     const raw = await chatJson({ system: instructions, user, stage: "PLAN" });
-    const parsed = responseSchema.parse(raw);
+    // Only one redundant empty list may be omitted. Never clear a question to make a plan ready.
+    if (hasChatFiles() && raw && typeof raw === "object" && "ready" in raw && raw.ready === true &&
+        "brief" in raw && raw.brief && typeof raw.brief === "object" && !("openQuestions" in raw)) {
+      const b = raw.brief as Record<string, unknown>;
+      const questions = (raw as Record<string, unknown>).questions;
+      if (Array.isArray(questions) && !questions.length && b.openQuestions == null) b.openQuestions = [];
+      else if (Array.isArray(b.openQuestions) && !b.openQuestions.length && questions == null)
+        Object.assign(raw, { questions: [] });
+    }
+    const result = responseSchema.safeParse(raw);
+    if (!result.success) {
+      if (!hasChatFiles()) throw result.error;
+      const field = result.error.issues[0].path.join(".");
+      traceStep("PLAN", "invalid_schema", { field });
+      if (correction) throw result.error;
+      return request("上一版 " + field + " 字段类型或长度不符合给定结构，请修正后完整输出。");
+    }
+    const parsed = result.data;
     for (const q of parsed.questions) q.question = singleChoiceText(q.question);
     parsed.brief.openQuestions = parsed.brief.openQuestions.map(singleChoiceText);
     return parsed;
   }
   function problem(result: z.infer<typeof responseSchema>) {
     const { brief, questions } = result;
+    if (hasChatFiles() && result.ready && (!brief.assumptions.length || !brief.outOfScope.length ||
+        !brief.acceptanceCriteria.length || !brief.features.length)) {
+      return "请补全默认假设、范围外事项、验收标准和功能清单，每组至少一项。不要将用户明确指定的要求当成假设。";
+    }
     if (!questions.length && !brief.openQuestions.length) return capabilityProblem(brief.kind, briefContent(brief));
   }
   let result = await request();

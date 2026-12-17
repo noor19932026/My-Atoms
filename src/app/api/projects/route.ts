@@ -1,4 +1,5 @@
 import { projectTurn } from "@/lib/usage";
+import { attached, readChatBody } from "@/lib/chat/attachments";
 import { author, allowedWrite, missing, sharedDemo } from "@/lib/session";
 import { NextRequest } from "next/server";
 import * as store from "@/lib/store";
@@ -23,7 +24,12 @@ export function POST(req: NextRequest) {
 
 async function createProject(req: NextRequest) {
   if (!allowedWrite(req)) return missing();
-  const body = await req.json().catch(() => ({}));
+  const body = await readChatBody(req);
+  if (body instanceof Response) return body;
+  return attached(body.attachments, () => createFromBody(body));
+}
+
+async function createFromBody(body: Record<string, unknown>) {
   const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
   const requestId = body?.requestId;
   if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(requestId)))

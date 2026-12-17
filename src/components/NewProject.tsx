@@ -9,20 +9,27 @@ import DiscussionHistory from "./design/DiscussionHistory";
 import { Icon } from "./StudioIcons";
 import { saveDraft } from "./studioState";
 import StudioDialog from "./StudioDialog";
+import { ChatFiles, useChatFiles } from "./ChatFiles";
 
 export default function NewProject({ prompt, update, modelName, planning, changeMode, clearSubmitted }: {
   prompt: string; update: (s: string) => void; modelName: string | null;
   planning: boolean; changeMode: (value: boolean) => void; clearSubmitted: (value: string) => void;
 }) {
   const router = useRouter();
+  const uploads = useChatFiles("home");
   const box = useRef<HTMLTextAreaElement>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [history, setHistory] = useState(false);
   const [discussing, setDiscussing] = useState(false);
   const creating = useRef(false);
-  const attempt = useRef<{ prompt: string; requestId: string } | null>(null);
-  const direct = useRef<{ prompt: string; requestId: string } | null>(null);
+  type Attempt = { prompt: string; requestId: string; files: string };
+  const attempt = useRef<Attempt | null>(null);
+  const direct = useRef<Attempt | null>(null);
+  function submission(old: Attempt | null, value: string) {
+    const files = uploads.active.key;
+    return old?.prompt === value && old.files === files ? old : { prompt: value, requestId: requestId(), files };
+  }
   const [plan, setPlan] = useState(false);
   const [audience, setAudience] = useState("");
   const [fields, setFields] = useState("");
@@ -41,15 +48,17 @@ export default function NewProject({ prompt, update, modelName, planning, change
   async function discuss(value: string) {
     setDiscussing(true);
     if (!planning) saveDraft("");
-    if (attempt.current?.prompt !== value) attempt.current = { prompt: value, requestId: requestId() };
-    const { session } = await designRequest<{ session: DesignSession }>(designRoot, attempt.current);
+    attempt.current = submission(attempt.current, value);
+    const { session } = await designRequest<{ session: DesignSession }>(designRoot, {
+      prompt: value, requestId: attempt.current.requestId, attachments: uploads.payload });
+    uploads.sent("design:" + session.id);
     clearSubmitted(value);
     openDiscussion(session.id);
   }
 
   async function create(retryDiscussion = false) {
     const value = prompt.trim();
-    if (value.length < 2 || value.length > 4000 || !modelName || loading || creating.current) return;
+    if (uploads.pending || value.length < 2 || value.length > 4000 || !modelName || loading || creating.current) return;
     creating.current = true;
     setLoading(true);
     setError("");
@@ -59,9 +68,10 @@ export default function NewProject({ prompt, update, modelName, planning, change
         return;
       }
       // A lost creation response may already have produced a project. Replay the original key.
-      if (direct.current?.prompt !== value) direct.current = { prompt: value, requestId: requestId() };
+      direct.current = submission(direct.current, value);
       const res = await fetch(appPath("/api/projects"), {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(direct.current),
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ prompt: value, requestId: direct.current.requestId, attachments: uploads.payload }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -75,6 +85,7 @@ export default function NewProject({ prompt, update, modelName, planning, change
       }
       if (!data.project?.slug) throw new Error("未能确认创建结果，请保留原需求并重试。");
       direct.current = null;
+      uploads.sent("project:" + data.project.slug);
       saveDraft("");
       router.push("/w/" + data.project.slug);
     } catch (e) {
@@ -103,7 +114,7 @@ export default function NewProject({ prompt, update, modelName, planning, change
       </div>
       <button className="plain-btn" onClick={() => setHistory(true)} disabled={loading}><Icon name="history" size={16}/>讨论历史</button>
     </div>
-    <div className="composer-box">
+    <div className="composer-box" {...uploads.handlers(loading)}>
       <textarea ref={box} value={prompt} disabled={loading} aria-label="应用需求"
         onChange={e => { update(e.target.value); setError(""); }}
         placeholder={planning ? "描述一个初步想法，我们一起明确功能、界面和验收方式…" : "描述你想做的游戏、网站、工具或数据应用…"}
@@ -113,11 +124,12 @@ export default function NewProject({ prompt, update, modelName, planning, change
             void create();
           }
         }}/>
+      <ChatFiles files={uploads} disabled={loading}/>
       <div className="composer-foot">
         <button className="plain-btn" onClick={() => setPlan(true)} disabled={loading}><Icon name="plan" size={16}/>整理需求</button>
         <div className="spacer"/>
         {prompt.length > 3500 && <small role="status">{prompt.length}/4000</small>}
-        <button className="btn btn-primary launch-btn" disabled={!modelName || loading || prompt.trim().length < 2 || prompt.length > 4000} onClick={() => void create()} title="Ctrl / ⌘ + Enter">
+        <button className="btn btn-primary launch-btn" disabled={uploads.pending || !modelName || loading || prompt.trim().length < 2 || prompt.length > 4000} onClick={() => void create()} title="Ctrl / ⌘ + Enter">
           {loading ? <><i className="spinner"/>{discussing ? "开始讨论中…" : "正在创建…"}</> : planning ? "开始讨论" : "开始生成 →"}
         </button>
       </div>

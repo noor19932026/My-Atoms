@@ -9,7 +9,7 @@ import { needsService, offlineHint, serviceHint } from "./intent";
 import { WebFailure, WebOutputError, needsMobileCheck, writeWeb } from "./model";
 import type { RepairRange } from "../debug/repair-scope";
 import { candidateCalculation, checkEditCandidate } from "../qa/service";
-import { behaviorIntent, changeClauses, cosmeticEdit } from "./change-intent";
+import { behaviorIntent, changeClauses, cosmeticEdit, ruleCopy } from "./change-intent";
 import { gameAudioIntent, gameEffects } from "./directions/game";
 import { gameAudioCalls } from "./game-audio";
 import type { WebContent, WebKind } from "./types";
@@ -108,14 +108,16 @@ export async function verifyCandidate(previous: WebContent, web: WebContent, pro
   verifyGameAudio(web, prompt, previous);
   const mobile = needsMobileCheck(prompt);
   const { required, enter, field, places } = behaviorIntent(prompt);
-  if (!required && !mobile) return web;
+  const explanation = ruleCopy(prompt);
+  if (!required && !mobile && !explanation) return web;
   const changed = !required || (previous.tsx !== web.tsx && logicTokens(previous.tsx) !== logicTokens(web.tsx));
   const kind = enter || places !== undefined
     ? candidateCalculation([previous.title, previous.summary, originalRequest].join("\n")) : undefined;
   const candidate = kind && changed ? { kind, enter, field, places } : undefined;
   const stackInputs = mobile && changeClauses(prompt).some(part =>
     /单列|一列|上下排|垂直排|纵向排/.test(part) && (kind || /输入框|控件/.test(part)));
-  const checks = mobile || candidate ? await checkEditCandidate(artifact, web, { mobile, candidate, stackInputs }) : null;
+  const checks = mobile || candidate || explanation
+    ? await checkEditCandidate(artifact, web, { mobile, candidate, stackInputs, explanation }) : null;
   const failed = checks?.filter(check => check.status === "failed") ?? [];
   const issues = failed.map(check => check.detail);
   if (!changed) issues.unshift("没有检测到对应的功能代码变更。请在组件中实际修改交互或计算结果的输出逻辑，不能只改样式和说明");
@@ -127,6 +129,7 @@ export async function verifyCandidate(previous: WebContent, web: WebContent, pro
   const passed = (id: string) => checks?.some(check => check.id === id && check.status === "passed");
   const pending = [];
   if (mobile && !passed("mobile")) pending.push("手机布局");
+  if (explanation && !passed("explanation")) pending.push("规则说明");
   if (required && !passed("behavior")) pending.push("功能修改");
   if (!pending.length) return web;
   // 检查条件不足时不转述可能声称已完成的模型摘要。

@@ -13,6 +13,7 @@ import { acquireBrowser } from "./browser";
 import type { BuildArtifact } from "../builder";
 
 const names = {
+  explanation: "核对页面规则说明",
   behavior: "核对修改后的计算行为",
   load: "应用加载", cue: "切换提词并返回", paper: "核对用纸量", add: "核对加法", split: "核对均摊金额", divide: "核对除法",
   examples: "方案示例独立复算", precision: "精度与舍入边界", invalid: "无效输入与纠正", reset: "重置状态",
@@ -140,6 +141,7 @@ function save(owner: string, pid: string, next: Report) {
 
 // 只把 Web 产物和受控的规则编号传入临时浏览器，不传用户会话或模型密钥。
 type CandidateChecks = {
+  explanation?: string;
   mobile: boolean;
   stackInputs?: boolean;
   candidate?: { kind: "add" | "divide" | "split"; enter: boolean; field?: 1 | 2; places?: number };
@@ -173,7 +175,7 @@ async function runBrowser(html: string, policy: string, checks: Check[], numeric
       } catch { reject(new Error("浏览器不可用")); }
     });
     child.stdin.end(JSON.stringify({ html, policy, numeric, checks: checks.map(c => c.id),
-      candidate: edit?.candidate, stackInputs: edit?.stackInputs }));
+      candidate: edit?.candidate, stackInputs: edit?.stackInputs, explanation: edit?.explanation }));
   }).finally(permit.release);
 }
 
@@ -185,6 +187,7 @@ export async function checkEditCandidate(artifact: BuildArtifact, web: { title: 
   // 先切换视口，再操作控件，让混合修改在目标宽度下接受同一轮真实浏览器检查。
   const ids: Rule[] = ["load"];
   if (edit.mobile) ids.push("mobile");
+  if (edit.explanation) ids.push("explanation");
   if (edit.candidate) ids.push("behavior");
   ids.push("runtime");
   const requested: Check[] = ids.map(id => ({ id, title: names[id], status: "pending" }));

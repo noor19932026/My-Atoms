@@ -38,9 +38,22 @@ for (const prefix of names.filter(n => n !== "LLM")) {
   assert.ok(request.headers.authorization === "Bearer " + key);
   assert.equal(request.url, example[prefix + "_BASE_URL"] + "/chat/completions");
   assert.equal(request.body.model, llmModel());
+  assert.equal(request.body.enable_thinking, prefix === "DASHSCOPE" ? false : undefined);
   assert.equal(request.redirect, "error");
 }
 console.log("PASS 配置模板不含真实密钥，服务名、模型、地址与密钥按组读取");
+
+process.env = { ...example, DASHSCOPE_API_KEY: key, LLM_WEB_GENERATE_ENABLE_THINKING: "1",
+  LLM_VISION_PROVIDER: "DASHSCOPE", LLM_VISION_MODEL: "qwen3.8-flash" };
+for (const stage of ["WEB_GENERATE", "WEB_EDIT", "VISION"]) {
+  const images = stage === "VISION" ? ["data:image/png;base64,iVBORw0KGgo="] : undefined;
+  await assert.rejects(chatText({ system: "", user: "", stage, images }, true), blocked);
+  assert.equal(request.body.enable_thinking, stage === "WEB_GENERATE");
+  assert.equal(request.body.response_format.type, "json_object");
+}
+process.env.DASHSCOPE_MODEL = "qwen-plus";
+await assert.rejects(chatText({ system: "", user: "" }), blocked);
+assert.equal(request.body.enable_thinking, undefined);
 
 const custom = { ...example, LLM_PROVIDER: "CUSTOM", LLM_BASE_URL: "http://127.0.0.1:8111/v1/",
   LLM_MODEL: "test/model-v2", LLM_API_KEY: key, LLM_TEMPERATURE: "0", LLM_MAX_TOKENS: "901",
@@ -60,6 +73,7 @@ assert.equal(llmModel(), "team-model");
 console.log("PASS 自定义与新增配置组、全局及阶段参数，配置检查未发出网络请求");
 
 for (const overrides of [
+  { LLM_ENABLE_THINKING: "yes" }, { LLM_REPAIR_ENABLE_THINKING: "2" },
   { LLM_PROVIDER: "absent" }, { LLM_PROVIDER: "NEXT_PUBLIC_TEST" },
   { LLM_PROVIDER: "NEXT_PUBLIC", NEXT_PUBLIC_MODEL: "invalid", NEXT_PUBLIC_BASE_URL: custom.LLM_BASE_URL, NEXT_PUBLIC_API_KEY: key },
   { LLM_API_KEY: "", [example.LLM_PROVIDER + "_API_KEY"]: key },

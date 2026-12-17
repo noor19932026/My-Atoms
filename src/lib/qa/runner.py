@@ -7,12 +7,13 @@ from playwright.sync_api import Error, TimeoutError, sync_playwright
 
 URL = "https://acceptance.invalid/"
 # CSS transforms can leave both card faces in innerText. Require painted, hit-testable text.
-VISIBLE = """root => {
+VISIBLE = """(root, includeRules = false) => {
   const texts = [], walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let n, count = 0;
   while ((n = walk.nextNode()) && ++count < 3000) {
     const el = n.parentElement, text = n.textContent.trim();
-    if (!text || el.closest('button,[role=button],header,footer,nav,script,style,svg')) continue;
+    if (!text || el.closest('button,[role=button],nav,script,style,svg')) continue;
+    if (!includeRules && el.closest('header,footer')) continue;
     if (!el.checkVisibility({opacityProperty:true,visibilityProperty:true})) continue;
     const style = getComputedStyle(el);
     if (style.color === 'rgba(0, 0, 0, 0)' || parseFloat(style.fontSize) < 6) continue;
@@ -228,6 +229,13 @@ def run(browser, data):
                 checks[key] = switch(page, root, key == "flip")
             elif key == "paper":
                 checks[key] = compute_paper(page, root)
+            elif key == "explanation":
+                expected = data["explanation"]
+                text = re.sub(r"\s+", "", "".join(root.evaluate(VISIBLE, True)))
+                if re.search(r"(?<![\d.])" + re.escape(expected), text):
+                    checks[key] = result("passed", "页面文字含新规则数值及单位")
+                else:
+                    checks[key] = result("failed", f"请在页面常显说明中写清含 {expected} 的新规则，不要仅修改占位符或示例")
             elif key == "behavior":
                 from candidate import run_candidate
                 checks[key] = run_candidate(page, root, data.get("candidate"))

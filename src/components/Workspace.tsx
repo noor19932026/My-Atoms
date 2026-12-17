@@ -1,4 +1,5 @@
 "use client";
+import { ChatFiles, useChatFiles } from "./ChatFiles";
 
 import { appPath } from "@/lib/app-path";
 import Link from "next/link";
@@ -150,6 +151,7 @@ export default function Workspace(props: {
     questions.length ? "请先回答对话中的问题，再从当前草稿发起修复。" :
     running ? "请等待当前任务结束后重新预览。" : undefined;
   const projectUrl = appPath("/api/projects/" + project.id);
+  const uploads = useChatFiles("project:" + project.slug);
   const outbox = useOutbox(projectUrl, viewer);
   const liveIndex = versions.findIndex(v => v.id === project.publishedVersionId);
   const versionNumber = (id: string) => versions.length - versions.findIndex(v => v.id === id);
@@ -258,7 +260,8 @@ export default function Workspace(props: {
   }
   const askingDiagnosis = !!debug.job?.diagnosis && debug.job.baseVersionId === project.draftVersionId &&
     draft.message === diagnosisQuestion && debugMode === "auto" && !manual;
-  const canSend = (props.modelEnabled || askingDiagnosis) && !locked && !!draft.message && draft.message.length <= 4000 &&
+  const canSend = !uploads.pending && !(uploads.payload && debugMode !== "auto") &&
+    (props.modelEnabled || askingDiagnosis) && !locked && !!draft.message && draft.message.length <= 4000 &&
     !(debugMode !== "auto" && proposal) && !referenceChanged;
   const debugMismatch = !!proposal?.debugJobId && (debug.job?.id !== proposal.debugJobId ||
     debug.job.status !== "pending_confirmation" || debug.job.proposalId !== proposal.id ||
@@ -577,7 +580,7 @@ export default function Workspace(props: {
       ...(!discussing && !questions.length && baseVersionId && view?.kind !== "history" &&
         { baseVersionId, debug: true }) };
     // A changed view, attachment or adoption choice is a different submission, even with identical text.
-    const key = JSON.stringify(body);
+    const key = JSON.stringify([body, partial ? "" : uploads.active.key]);
     if (!explicit && submission.current?.key !== key) submission.current = { key, id: requestId() };
     const ticket = !explicit && submission.current && baseVersionId ? work.start(submission.current.id) : undefined;
     setBusy(true);
@@ -596,7 +599,8 @@ export default function Workspace(props: {
       if (explicit || (!partial && askingDiagnosis)) await sendPreviewEvidence();
       const data = await post(projectUrl + (explicit ? "/debug" : "/runs"),
         explicit ? { prompt, ...command } :
-          { ...body, requestId: submission.current?.id }, undefined, ticket);
+          { ...body, attachments: partial ? undefined : uploads.payload, requestId: submission.current?.id }, undefined, ticket);
+      if (!partial && !explicit && data && !data.partial) uploads.sent();
       outbox.clear(sentId);
       if (ticket && !ticket.current) return;
       if (ticket && data.partial) {
@@ -929,7 +933,10 @@ export default function Workspace(props: {
                 {moduleName && <button className="chip" disabled={locked} onClick={() => suggest("给" + moduleName + "加一个来源字段")}>添加字段</button>}
                 <button className="chip" disabled={locked} onClick={() => suggest("把主题色换成绿色")}>修改主题色</button>
             </div>}
-            <div className="chat-box">
+            <div className="chat-box" {...uploads.handlers(locked || debugMode !== "auto")}>
+              {(debugMode === "auto" || uploads.payload) && <ChatFiles files={uploads} disabled={locked}
+                preview={project.draftVersionId && !reference && !proposal ? { url: projectUrl + "/visual", versionId: project.draftVersionId } : undefined}/>}
+              {debugMode !== "auto" && uploads.payload && <small>请切回自动处理后发送附件。</small>}
               {reference && <small className="discussion-mode" role="status" data-message-reference={reference.kind}>
                 {referenceChanged ? "引用对象或对话状态已变化。请移除后重新选择。" :
                   reference.kind === "history" ? "只读引用历史版本 V" + reference.number + "，不修改草稿。" :

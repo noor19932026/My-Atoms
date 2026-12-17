@@ -28,9 +28,9 @@ function Details({ title, items, checks }: { title: string; items: string[]; che
   </section>;
 }
 
-export default function BriefPanel({ session, locked, hasDraft, editing, confirm, planning, confirming, loading,
+export default function BriefPanel({ session, locked, hasDraft, attachmentCount, editing, confirm, planning, confirming, loading,
   available, current, mustResend }: {
-  session: DesignSession; locked: boolean; hasDraft: boolean; editing: () => void;
+  session: DesignSession; locked: boolean; hasDraft: boolean; attachmentCount: number; editing: () => void;
   confirm: () => void; planning: () => void; confirming: boolean; loading: boolean;
   available: boolean; current: boolean; mustResend: boolean;
 }) {
@@ -93,7 +93,8 @@ export default function BriefPanel({ session, locked, hasDraft, editing, confirm
         <small>{status === "cancelled" ? "讨论已取消，记录仅供查看。" : "方案已交给工作台，后续可在项目中继续修改。"}</small>
         {session.project && <a className="btn btn-primary" href={appPath("/w/" + session.project.slug)}>打开项目 <Icon name="arrow" size={15}/></a>}
       </> : ready ? <>
-        <p>{hasDraft ? "有未发送的补充内容，请先发送或清空。" : "确认后将创建项目并开始首次生成。"}</p>
+        <p>{hasDraft ? "有未发送的补充内容，请先发送或清空。" : attachmentCount
+          ? "确认后将连同 " + attachmentCount + " 个已选附件一起发送给开发模型。" : "确认后将创建项目并开始首次生成。"}</p>
         <div>
           <button className="btn" onClick={editing} disabled={locked}>继续调整</button>
           <button className="btn btn-primary" onClick={confirm} disabled={locked || hasDraft}>

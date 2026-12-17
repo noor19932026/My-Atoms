@@ -2,17 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useChatFiles } from "../ChatFiles";
 import { activeRevision, currentDiscussion, designRequest, DesignError, discussionUrl, rememberDiscussion,
   requestId, type Discussion } from "./client";
 
 type Action = "messages" | "plan" | "cancel" | "confirm";
-type Command = { action: Action; message?: string; expectedRevision: number; requestId: string };
+type Command = { action: Action; message?: string; expectedRevision: number; requestId: string; filesKey: string };
 type Result = { session: Discussion; project?: Discussion["project"] };
 type Issue = { text: string; reload?: boolean; command?: Command };
 
 export function useDiscussion(modelEnabled: boolean) {
   const router = useRouter();
   const [session, setSession] = useState<Discussion>();
+  const uploads = useChatFiles("design:" + (session?.id ?? ""), true);
   const [failedAction, setFailedAction] = useState<"messages" | "plan">();
   const [busy, setBusy] = useState<Action | "load" | "opening" | null>("load");
   const [issue, setIssue] = useState<Issue>();
@@ -80,7 +82,8 @@ export function useDiscussion(modelEnabled: boolean) {
 
   async function run(command: Command) {
     if (!session || active.current || session.status === "cancelled" || session.status === "handed_off") return;
-    const { action, ...body } = command;
+    const { action, filesKey, ...body } = command;
+    if (action !== "cancel" && (uploads.pending || filesKey !== uploads.active.key)) return;
     if (action !== "cancel" && !modelEnabled) return;
     if (action === "confirm" && (session.status !== "pending_confirmation" || !activeRevision(session)
       || failedAction || reply.trim())) return;
@@ -93,9 +96,11 @@ export function useDiscussion(modelEnabled: boolean) {
     const path = discussionUrl(session.id);
     let navigating = false;
     try {
-      const result = await designRequest<Result>(path + "/" + action, body, controller.signal);
+      const result = await designRequest<Result>(path + "/" + action,
+        { ...body, attachments: action === "cancel" ? undefined : uploads.payload }, controller.signal);
       if (controller.signal.aborted) return;
       setSession(result.session);
+      if (action === "messages" || action === "plan") uploads.sent(undefined, true);
       setFailedAction(undefined);
       if (action === "messages" || action === "cancel") setReply(result.session.pendingMessage ?? "");
       if (action === "confirm") {
@@ -105,6 +110,7 @@ export function useDiscussion(modelEnabled: boolean) {
           return;
         }
         navigating = true;
+        uploads.sent("project:" + project.slug);
         rememberDiscussion("");
         setBusy("opening");
         router.replace("/w/" + encodeURIComponent(project.slug));
@@ -156,16 +162,20 @@ export function useDiscussion(modelEnabled: boolean) {
     if (action === "messages" && (!message || message.length > 4000)) return;
     const last = issue?.command;
     // Retrying the same operation has the same identity, including after a lost response.
-    if (last && last.action === action && last.message === message && last.expectedRevision === session.revision) {
+    const filesKey = uploads.active.key;
+    if (last && last.filesKey === filesKey && last.action === action && last.message === message && last.expectedRevision === session.revision) {
       void run(last);
       return;
     }
-    void run({ action, expectedRevision: session.revision, requestId: requestId(), ...(message ? { message } : {}) });
+    void run({ action, filesKey, expectedRevision: session.revision, requestId: requestId(), ...(message ? { message } : {}) });
   }
 
   function retry() {
     if (issue?.reload) void load(currentDiscussion());
-    else if (issue?.command) void run(issue.command);
+    else if (issue?.command) {
+      if (issue.command.filesKey === uploads.active.key) void run(issue.command);
+      else submit(issue.command.action, issue.command.message);
+    }
   }
 
   function updateReply(text: string) {
@@ -173,5 +183,5 @@ export function useDiscussion(modelEnabled: boolean) {
     setReply(text);
   }
 
-  return { session, busy, issue, reply, setReply: updateReply, sending, open, leave, submit, retry, waitingForAnswer, failedAction };
+  return { uploads, session, busy, issue, reply, setReply: updateReply, sending, open, leave, submit, retry, waitingForAnswer, failedAction };
 }

@@ -23,6 +23,14 @@ export function mobileIntent(prompt: string): boolean {
   });
 }
 
+// 只处理同时明确要求更新页面说明、且只有一个同单位数值变更的指令。
+export function ruleCopy(prompt: string) {
+  const parts = changeClauses(prompt);
+  if (!parts.some(p => /(?:同步|更新|修改|补充|添加|显示|写明|标明)(?:更新|修改)?(?:页面|规则|计算规则)?(?:说明|提示文案|规则说明)/.test(p))) return;
+  const values = parts.flatMap(p => [...p.matchAll(/\d+(?:\.\d+)?(页|分钟|秒|小时|次|张|元|天|份|个|人|%)(?:改为|改成|调整为|变为)[\u4e00-\u9fff]{0,8}(\d+(?:\.\d+)?)\1/g)]);
+  if (values.length === 1) return values[0][2] + values[0][1];
+}
+
 function decimalPlaces(part: string) {
   if (/最多|至少|至多|不超过|最少|允许|输入限制/.test(part)) return;
   const value = /(?:保留|固定|显示|精确|格式化|改为|改成|输出|四舍五入)(?:显示|保留|为|到|成|至)*([零一二两三四五六七八九十]|\d{1,2})位小数/.exec(part)
