@@ -37,6 +37,10 @@ with sync_playwright() as pw:
     back.click()
     field.fill("secret-value")
     button(frame, "开放时间").click()
+    frame.locator("main").evaluate("""el => {
+        el.style.minHeight = '150vh';
+        window.scrollTo(0, 30);
+    }""")
     button(page, "视觉检查").click()
     button(page, "在当前预览中点选弹窗或页面元素").click()
     expect(button(page, "退出点选")).to_be_visible()
@@ -55,12 +59,17 @@ with sync_playwright() as pw:
     assert res.ok, res.text()
     body = res.request.post_data_json
     assert "secret-value" not in res.request.post_data and "关闭时间表" not in res.request.post_data
+    assert any(n["y"] == -30 for n in body["nodes"])
     assert body["nodes"][-1]["tag"] == "button" and body["nodes"][-2]["dialog"] and body["trail"]
     assert "弹窗内的按钮" in res.json()["scope"]
     expect(page.get_by_text("弹窗内的按钮", exact=False).first).to_be_visible()
     expect(field).to_have_value("secret-value")
     assert page.request.post(api + "/visual", data={**body, "versionId": "old"}).status == 409
     assert page.request.post(api + "/visual", data={**body, "text": "forged"}).status == 400
+    for patch in [{"width": -1}, {"height": -1}, {"x": -100001}, {"y": -100001},
+                  {"x": -body["nodes"][-1]["width"]}, {"y": body["height"]}]:
+        changed = [*body["nodes"][:-1], {**body["nodes"][-1], **patch}]
+        assert page.request.post(api + "/visual", data={**body, "nodes": changed}).status == 400
     close.click()
     expect(close).to_have_count(0)
     print("PASS 页面切换、Esc、弹窗、层级、引用、恢复交互、隐私与版本校验", flush=True)
@@ -87,6 +96,14 @@ with sync_playwright() as pw:
         page.set_viewport_size({"width": 390, "height": 844})
         button(page, "手机").click()
         button(frame, "开放时间").click()
+        frame.locator("main").evaluate("""el => {
+            el.style.minHeight = '150vh';
+            el.style.width = '150vw';
+            el.querySelector('section').style.width = '200px';
+            window.scrollTo(20, 30);
+        }""")
+        origin = frame.locator("main").evaluate("el => [el.getBoundingClientRect().x, el.getBoundingClientRect().y]")
+        assert origin == [-20, -30], origin
         button(page, "点选元素").click()
         close.click()
         expect(level).to_be_visible()
@@ -96,6 +113,8 @@ with sync_playwright() as pw:
         frame.locator("section p").click()
         with page.expect_response(lambda r: r.url == api + "/visual") as mobile:
             button(page, "引用到对话").click()
+        positions = [(n["x"], n["y"]) for n in mobile.value.request.post_data_json["nodes"]]
+        assert (-20, -30) in positions, positions
         assert mobile.value.json()["context"]["viewport"] == "mobile"
-        print("PASS 手机视口、目标移除后拒绝过期节点并可重选")
+        print("PASS 手机横纵滚动、目标移除后拒绝过期节点并可重选")
     browser.close()

@@ -74,7 +74,10 @@ export default function LivePicker({ frame, mobile, options }: {
       }
       if (data.type === "atoms:live:selected" && !reading) {
         const path = livePath.safeParse(data.nodes);
-        if (!path.success || !Number.isInteger(data.index) || !path.data[data.index]) return;
+        if (!path.success || !Number.isInteger(data.index) || !path.data[data.index]) {
+          setNodes([]);
+          return fail("无法读取此元素，请重新点选。");
+        }
         setError("");
         setNodes(path.data);
         setIndex(data.index);
