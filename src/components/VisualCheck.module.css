@@ -1,4 +1,10 @@
-:global(.studio-dialog):has(.panel) { width: min(1150px, 96vw); }
+.compare {padding:20px;display:grid;gap:14px;overflow-wrap:anywhere}
+.compare p,.pair figure {margin:0}
+.pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.pair figcaption {font-weight:600;margin-bottom:6px}
+.pair img {display:block;max-width:100%;max-height:55vh;border:1px solid var(--line);margin:auto}
+@media(max-width:640px){.pair {grid-template-columns:1fr}}
+:global(.studio-dialog):has(.compare),:global(.studio-dialog):has(.panel) { width: min(1150px, 96vw); }
 .panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(310px, 34%, 380px);
@@ -9,6 +15,9 @@
   overflow-wrap: anywhere;
   font-size: 13px;
 }
+.path { display:flex; flex-wrap:wrap; align-items:center; gap:6px; max-height:110px; overflow:auto; }
+.path button { background:var(--panel-2); color:var(--text); padding:5px 9px; border-radius:6px; font-size:12px; }
+.path button:hover,.path button[aria-pressed=true] { background:var(--accent-soft);color:var(--accent); }
 .canvas, .controls, .advice { display: grid; grid-template-columns: minmax(0,1fr); gap: 11px; }
 .panel small { font-size: 12px; line-height: 1.6; }
 .board {

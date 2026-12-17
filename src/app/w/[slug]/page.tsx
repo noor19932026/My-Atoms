@@ -6,7 +6,7 @@ import { conversation } from "@/lib/dialogue";
 import Workspace from "@/components/Workspace";
 import * as store from "@/lib/store";
 import { accessProject, editorAccess } from "@/lib/session";
-import { llmEnabled } from "@/lib/llm";
+import { llmEnabled, visionStatus } from "@/lib/llm";
 
 export const dynamic = "force-dynamic";
 
@@ -54,6 +54,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
       capabilities={capabilities}
       initialDiagnostics={capabilities.diagnostics ? store.diagnostics(project.id) : []}
       modelEnabled={llmEnabled()}
+      visionEnabled={visionStatus().enabled}
       readOnlyAgent={access !== "viewer" && readOnlyAgent}
       allowReproduction={readOnlyAgent && process.env.ATOMS_DISABLE_DEBUG !== "1" && llmEnabled("TASK")}
       initialEvents={events}

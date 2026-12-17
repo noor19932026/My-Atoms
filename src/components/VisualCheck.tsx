@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { ancestors, atPoint, regionTargets, type NodeBox } from "../lib/visual-target";
 import type { VisualContext } from "@/lib/agents/visual";
 import type { VisualReport } from "@/lib/visual";
 import StudioDialog from "./StudioDialog";
@@ -9,7 +10,7 @@ import { CopyMessage } from "./MessageFooter";
 import styles from "./VisualCheck.module.css";
 
 type Box = { x: number; y: number; width: number; height: number };
-type ElementBox = Box & { ref: string; tag: string; depth?: number };
+type ElementBox = NodeBox & { sourceLine?: number };
 type Shot = { versionId: string; captureId: string; width: number; height: number; image: string; elements: ElementBox[]; vision: boolean };
 export type VisualAttachment = { scope: string; context: VisualContext };
 type Advice = VisualReport & { visualContext?: VisualContext };
@@ -38,6 +39,10 @@ function SelectionArea({ shot, selection, select, disabled }: {
   const [outline, setOutline] = useState<Box>();
   const [hint, setHint] = useState("");
   const active = outline ?? selection;
+  const element=selection && "ref" in selection ? selection : undefined;
+  const region=selection && !element ? regionTargets(shot.elements,selection) : undefined;
+  const choices=element ? ancestors(shot.elements,element) : region?.choices ?? [];
+  const suggested=region?.exact ?? region?.common;
   function point(event: PointerEvent) {
     const rect = event.currentTarget.getBoundingClientRect();
     return {
@@ -46,10 +51,13 @@ function SelectionArea({ shot, selection, select, disabled }: {
     };
   }
   function hit({ x, y }: Point) {
-    return shot.elements.filter(e => x >= e.x && x < e.x + e.width && y >= e.y && y < e.y + e.height)
-      .sort((a, b) => a.width * a.height - b.width * b.height || (b.depth ?? 0) - (a.depth ?? 0))[0];
+    const hits=atPoint(shot.elements,x,y);
+    const first=hits[0];
+    if (!first || first.tag==="root") return;
+    // A label or icon inside a button should select its interactive parent by default.
+    return ancestors(shot.elements,first).findLast(e=>["button","a","label"].includes(e.tag)) ?? first;
   }
-  function region(start: Point, end: Point) {
+  function rectangle(start: Point, end: Point) {
     return { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
       width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y) };
   }
@@ -68,7 +76,7 @@ function SelectionArea({ shot, selection, select, disabled }: {
         }}
         onPointerMove={event => {
           if (disabled) return;
-          if (drag.current?.id === event.pointerId) setOutline(region(drag.current.start, point(event)));
+          if (drag.current?.id === event.pointerId) setOutline(rectangle(drag.current.start, point(event)));
           else if (!drag.current && event.pointerType === "mouse" && !selection) setOutline(hit(point(event)));
         }}
         onPointerLeave={() => { if (!drag.current) setOutline(undefined); }}
@@ -76,11 +84,11 @@ function SelectionArea({ shot, selection, select, disabled }: {
         onPointerUp={event => {
           if (disabled || drag.current?.id !== event.pointerId) return;
           const end = point(event);
-          const box = region(drag.current.start, end);
-          const target = box.width >= 4 && box.height >= 4 ? box : hit(end);
+          const box = rectangle(drag.current.start, end);
+          const target = box.width >= 4 && box.height >= 4 ? box : hit(end) ??
+            {x:Math.max(0,end.x-20),y:Math.max(0,end.y-20),width:Math.min(40,shot.width-Math.max(0,end.x-20)),height:Math.min(40,shot.height-Math.max(0,end.y-20))};
           clear();
           select(target);
-          if (!target) setHint("此处没有可定位的元素，可拖动框选范围。");
         }}>
         <img src={shot.image} draggable={false} alt="草稿首屏截图"/>
         {active && <i style={{ left: active.x / shot.width * 100 + "%", top: active.y / shot.height * 100 + "%",
@@ -97,7 +105,15 @@ function SelectionArea({ shot, selection, select, disabled }: {
       <button className="plain-btn" disabled={disabled || !selection}
         onClick={() => { setHint(""); select(); }}>清除选区</button>
     </div>
-    <small role="status">{hint || (selection ? describe(selection) : "点选一个元素，或按住拖动框选区域。")}</small>
+    {selection && <div className={styles.path}>
+      <small>{element?"元素层级":"截图区域 · 包含 "+(region?.group.length??0)+" 个对象"}</small>
+      {suggested && <button type="button" disabled={disabled} onClick={()=>select(suggested)}>
+        {region?.exact?"选中匹配元素":"选择共同容器"}</button>}
+      {choices.map((e,i)=><button type="button" key={e.ref} disabled={disabled} aria-pressed={element?.ref===e.ref}
+        title={describe(e)} onClick={()=>select(e)}>{labels.get(e.tag)??e.tag} {element?"":i+1}
+        {e.sourceLine?" · L"+e.sourceLine:""}</button>)}
+    </div>}
+    <small role="status">{hint || (!shot.elements.length && !selection ? "当前只有截图，可拖动框选需要调整的位置。" : "") || (selection ? describe(selection) : "点选一个元素，或按住拖动框选区域。")}</small>
   </>;
 }
 
@@ -108,8 +124,9 @@ async function responseBody(response: Response) {
   return result;
 }
 
-export default function VisualCheck({ projectUrl, versionId, version, original, disabled, close, insert }: {
+export default function VisualCheck({ projectUrl, versionId, version, original, disabled, close, insert, modify }: {
   projectUrl: string; versionId: string; version: number; original: string; disabled?: string;
+  modify?: (text:string, attachment:VisualAttachment)=>void;
   close: () => void; insert: (text: string, attachment: VisualAttachment) => void;
 }) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
@@ -117,6 +134,7 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
   const [selection, setSelection] = useState<Selection>();
   const [reload, setReload] = useState(0);
   const [image, setImage] = useState("");
+  const [layoutOnly, setLayoutOnly] = useState(false);
   const [reading, setReading] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [result, setResult] = useState<Advice>();
@@ -184,7 +202,7 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
     reader.readAsDataURL(upload);
   }
 
-  async function analyze() {
+  async function analyze(direct=false) {
     if (!shot || expired || waiting || request.current || question.length > 4000) return;
     const controller = new AbortController();
     request.current = controller;
@@ -197,14 +215,18 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
       const response = await fetch(url, { method: "POST", signal: controller.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ versionId, captureId: shot.captureId, viewport, ...target,
-          ...(shot.vision && { imageConsent: true }), ...(image && shot.vision && { image }), prompt: question }),
+          ...(shot.vision && (layoutOnly ? {layoutOnly:true} : { imageConsent: true })), ...(image && shot.vision && { image }), prompt: question }),
       });
       if (response.status === 409) setExpired(true);
       const data = await responseBody(response);
       if (!["vision", "layout"].includes(data.source) || typeof data.text !== "string" || !data.text.trim()) {
         throw new Error("没有获得可用的分析，请稍后重试。");
       }
-      if (!controller.signal.aborted) setResult(data);
+      if (!controller.signal.aborted) {
+        setResult(data);
+        if (direct && modify && !disabled && data.visualContext?.versionId===versionId)
+          modify(question,{scope,context:{...data.visualContext,adoption:"reference"}});
+      }
     } catch (reason) {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "分析失败，请重试。");
     } finally {
@@ -238,7 +260,11 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
           placeholder="例如，标题太拥挤，希望更有层次。留空可检查整体布局。"
           onChange={e => { setPrompt(e.target.value); setResult(undefined); }}/>
         {question.length > 4000 && <small role="alert">原文和补充要求合计超过 4000 字，请精简后再分析。</small>}
-        {shot?.vision && <>
+        {shot?.vision && <label>
+          <input type="checkbox" checked={layoutOnly} disabled={waiting || !!image}
+            onChange={e=>{setLayoutOnly(e.target.checked);setResult(undefined);}}/> 仅使用页面结构与测量，不发送图片
+        </label>}
+        {shot?.vision && !layoutOnly && <>
           <input hidden ref={file} type="file" aria-label="添加参考截图" accept="image/png,image/jpeg" disabled={waiting}
             onChange={e => { attach(e.target.files?.[0]); e.target.value = ""; }}/>
           <div className={styles.choices}>
@@ -249,12 +275,18 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
               setImage(""); setResult(undefined); setError("");
             }}>移除</button> : <small>PNG / JPEG，≤ 2 MiB</small>}
           </div>
-          <small>点击分析后，完整首屏、参考图和文字会发送给配置的视觉模型。截图包含敏感信息时请勿发送。</small>
+          <small>分析或修改时会向视觉模型发送首屏、选区特写、参考图和文字。截图包含敏感信息时请勿发送。</small>
         </>}
         {shot && !shot.vision && <small>未配置视觉模型。可点选或框选首屏检查位置与尺寸，暂不支持上传参考图或判断配色风格。</small>}
         {(expired || error) && <p role="alert">{expired ? "截图已过期或草稿已变化，请重新截图。" : error}</p>}
         <button className="btn btn-primary" disabled={!shot || expired || waiting || question.length > 4000} onClick={() => void analyze()}>
           {busy ? <><i className="spinner"/>正在分析…</> : "分析"}</button>
+        {modify && <button className="btn" disabled={!!disabled || !shot || expired || waiting || ![original,prompt].some(s=>s.trim()) || question.length>4000}
+          onClick={()=>{
+            if (canAttach) modify(question,{scope,context:{...reference,adoption:adoptAll?"all":"reference"}});
+            else void analyze(true);
+          }}>直接修改</button>}
+        {modify && <small>“分析”只查看建议。“直接修改”按你的文字提交，生成的候选仍需确认。</small>}
         {result && <div className={styles.advice} role="status">
           <div className={styles.choices}>
             <strong>{result.source === "vision" ? "视觉建议" : "布局检查"}{result.model && " · " + result.model}</strong>

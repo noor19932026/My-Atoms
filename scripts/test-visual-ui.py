@@ -52,6 +52,10 @@ def check(browser, bundle, png, jpeg, width, vision, model=True):
             handler.fulfill(content_type="text/html", body='<script>parent.postMessage({type:"atoms:ready"},"*")</script>')
         elif url.path == project:
             handler.fulfill(json=state)
+        elif url.path == project + "/acceptance" and req.method == "GET":
+            handler.fulfill(json={"report": None})
+        elif url.path == project + "/progress" and req.method == "GET":
+            handler.fulfill(status=204)
         elif url.path == project + "/debug":
             handler.fulfill(json={"debugJob": None})
         elif url.path == project + "/activity":

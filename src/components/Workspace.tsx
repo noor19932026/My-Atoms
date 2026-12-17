@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import CodePane from "./CodePane";
 import PreviewPane from "./PreviewPane";
+import VisualCompare from "./VisualCompare";
 import VisualCheck, { type VisualAttachment } from "./VisualCheck";
 import RuntimeService from "./RuntimeService";
 import ProjectMemory from "./agent/ProjectMemory";
@@ -58,6 +59,7 @@ export default function Workspace(props: {
   initialVersions: VersionLite[];
   initialRun: Run | null;
   initialRuns: Run[];
+  visionEnabled?: boolean;
   initialHistory: ChatLine[];
   pendingMessage?: string;
   initialProposal: Proposal | null;
@@ -566,17 +568,19 @@ export default function Workspace(props: {
     finally { setBusy(false); }
   }
 
-  async function send(partial?: PartialResult) {
-    if (posting.current || (partial ? !canRebuild || partial !== work.partial || !partial.keep.length : !canSend)) return;
+  async function send(partial?: PartialResult, direct?: { text:string; attachment:VisualAttachment }) {
+    if (posting.current || (direct ? locked || !!proposal || manual || !!questions.length || !props.modelEnabled ||
+        direct.attachment.context.versionId!==project.draftVersionId || !!uploads.payload || !direct.text.trim() || direct.text.length>4000 :
+        partial ? !canRebuild || partial !== work.partial || !partial.keep.length : !canSend)) return;
     posting.current = true;
-    const prompt = partial ? partial.keep.join("\n") : draft.message;
+    const prompt = direct?.text ?? (partial ? partial.keep.join("\n") : draft.message);
     const explicit = !partial && debugMode !== "auto";
     const options = answering ? { replyTo: turn?.exchangeId } : { discuss: discussing };
     const baseVersionId = project.draftVersionId;
-    const view = reference?.kind === "history" ? { kind: "history", ref: reference.ref } :
+    const view = !direct && reference?.kind === "history" ? { kind: "history", ref: reference.ref } :
       proposal ? { kind: "candidate", ref: proposal.id } :
         baseVersionId ? { kind: "draft", ref: baseVersionId } : undefined;
-    const body = partial ? { prompt, baseVersionId, partialRef: partial.ref } : { prompt, ...options, view, visualContext,
+    const body = partial ? { prompt, baseVersionId, partialRef: partial.ref } : { prompt, ...options, view, visualContext:direct?.attachment.context ?? visualContext,
       ...(!discussing && !questions.length && baseVersionId && view?.kind !== "history" &&
         { baseVersionId, debug: true }) };
     // A changed view, attachment or adoption choice is a different submission, even with identical text.
@@ -613,7 +617,7 @@ export default function Workspace(props: {
       if (!data.proposal && !data.exchange && !data.protection && !data.run && !data.debugJob) throw new Error("未收到处理结果");
       debug.accepted(data.debugJob);
       submission.current = undefined;
-      if (visualContext && !partial) setReference(undefined);
+      if ((direct || visualContext) && !partial) setReference(undefined);
       setMode("auto");
       setIssueId(undefined);
       accepted = true;
@@ -638,7 +642,7 @@ export default function Workspace(props: {
       if (error instanceof RejectedMessage) outbox.clear(sentId);
       else if (!accepted) void outbox.reconcile(sentId);
       if (!explicit && error instanceof RejectedMessage && error.code !== "in_progress") submission.current = undefined;
-      if (!accepted && !manual && !partial) setInput(previous => previous || input);
+      if (!accepted && !manual && !partial) setInput(previous => previous || direct?.text || input);
       if (explicit && error instanceof RejectedMessage) debug.accepted();
       setMessageError(messageIssue(error, accepted, !!project.draftVersionId));
       void refresh().catch(() => setDisconnected(true));
@@ -874,6 +878,9 @@ export default function Workspace(props: {
                   inputRef.current?.focus();
                   setToast(web ? "将基于待确认方案继续修改。想从当前草稿开始，请先取消方案。" : "编辑后发送，新方案会替换当前方案");
                 }} />}
+              {!viewer && proposal && !responding && project.draftVersionId && props.visionEnabled &&
+                <VisualCompare key={"compare:"+proposal.id} url={projectUrl} versionId={project.draftVersionId}
+                  proposalId={proposal.id} disabled={locked || !!debugMismatch}/>}
               {dataApp && protection?.pending && !protecting && <ProtectionCard pending={protection.pending}
                 disabled={locked} hasProposal={!!proposal} change={action => void changeProtection(action)}/>}
               {release && <section className="web-release" role="status">
@@ -1051,6 +1058,12 @@ export default function Workspace(props: {
         disabled={!props.modelEnabled ? "开发模型未配置。可以查看和复制检查结果。" :
           locked ? "请等待当前任务结束。" : proposal || questions.length ? "请先处理待确认方案或问题。" :
             manual ? "当前模式仅供查看。如需引用，请先切回自动处理。" : undefined}
+        modify={uploads.payload ? undefined : (text,attachment)=>{
+          setVisual(undefined);
+          setReference({kind:"visual",attachment});
+          if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
+          void send(undefined,{text,attachment});
+        }}
         close={() => setVisual(undefined)} insert={(text, attachment) => {
           setVisual(undefined);
           setFocus(false);

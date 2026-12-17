@@ -35,9 +35,10 @@ try {
   }
   const safe = { ...process.env, ATOMS_BASE_URL:base };
   for(const k of Object.keys(safe)) if (k.endsWith("_API_KEY")||k.startsWith("ATOMS_SSH_")) delete safe[k];
-  const run=spawn(pythonExecutable(),["-X","utf8","scripts/test-visual-integration.py",...(live?["--live"]:[])],
+  const run=spawn(pythonExecutable(),["-X","utf8","scripts/test-visual-integration.py",...(live?["--live"]:[]),...(process.argv.includes("--edit")?["--edit"]:[])],
     {env:safe,windowsHide:true,stdio:"inherit"});
   assert.equal((await once(run,"exit"))[0],0);
 } finally {
+  console.log("实际模型请求",env.store.readTransaction(db=>db.prepare("SELECT stage,count(*) AS n FROM turn_usage_calls GROUP BY stage").all()));
   if (server.exitCode===null) { const ended=once(server,"exit");server.kill();await ended; }
 }

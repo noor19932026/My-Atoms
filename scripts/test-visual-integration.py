@@ -54,9 +54,14 @@ with sync_playwright() as pw:
         modal=page.get_by_role("dialog")
         expect(modal.get_by_alt_text("草稿首屏截图")).to_be_visible()
         target = next(e for e in capture["elements"] if e["tag"]=="h1")
+        assert target["sourceLine"]==1 and target["cssLines"]==[1]
         modal.get_by_label("选择首屏元素").select_option(target["ref"])
+        expect(modal.get_by_text("元素层级",exact=True)).to_be_visible()
         body = {"captureId":capture["captureId"],"viewport":"desktop","versionId":version,"prompt":"核对首屏视觉"}
         assert request.post(api+"/visual",data={**body,"ref":"e00000000"}).status == 409
+        measured=request.post(api+"/visual",data={**body,"ref":target["ref"],"layoutOnly":True}).json()
+        assert measured.get("source")=="layout" and not measured.get("usage")
+        assert request.post(api+"/visual",data={**body,"layoutOnly":True,"imageConsent":True}).status==400
         assert request.post(api+"/visual",data={**body,"region":{"x":0,"y":0,"width":1300,"height":10}}).status == 400
         assert request.post(api+"/visual",data={**body,"versionId":"stale"}).status == 409
         modal.get_by_label("视觉检查要求").fill("核对标题清晰度和文字层级，保留原文，简要给出调整建议。")
@@ -78,5 +83,25 @@ with sync_playwright() as pw:
         after=request.get(api).json()
         assert len(after["versions"])==1 and not after.get("proposal") and not after.get("deployment")
         print("PASS 真实工作台、选区校验、建议回填、无自动修改或发布",report["source"],report.get("model",""),str(folder/"review.png"))
+        if live and "--edit" in sys.argv:
+            editor.fill("")
+            button(page,"视觉检查").click()
+            modal=page.get_by_role("dialog")
+            modal.get_by_label("选择首屏元素").select_option(target["ref"])
+            modal.get_by_label("视觉检查要求").fill("请只把这个主标题文字颜色改成深蓝色 #123456，保留文字。")
+            with page.expect_response(lambda r:r.url==api+"/runs" and r.request.method=="POST",timeout=160000) as submitted:
+                button(modal,"直接修改").click()
+            assert submitted.value.ok,submitted.value.json().get("error")
+            button(page,"对比修改前后截图").click(timeout=140000)
+            dialog=page.get_by_role("dialog",name="视觉对比")
+            with page.expect_response(lambda r:r.url==api+"/visual/compare",timeout=75000) as comparison:
+                button(dialog,"同意并对比").click()
+            data=comparison.value.json()
+            assert comparison.value.ok and not data["same"],data.get("error")
+            expect(dialog.get_by_alt_text("修改后")).to_be_visible()
+            state=request.get(api).json()
+            assert state.get("proposal") and len(state["versions"])==1 and not state.get("deployment")
+            assert request.post(api+"/visual/compare",data={"versionId":version,"proposalId":state["proposal"]["id"],"viewport":"desktop"}).status==400
+            print("PASS Flash 定位、直接修改、同视口截图复核、拒绝未授权对比，保留原草稿")
     finally:
         browser.close()
