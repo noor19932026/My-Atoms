@@ -22,6 +22,7 @@ export function useWorkActivity(url: string, version: string | undefined, releas
   const [disconnected, setDisconnected] = useState(false);
   const [answer, setAnswer] = useState("");
   const [input, edit] = useState("");
+  const [followId, setFollowId] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
   const [stopping, setStopping] = useState(false);
   const primary = useRef<Ticket | undefined>(undefined);
@@ -169,6 +170,7 @@ export function useWorkActivity(url: string, version: string | undefined, releas
         follow.current.text !== text)
       follow.current = { id: requestId(), text, parent: task.requestId, revision: task.revision };
     const id = follow.current.id;
+    setFollowId(id);
     setSubmitting(true);
     setError("");
     timer.current = setTimeout(poll, 1000);
@@ -190,6 +192,8 @@ export function useWorkActivity(url: string, version: string | undefined, releas
     } finally {
       if (operation.current === token) {
         setSubmitting(false);
+        setFollowId(undefined);
+        void refresh().catch(() => setDisconnected(true));
         void poll();
       }
     }
@@ -220,6 +224,6 @@ export function useWorkActivity(url: string, version: string | undefined, releas
     }
   }
 
-  return { task, partial, error, notice, answer, submitting, stopping, disconnected, input, edit, send, stop,
+  return { task, partial, error, notice, answer, followId: submitting ? followId : undefined, submitting, stopping, disconnected, input, edit, send, stop,
     start, done, sync: poll, clear: () => { setPartial(undefined); setNotice(""); setAnswer(""); setError(""); } };
 }

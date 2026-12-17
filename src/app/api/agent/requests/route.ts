@@ -14,6 +14,7 @@ export function POST(req: Request) {
     if (ticket) after(() => executeRequest(ticket, context => {
       const turn = usageTurn();
       turn.link("agent:" + context.taskId, "request");
+      turn.link("project:" + context.scope.pid, "readonly:" + context.taskId);
       return turn.run(() => runReadOnly(context));
     }));
     return json(receipt, 202);

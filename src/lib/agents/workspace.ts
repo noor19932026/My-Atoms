@@ -80,9 +80,11 @@ export function claimTurn(head: Header, raw: Record<string, unknown>) {
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value));
   return agentTransaction(sql => {
     const args = [head.owner, head.pid, key];
-    const entry = sql.prepare("SELECT signature,body,status FROM workspace_turns WHERE owner=? AND pid=? AND id=?").get(...args);
+    const entry = sql.prepare("SELECT signature,body,status,at FROM workspace_turns WHERE owner=? AND pid=? AND id=?").get(...args);
     if (entry) {
       if (entry.signature !== signature) return problem(409, "请求标识已用于其他消息。");
+      if (!entry.body && Date.now() - Number(entry.at) > 25*60000)
+        return Response.json({ code:"interrupted", error:"任务中断，未自动重发。请核对当前版本后重新提交。" }, { status:409 });
       if (!entry.body) return Response.json({ code: "in_progress", error: "消息已受理，请同步最新进度。" }, { status: 409 });
       return new Response(String(entry.body), { status: Number(entry.status),
         headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });

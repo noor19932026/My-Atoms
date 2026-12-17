@@ -132,6 +132,7 @@ export interface Exchange {
 }
 
 export interface ChatLine {
+  journal?: { id: string; state: "failed" | "done" | "waiting"; debugId?: string };
   usage?: import("./usage-types").TurnUsage;
   exchangeKind?: Exchange["kind"];
   role: "me" | "ai";

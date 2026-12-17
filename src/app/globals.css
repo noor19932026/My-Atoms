@@ -1,5 +1,13 @@
 @import "./web-ui.css";
 
+.turn-progress { border-left: 3px solid #398368; background: color-mix(in srgb, #398368 7%, transparent); padding: 11px 14px; border-radius: 3px 10px 10px 3px; font-size: 13px; overflow-wrap: anywhere; }
+.turn-progress > div { display:flex; justify-content:space-between; gap:8px; }
+.turn-progress time, .turn-progress small { opacity:.72; font-variant-numeric:tabular-nums; }
+.turn-progress p { margin:6px 0; line-height:1.6; }
+.turn-progress summary { cursor:pointer; font-size:12px; }
+.turn-progress ol { max-height:170px; overflow:auto; margin:6px 0 0; padding-left:21px; line-height:1.8; }
+.turn-failure { color:#b45309; }
+
 :root {
   --bg: #f5f6f8; --panel: #fff; --panel-2: #f6f7fa; --panel-3: #eeeef3;
   --text: #1c1d24; --muted: #666a78; --muted-2: #777c89;

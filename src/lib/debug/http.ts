@@ -12,7 +12,8 @@ import { projectEvidence } from "./evidence";
 import type { DebugJob } from "./types";
 import { cancelJob, DebugError, enqueue, getJob, previousIssues, replay } from "./store";
 import { abortDebug, runDebug } from "./service";
-import { projectTurn, projectUsage } from "../usage";
+import { recordMessage } from "../chat/journal";
+import { projectUsage } from "../usage";
 import { validPlan } from "./plan";
 
 const key = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
@@ -111,8 +112,10 @@ export async function debugRoute(req: Request, ctx: Context, action: "list" | "s
     const { project, owner } = access;
     const scope = { pid: id, owner };
     if (action === "start") {
-      return await projectTurn(id, async () => {
-        const result = await dispatch(project, owner, await req.json().catch(() => null)).catch(failure);
+      const parsed = command.safeParse(await req.json().catch(() => null));
+      if (!parsed.success) throw new DebugError(400, "请提供有效的调试参数。");
+      return await recordMessage(id, project.draftVersionId, "debug_" + parsed.data.requestId, parsed.data.prompt, async () => {
+        const result = await dispatch(project, owner, parsed.data).catch(failure);
         if (!(result instanceof Response)) throw new DebugError(422, "请重新描述调试目标。");
         return result;
       });

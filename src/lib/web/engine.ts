@@ -213,7 +213,9 @@ async function generateWeb(project: Project, prompt: string, kind: WebKind, owne
         announced = true;
       }
       const files = webFiles(web);
+      traceStep("BUILD", "started");
       const artifact = await buildWeb(files);
+      traceStep("BUILD", "passed");
       if (previous) web = await verifyCandidate(previous, web, prompt, artifact, project.prompt);
       else verifyGameAudio(web, prompt);
       let verification: DeliveryReport | undefined;

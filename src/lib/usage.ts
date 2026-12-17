@@ -96,10 +96,10 @@ type Result = {
 
 // Called after idempotency checks. Async run/debug workers inherit this same meter.
 // Their final totals are read when the job reaches its terminal state, never frozen at HTTP 202.
-export async function projectTurn(pid: string | undefined, work: (linkDiscussion: (id: string) => void) => Promise<Response>) {
+export async function projectTurn(pid: string | undefined, work: (linkDiscussion: (id: string) => void) => Promise<Response>, messageId?: string) {
   const turn = usageTurn();
   // Link the first model attempt before awaiting it, even if the worker later exits.
-  if (pid) turn.link(projectKey(pid), uid("trace:"));
+  if (pid) turn.link(projectKey(pid), messageId ? "message:" + messageId : uid("trace:"));
   const response = await turn.run(async () => {
     const start = Date.now();
     try {

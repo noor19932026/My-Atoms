@@ -7,6 +7,7 @@ import CodePane from "./CodePane";
 import PreviewPane from "./PreviewPane";
 import VisualCheck, { type VisualAttachment } from "./VisualCheck";
 import RuntimeService from "./RuntimeService";
+import TurnProgress from "./agent/TurnProgress";
 import RequestCard from "./agent/RequestCard";
 import { WorkControls, WorkProgress } from "./agent/WorkActivity";
 import { useWorkActivity, type Ticket, type PartialResult } from "./agent/useWorkActivity";
@@ -55,6 +56,7 @@ export default function Workspace(props: {
   initialRun: Run | null;
   initialRuns: Run[];
   initialHistory: ChatLine[];
+  pendingMessage?: string;
   initialProposal: Proposal | null;
   capabilities: { compare: boolean; diagnostics: boolean };
   initialDiagnostics: Diagnostic[];
@@ -102,6 +104,7 @@ export default function Workspace(props: {
   const [repairing, setRepairing] = useState(false);
   const [sending, setSending] = useState("");
   const responding = !!sending;
+  const [tracking, setTracking] = useState(props.pendingMessage);
   const posting = useRef(false);
   const [discuss, setDiscuss] = useState<boolean>();
   const [skipped, setSkipped] = useState<string>();
@@ -127,7 +130,8 @@ export default function Workspace(props: {
   const [issueId, setIssueId] = useState<string>();
   const [loadedVersion, setLoadedVersion] = useState<string>();
   const last = messages.at(-1);
-  const turn = props.modelEnabled && last?.role === "ai" ? last : undefined;
+  const actionable = messages.findLast(line => !line.journal || line.journal.state === "done");
+  const turn = props.modelEnabled && actionable?.role === "ai" ? actionable : undefined;
   const questions = turn?.questions?.length ? turn.questions : turn?.choices?.length
     ? [{ id: "module", question: turn.text, options: turn.choices }] : [];
   const scope = `${project.id}:${project.draftVersionId}:${turn?.exchangeId ?? messages.length}`;
@@ -216,6 +220,7 @@ export default function Workspace(props: {
     posting.current = false;
     submission.current = undefined;
     setSending("");
+    setTracking(undefined);
     setBusy(false);
     setReference(old => old?.kind === "visual" ? undefined : old);
   }, []);
@@ -224,6 +229,9 @@ export default function Workspace(props: {
     setRecheck(false);
   }, [refresh]);
   const work = useWorkActivity(projectUrl, project.draftVersionId, releaseRequest, syncActivity);
+  const watched = !viewer && (work.followId ? "message:" + work.followId : tracking ? "message:" + tracking :
+    debug.busy && debug.job ? "debug:" + debug.job.id : running && run ? "run:" + run.id :
+    work.task ? "message:" + work.task.requestId : undefined);
   const collaborating = !!work.task && !running && !debug.busy;
   const locked = viewer || busy || running || debug.busy || !!work.task;
   const canRebuild = props.modelEnabled && !locked && !proposal && !questions.length &&
@@ -546,6 +554,9 @@ export default function Workspace(props: {
     setToast("");
     setRelease(undefined);
     setSending(prompt);
+    const command = explicit ? debug.payload(debugMode, prompt, issueId) : undefined;
+    const sentId = command ? "debug_" + command.requestId : submission.current?.id;
+    setTracking(sentId);
     setMessageError(undefined);
     setFailedUsage(undefined);
     if (!manual && !partial) setInput("");
@@ -553,11 +564,12 @@ export default function Workspace(props: {
     try {
       if (explicit || (!partial && askingDiagnosis)) await sendPreviewEvidence();
       const data = await post(projectUrl + (explicit ? "/debug" : "/runs"),
-        explicit ? { prompt, ...debug.payload(debugMode, prompt, issueId) } :
+        explicit ? { prompt, ...command } :
           { ...body, requestId: submission.current?.id }, undefined, ticket);
       if (ticket && !ticket.current) return;
       if (ticket && data.partial) {
         work.done(ticket, data.partial, data.error);
+        void refresh().catch(showError);
         submission.current = undefined;
         if (!partial && !manual) setInput(previous => previous || input);
         return;
@@ -589,12 +601,15 @@ export default function Workspace(props: {
       if (ticket && !ticket.current) return;
       if (!explicit && error instanceof RejectedMessage && error.code !== "in_progress") submission.current = undefined;
       if (!accepted && !manual && !partial) setInput(previous => previous || input);
+      if (explicit && error instanceof RejectedMessage) debug.accepted();
       setMessageError(messageIssue(error, accepted, !!project.draftVersionId));
+      void refresh().catch(() => setDisconnected(true));
     } finally {
       if (!ticket || ticket.current) {
         if (ticket) work.done(ticket);
         posting.current = false;
         setSending("");
+        setTracking(undefined);
         setBusy(false);
       }
     }
@@ -713,6 +728,8 @@ export default function Workspace(props: {
           <div className="panel-body" ref={chatRef} hidden={taskOpen}>
             <div className="chat" aria-live="polite">
               {messages.map((line, index) => {
+                if (line.journal?.debugId && line.journal.debugId === debug.job?.id && !responding) return null;
+                if (line.journal?.state === "waiting" && sending && line.journal.id === tracking) return null;
                 const result = results.get(index);
                 const repair = result?.version && appliedState(result.task, line.text);
                 const repairScope = repair && result?.version
@@ -727,6 +744,7 @@ export default function Workspace(props: {
                   className={"msg" + (line.role === "me" ? " msg-me" : "")}>
                   {line.role === "ai" && <div className="agent-name">
                     <span className="bot"><Icon name="spark" size={16}/></span>Atoms Mini
+                    {line.journal?.state === "failed" && <small className="turn-failure">未完成</small>}
                     {source && <small className={web ? "web-source" : undefined}>{source}</small>}
                     {result && <time title="任务开始时间（北京时间）">{currentTime(result.task.startedAt)} 开始</time>}
                   </div>}
@@ -742,7 +760,12 @@ export default function Workspace(props: {
                   {showQuestions && <div className="project-questions" key={scope}>
                     <Questions draft={draft} locked={locked}/>
                   </div>}
-                  {line.role === "ai" && <MessageFooter text={repair ? [repair.label, repairScope, repair.detail].join("\n") : line.text} task={result?.task}
+                  {line.role === "me" && line.journal?.state === "failed" && !viewer &&
+                    <button className="btn btn-sm" disabled={locked || !!input} onClick={() => {
+                      setInput(line.text); setMode("auto"); setDiscuss(false); setReference(undefined);
+                      setSkipped(scope); inputRef.current?.focus();
+                    }}>重新编辑</button>}
+                  {line.role === "ai" && line.journal?.state !== "waiting" && <MessageFooter text={repair ? [repair.label, repairScope, repair.detail].join("\n") : line.text} task={result?.task}
                     finishedAt={line.finishedAt} durationMs={line.durationMs} usage={line.usage}/>}
                 </div>;
               })}
@@ -819,7 +842,10 @@ export default function Workspace(props: {
               {(messageError || work.partial) && failedUsage && <div className="msg" data-failed-turn="">
                 <TurnUsageDetails usage={failedUsage}/>
               </div>}
-              {busy && !running && !messageError && !collaborating && <RequestFeedback text={confirming ? "正在核对候选与当前草稿…" :
+              {watched && <TurnProgress key={watched} url={projectUrl} target={watched} sync={() => {
+                if (tracking && !sending) { setTracking(undefined); debug.sync(); void refresh().catch(showError); }
+              }}/>}
+              {!watched && busy && !running && !messageError && !collaborating && <RequestFeedback text={confirming ? "正在核对候选与当前草稿…" :
                 repairing ? "正在分析异常并检查修复候选…" : responding && debugMode !== "auto" ?
                 "正在提交调试任务…" : responding ? discussing ?
                 "正在整理需要确认的问题…" : answering ? "正在整理你的回答…" : "正在处理本轮消息…" : "正在提交…"}

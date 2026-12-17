@@ -1,4 +1,4 @@
-import { accessProjectScope } from "@/lib/session";
+import { accessProjectScope, editorAccess } from "@/lib/session";
 import { features } from "@/lib/features";
 import { projectUsage } from "@/lib/usage";
 import { conversation } from "@/lib/dialogue";
@@ -35,7 +35,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
       fileCount: v.fileCount,
     })),
     runs,
-    history: conversation(project, runs, versions, usage.byRef),
+    history: conversation(project, runs, versions, usage.byRef, await editorAccess() !== "viewer"),
     proposal: usage.proposal(store.pendingReview(id)),
     diagnostics: features().diagnostics ? store.diagnostics(id) : [],
     events: runs.length ? store.getEvents(runs[runs.length - 1].id) : [],

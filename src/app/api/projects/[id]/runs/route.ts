@@ -1,4 +1,4 @@
-import { projectTurn } from "@/lib/usage";
+import { messageKey, recordMessage } from "@/lib/chat/journal";
 import { allowedWrite, author, missing } from "@/lib/session";
 import { answerSelected, claimTurn, problem, readRecord, replyToTurn, workspaceHeader, type Header } from "@/lib/agents/workspace";
 import { resolveVisualInput, visualChangePrompt } from "@/lib/agents/visual";
@@ -85,19 +85,35 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   const { id } = await ctx.params;
   try {
     const body = await req.json().catch(() => null);
-    const head = workspaceHeader(id, await author(), body?.view);
+    const actor = await author();
+    const head = workspaceHeader(id, actor);
     const prompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
     if (!prompt || prompt.length > 4000 || "images" in body || "image" in body || "captureId" in body ||
         (body.debug !== undefined && typeof body.debug !== "boolean") ||
         (body.discuss !== undefined && typeof body.discuss !== "boolean") ||
         (body.replyTo !== undefined && (typeof body.replyTo !== "string" || !body.replyTo.trim() ||
           body.replyTo.length > 128 || body.discuss))) return problem(400, "请核对问题、草稿和回复参数。");
-    if (body.baseVersionId && body.baseVersionId !== head.base) return problem(409, "草稿已变化。");
-    if (body.replyTo && body.replyTo !== head.note) return problem(409, "追问已过期。");
-    if (!llmEnabled("TASK")) return problem(503, offlineHint);
+    let target: Header;
+    try {
+      target = body.view ? workspaceHeader(id, actor, body.view) : head;
+      if (body.baseVersionId && body.baseVersionId !== target.base) return problem(409, "草稿已变化。");
+      if (body.replyTo && body.replyTo !== target.note) return problem(409, "追问已过期。");
+    } catch (error) {
+      // An invalid view cannot take ownership of a request key which may be submitted with a fresh view.
+      const rejected = store.digest(JSON.stringify([messageKey(body.requestId),prompt,body.view,body.baseVersionId,body.replyTo]));
+      return recordMessage(id, head.base, "rejected_" + rejected, prompt, async () => failure(error));
+    }
+    if (!llmEnabled("TASK")) {
+      const key = "offline_" + store.digest(JSON.stringify([messageKey(body.requestId), body]));
+      return recordMessage(id, head.base, key, prompt, async () => Response.json({error:offlineHint},{status:503}));
+    }
     const finish = claimTurn(head, body);
     if (finish instanceof Response) return finish;
-    const result = await projectTurn(id, link => processTurn(head, body, prompt, link).catch(failure));
+    const result = await recordMessage(id, head.base, messageKey(body.requestId), prompt, async link => {
+      try {
+        return await processTurn(target, body, prompt, link);
+      } catch (error) { return failure(error); }
+    });
     return finish ? await finish(result) : result;
   } catch (error) { return failure(error); }
 }

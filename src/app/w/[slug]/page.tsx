@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { features } from "@/lib/features";
 import { projectUsage } from "@/lib/usage";
+import { pendingMessage } from "@/lib/chat/journal";
 import { conversation } from "@/lib/dialogue";
 import Workspace from "@/components/Workspace";
 import * as store from "@/lib/store";
@@ -29,7 +30,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
   const access = await editorAccess();
   const capabilities = features();
   const readOnlyAgent = process.env.ATOMS_AGENT_READONLY === "1";
-  const history = conversation(project, runs, versions, usage.byRef);
+  const history = conversation(project, runs, versions, usage.byRef, access !== "viewer");
   const events = lastRun ? store.getEvents(lastRun.id) : [];
 
   return (
@@ -48,6 +49,7 @@ export default async function Page({ params }: { params: Promise<{ slug: string 
       initialRuns={runs}
       initialRun={lastRun}
       initialHistory={history}
+      pendingMessage={access !== "viewer" ? pendingMessage(project.id) : undefined}
       initialProposal={usage.proposal(store.pendingReview(project.id))}
       capabilities={capabilities}
       initialDiagnostics={capabilities.diagnostics ? store.diagnostics(project.id) : []}

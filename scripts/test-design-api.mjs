@@ -85,7 +85,11 @@ for (const p of before.projects) {
   await request(path, undefined, 404, bob);
   await request(path + "/runs", edit, 404, bob);
   await offline(path + "/runs", edit);
-  assert.deepEqual(await request(path), detail);
+  const rejected = await request(path);
+  assert.deepEqual(rejected.history.slice(-2).map(m=>m.role),["me","ai"]);
+  assert.equal(rejected.history.at(-2).text,edit.prompt);
+  assert.equal(rejected.history.at(-1).journal.state,"failed");
+  assert.deepEqual({...rejected,history:rejected.history.slice(0,-2)},detail);
   const preview = "/api/preview/" + p.id + "?v=" + p.draftVersionId;
   assert.equal((await bob(BASE + preview)).status, 404);
   const page = await alice(BASE + preview);
@@ -98,18 +102,18 @@ assert.deepEqual(await request(projects), before);
 assert.deepEqual(counts(), saved);
 console.log("PASS 无模型修改保留原草稿、发布版、积分与预览权限，其他作者无法操作旧项目");
 
-// 连接保持只读，data_version 还可发现 HTTP 处理器中不改变总行数的提交。
+// 合法的失败对话单独持久化。跨作者与参数格式错误不能写入。
 const workbenchDb = new DatabaseSync(join(process.env.ATOMS_DATA_DIR, "platform.sqlite"), { readOnly: true });
 try {
   const version = workbenchDb.prepare("PRAGMA data_version");
-  const unchanged = version.get().data_version;
-  assert.ok(Number.isInteger(unchanged));
+  const count = workbenchDb.prepare("SELECT count(*) n FROM workspace_messages WHERE pid=?");
   assert.equal(before.projects.filter(p => p.spec.web).length, 1);
   for (const p of before.projects) {
     const path = projects + "/" + p.id;
     const runs = path + "/runs";
     const detail = await request(path);
     const prompt = "把主题色换成绿色";
+    const n = count.get(p.id).n;
     const replyTo = "msg_" + randomUUID().replaceAll("-", "");
 
     // 即使普通问答能直接在本地回答，主动要求讨论也不能写入一条替代回复。
@@ -121,17 +125,21 @@ try {
     // 两个旧项目都没有待答问题，未知或失效的回复标识不得退回普通修改。
     await request(runs, { prompt, replyTo }, 409);
     await request(runs, { prompt: "先讨论一下再修改", replyTo }, 409);
+    const unchanged = version.get().data_version;
     for (const invalid of [
       { discuss: "true" }, { discuss: 1 }, { discuss: null },
       { replyTo: 1 }, { replyTo: null }, { replyTo: "" }, { replyTo: "  " },
       { replyTo, discuss: true },
     ]) await request(runs, { prompt, ...invalid }, 400);
 
-    assert.deepEqual(await request(path), detail);
+    const rejected = await request(path);
+    assert.equal(count.get(p.id).n,n+4);
+    assert.ok(rejected.history.slice(-8).every(m=>m.journal.state==="failed"));
+    assert.deepEqual({...rejected,history:rejected.history.slice(0,-8)},detail);
     assert.deepEqual(counts(), saved);
-    assert.equal(version.get().data_version, unchanged, "讨论或无效回复写入了平台库 " + p.id);
+    assert.equal(version.get().data_version, unchanged, "无效参数写入了平台库 " + p.id);
   }
 } finally {
   workbenchDb.close();
 }
-console.log("PASS Web 和数据工作台讨论拒绝离线回退，失效回复、跨作者与无效参数均被拦截，平台库无写入");
+console.log("PASS Web 和数据工作台讨论拒绝离线回退，失效回复、跨作者与无效参数均被拦截，合法失败记录独立保留");
