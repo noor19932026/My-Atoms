@@ -7,7 +7,7 @@ import { reserveRequest } from "../store";
 import type { Project, Spec } from "../types";
 import { checkDelivery, type DeliveryChecks } from "./delivery";
 import { limits } from "./store";
-import { productAgent, ScopeError } from "../agents/team";
+import { baselineOf, productAgent, ScopeError } from "../agents/team";
 import { attachPartial } from "../agents/partial";
 import type { DebugJob } from "./types";
 
@@ -36,7 +36,7 @@ async function generateData(project: Project, prompt: string, owner: string, tic
   if (!task?.grounded && reserve()) {
     try {
       const layout = task?.layout;
-      task = await productAgent({ prompt, task, kind:"data", signal, prior:current && project.prompt });
+      task = await productAgent({ prompt, task, kind:"data", signal, baseline:current && baselineOf(current), prior:current && project.prompt });
       if (layout) task.layout = layout;
     }
     catch (error) { throw new DataPlanFailure(error instanceof ScopeError ? error.message : "数据需求暂未整理完成，请重试。"); }

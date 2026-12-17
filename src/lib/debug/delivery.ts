@@ -1,13 +1,14 @@
 import { rememberSuite } from "../store";
 import { z } from "zod";
 import { chatJson, traceStep } from "../llm";
+import { uncovered } from "./source-review";
 import { teamModels } from "../agents/team";
 import { partialEvidence, type PartialEvidence } from "../agents/partial";
 import { clean } from "../context/policy";
 import { digest } from "../store";
 import { horizontalRegression, inspectPreview, runChecks } from "../qa/debug";
 import { evidenceFiles } from "./diagnosis";
-import { alignLayoutPlan, validPlan, validatePlan, verifyVisualGoal, interactionGuide, normalizeSuggestion, planBudget } from "./plan";
+import { bindOutcomes, outcomeGuide, verifyOutcomes, alignLayoutPlan, validPlan, validatePlan, verifyVisualGoal, interactionGuide, normalizeSuggestion, planBudget } from "./plan";
 import { layoutGoal, layoutGuide, visualRequest, type LayoutGoal } from "./visual-request";
 import { toolGuide, viewFacts, workbench, type Workbench } from "./workbench";
 import type { DebugJob, DebugPlan, Observation } from "./types";
@@ -44,7 +45,7 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
   const { spec, artifact, files, prompt, task, signal } = input;
   const layout = layoutGoal(task);
   const visual = visualRequest(clean(prompt), layout);
-  const mandatory = !!(layout?.live?.needsEntry || visual?.size || layout?.fit || layout?.preserveSize);
+  const mandatory = !!(task?.outcomes?.length || layout?.live?.needsEntry || visual?.size || layout?.fit || layout?.preserveSize);
   const checks: Summary[] = [];
   let correctedFrom: string | undefined;
   function record(rows: Observation[], plan?: DebugPlan) {
@@ -147,6 +148,11 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
       return partial("未能核实 " + missing.map(c => c.title).join("、") + "。");
     }
     if (checks.some(c => c.status !== "passed")) return partial("尚有测量项未核实。");
+    if (task?.outcomes?.length) {
+      if (!reserve()) return partial();
+      const gaps = await uncovered(prompt, task, plan.steps, results, signal);
+      if (!gaps || gaps.length) return partial("必要结果尚未全部核实，请在候选预览中复核。");
+    }
     rememberSuite(artifact,plan);
     return report("checked", "已实测 " + plan.checks.map(c => c.title).join("、") + "，这些检查均通过。");
   }
@@ -211,7 +217,7 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
         !measuredStyle && "steps 总数不得超过 maxSteps，checks 不超过 maxChecks，每次填写和点击各占一步。先核对一组核心输入和结果，再安排必要回归，不穷举边界。after 为 1 到实际步数的整数。expected 不得为空，重置可核对旧结果隐藏。无法覆盖的目标明确留待人工核对。",
         !measuredStyle && "可用 grid 检查规则网格，target 固定 @page，expected 为行数x列数或行数x列数@宽x高，数字为正整数。首屏检查用 wait 300ms。避免随机初值、登录及外部操作。",
         !measuredStyle && !mandatory && toolGuide, !measuredStyle && !mandatory && '没有合适自动用例且无明确偏差时返回 {"outcome":"done","detail":"仍需核对项"}。',
-        layoutGuide(layout),
+        layoutGuide(layout), task?.outcomes?.length && outcomeGuide,
         separable && '逐项验证 task.goals 的独立目标与 task.preserve 中的保留项。只在每项都能从原稿独立实现，使用等待后不同对象的单独断言、没有共享操作与前置依赖时，在 plan 同级添加 independent:[{"quote":"逐字引用用户的单项目标或保留项","checkId":"对应检查编号"}]。逐条一一对应，包含所有目标和保留项，不含运行保护。无法确定独立性就省略。不要预判通过与否。',
         mandatory && "下一步必须使用 inspect 返回 plan。不得以单次工具测量、文字或源码替代必检布局与保留项。",
         visual?.size && "用 layout 实测选中元素的 size=" + visual.size + "，截图内的旧尺寸仅供定位。",
@@ -251,7 +257,9 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
     if (answer.data.outcome !== "inspect" || !loaded.ready) return partial();
     let plan: DebugPlan;
     try {
-      const next = validatePlan(normalizeSuggestion(answer.data.plan));
+      const bound = bindOutcomes(answer.data.plan, task);
+      const next = validatePlan(normalizeSuggestion(bound.raw));
+      verifyOutcomes(next, task, bound.covers);
       const previous = proposed;
       proposed = next;
       plan = method(next, previous);

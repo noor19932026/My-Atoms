@@ -53,6 +53,7 @@ export type DebugFinding = {
 };
 
 export type DebugDiagnosis = {
+  editScope?: "style" | "component";
   scope?: "project" | "external" | "uncertain";
   reproduction: "reproduced" | "not_reproduced" | "unverified";
   evidence: DebugEvidence[];
@@ -81,6 +82,7 @@ export type DebugJob = {
     rebuildPlan?: DebugPlan;
     rejectedDigest?: string;
     presentation?: boolean; goals: string[]; preserve: string[];
+    outcomes?: { result: string; interact: boolean }[];
     grounded?: boolean; criteria?: { quote:string; type:"goal"|"preserve" }[];
     layout?: { live?: { path: string; needsEntry: boolean }; viewport: "desktop" | "mobile"; selected?: string; target?: string; size?: string;
       fit?: boolean; preserveSize?: boolean; baseline?: string; allowOverflowX?: boolean };

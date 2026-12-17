@@ -16,7 +16,7 @@ import type { WebContent, WebKind } from "./types";
 import { projectContext } from "../context/project";
 import { checkPaint, paintSummary } from "../qa/paint";
 import { limits } from "../debug/store";
-import { productAgent, ScopeError } from "../agents/team";
+import { baselineOf, productAgent, ScopeError } from "../agents/team";
 import { attachPartial, partialEvidence } from "../agents/partial";
 import { checkDelivery, type DeliveryChecks, type DeliveryReport } from "../debug/delivery";
 import type { DebugJob, Observation } from "../debug/types";
@@ -185,7 +185,7 @@ async function generateWeb(project: Project, prompt: string, kind: WebKind, owne
   if (managed && !task?.grounded && reserve()) {
     try {
       const layout = task?.layout;
-      task = await productAgent({ prompt, task, kind, signal, prior:memory?.originalRequest });
+      task = await productAgent({ prompt, task, kind, signal, baseline:previous && project.spec ? baselineOf(project.spec) : undefined, prior:memory?.originalRequest });
       if (layout) task.layout = layout;
     } catch (error) {
       throw new WebFailure(error instanceof ScopeError ? error.message : "产品目标暂未整理完成，请重试。");

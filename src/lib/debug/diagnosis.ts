@@ -69,6 +69,7 @@ export class DiagnosisRecovery extends Error {
 }
 
 const analysis = z.object({
+  editScope: z.enum(["style","component"]).optional(),
   scope: z.enum(["project", "external", "uncertain"]).optional(),
   hypotheses: z.array(z.object({
     summary: z.string().min(1).max(250),
@@ -106,13 +107,14 @@ export async function refineDiagnosis(report: DebugDiagnosis, files: Record<stri
       "布局排查须对照 JSX 真实元素层级、CSS 选择器、网格直接子元素、计算尺寸及媒体查询。指出哪些源码与期望矛盾。画布属性表示绘图尺寸，显示尺寸以实测为准。注意 #root 默认 min-height:100dvh 与 body 内边距、禁用态透明度和交互前后的遮罩。未测量的状态不判定为故障。",
       "全页文字最低对比度不能归因到指定元素、背景或边框。对比度数值只由浏览器报告，假设中不要填入比值或达标结论。",
       "用户报告是线索。当前未复现仍可根据同版本日志和源码定位。不得虚构浏览器结果。",
-      '只输出 JSON {"scope":"project|external|uncertain","hypotheses":[{"summary":"具体原因","evidenceIds":[],"anchors":[{"file":"src/App.tsx","quote":"唯一连续原文"}]}],"next":"建议验证操作"}。最多两条假设。每个判断至少引用一个源码位置，CSS 可直接引用 src/styles.css。',
+      '只输出 JSON {"scope":"project|external|uncertain","editScope":"style|component","hypotheses":[{"summary":"具体原因","evidenceIds":[],"anchors":[{"file":"src/App.tsx","quote":"唯一连续原文"}]}],"next":"建议验证操作"}。最多两条假设。每个判断至少引用一个源码位置，CSS 可直接引用 src/styles.css。',
       "先判定最终效果能否通过本项目实现。仅能修改隔离前端或内置数据结构，无法控制外部系统、硬件、操作系统或真实第三方业务。若目标必须改变外部状态，scope 必须为 external，页面增加入口不能代替外部效果。引用的源码能解释现象且修改能解决实际需求，选择 project。无法判断则 uncertain。next 显示给用户，解释缺少的能力和可选操作。",
       "summary 写出具体断点及依据，优先解释多个相关断点与执行顺序。",
       "每个 summary 最长 250 字，每个假设最多 3 个 anchors，quote 为 8 至 300 字的唯一原文。只需列出最直接的一个原因和一处定位。next 最长 240 字。",
       !retry ? '证据不足时可改为只返回一次只读工具请求 {"tool":"search","text":"标识符"}、{"tool":"read","file":"src/App.tsx","start":1} 或 {"tool":"inspect","viewport":"mobile"}。只有缺少用户才能决定的条件时返回 {"tool":"clarify","question":"一个问题"}。' :
         "已进入恢复轮。根据具体失败原因和补充资料给出最终判断，只输出一条简短假设或明确需要澄清的问题。不重复索取资料。",
       "只引用输入已存在的 evidenceIds。anchors 每项精确引用 files 中唯一连续源码 {file,quote}，不添加省略符和代码修改，分别给出短片段。无证据的猜测不要填入。",
+      "按证据选择最小改动范围 editScope。已有节点和交互完整，只缺样式、定位、尺寸或工具类没有对应样式表时选择 style，优先保留组件。缺失行为、数据或结构才选择 component。若有失败记录，请给出针对实测未通过项的新方法。",
       "next 写能进一步证实或排除的一个具体操作，证据已充分时省略。不要声称已修复或已通过。",
     ].join("\n"),
     user: JSON.stringify({ feedback: clean(prompt), reproduction: report.reproduction,
@@ -157,7 +159,7 @@ export async function refineDiagnosis(report: DebugDiagnosis, files: Record<stri
   }
   traceStep("DIAGNOSIS", parsed.data.scope ?? "scope_missing", { count: findings.length - report.findings.length });
   const next = parsed.data.next && short(parsed.data.next, 240);
-  return normalizeDiagnosis({ ...report, scope: parsed.data.scope, evidence, findings, ...(next && { next }) });
+  return normalizeDiagnosis({ ...report, editScope: parsed.data.editScope, scope: parsed.data.scope, evidence, findings, ...(next && { next }) });
 }
 
 // 旧报告也按同一规则读取，不改写原始任务。引用重定向到首条证据，不合并同位置的不同运行事件。

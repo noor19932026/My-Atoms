@@ -128,7 +128,7 @@ try {
   for (const file of [
     "test-config.mjs", "test-agent-routing.mjs", "test-project-service.mjs", "test-agent-team.mjs",
     "test-p06-contracts.mjs", "test-p06-requests.mjs", "test-p06-decision.mjs", "test-p06-tools.mjs",
-    "test-p06-joint.mjs", "test-p06-design.mjs", "test-p06-visual.mjs", "test-p06-views.mjs", "test-p06-goals.mjs",
+    "test-p06-joint.mjs", "test-p06-design.mjs", "test-p06-visual.mjs", "test-p06-views.mjs", "test-p06-goals.mjs", "test-derived-outcomes.mjs",
     "test-p06-candidates.mjs", "test-p06-delivery.mjs", "test-p06-collaboration.mjs", "test-p06-partial.mjs", "test-p06-activity.mjs",
     ...(process.argv.includes("--browser") ? ["test-p06-readonly.mjs", "test-p06-recovery.mjs", "test-p06-routing.mjs", "test-p07-grid.mjs",
       "test-qa-replay.mjs", "test-workspace-journal.mjs", "test-operations.mjs"] : []),

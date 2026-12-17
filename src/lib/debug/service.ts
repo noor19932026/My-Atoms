@@ -20,7 +20,7 @@ import { layoutGoal, visualRequest } from "./visual-request";
 import { candidateDiff, failedAttempts, repairInstruction } from "./memory";
 import { DiagnosisRecovery, baselineDiagnosis, boundedEvidence, refineDiagnosis, normalizeDiagnosis } from "./diagnosis";
 import { reviewProgress, reviewSourceFix, reviewUncovered } from "./source-review";
-import { productAgent, resolveDispute, ScopeError } from "../agents/team";
+import { baselineOf, productAgent, resolveDispute, ScopeError } from "../agents/team";
 import { improves, retain, restoreProgress } from "./progress";
 import { debugProgress } from "../agents/partial";
 import { sourceObservations } from "./source-observations";
@@ -222,11 +222,14 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     const reuse = previous?.baseVersionId === version.id && previous.plan && validPlan(previous.plan) &&
       JSON.stringify(layoutGoal(previous.task)) === JSON.stringify(layout) &&
       repeatsPlan(job.prompt, previous.prompt);
-    if (isolated && !reuse && !job.task?.grounded && context && mode === "repair") {
+    if (reuse && previous?.task?.outcomes && job.task) {
+      job.task.outcomes = previous.task.outcomes;
+    }
+    if (isolated && !reuse && context && mode === "repair") {
       status("planning", "产品经理正在整理实际目标和需要保留的行为。", "product");
       try {
         job.task = context.task = await productAgent({ prompt:job.prompt, task:job.task, prior:previous?.prompt,
-          kind:version.spec.web?.kind ?? "data", signal });
+          baseline:baselineOf(version.spec, first && viewFacts(first)), kind:version.spec.web?.kind ?? "data", signal });
         if (layout) job.task.layout = layout;
       } catch (error) {
         signal.throwIfAborted();
@@ -261,6 +264,9 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         signal.throwIfAborted();
         if (err instanceof Error) planError = err.message;
       }
+    }
+    if (!plan && job.task?.outcomes?.length && !signal.aborted) {
+      return finish("needs_review", "未能制定覆盖原有行为的可执行检查，保留了草稿。" + planError);
     }
     if (layout?.size || layout?.fit || layout?.preserveSize) {
       if (!plan) return finish("needs_review", "还没有能核对布局目标的检查方法。已保留草稿。" + planError);
@@ -446,14 +452,11 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       locations.every(f => f.endsWith(".tsx")) && !repairRange(project.spec.web.tsx, sourceFacts) ? "line" : undefined;
     if (project.spec.web?.css && plan?.checks.some(c => ["grid","layout"].includes(c.assert) && c.role === "goal"))
       format = "literal";
-    const collapsedLayout = first?.evidence.some(e => e.code === "preview.collapsed_grid") &&
-      initial === "failed" && plan?.checks.every(c => c.role === "goal" ? c.assert === "grid" :
-        job.baseline?.some(r => r.id === c.id && r.status === "passed"));
     let repeated = 0;
     // 只停止无进展的尝试。一个新假设可以继续验证，不按模型调用次数截断。
     const failures = new Set<string>();
     const disputedRequirements = new Set<string>();
-    let rejectedStyles: string | undefined;
+    let priorStyles: string | undefined;
     for (let round = 1; ; round++) {
       signal.throwIfAborted();
       const last = job.attempts.at(-1);
@@ -492,13 +495,12 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       try {
         const styleProbe = { open: [] as string[] };
         // Try the narrowest edit matching the model's measured goals first. Reopen component edits if it fails.
-        const retryStyles = round === 2 && rejectedStyles && (last?.evidence?.some(e => e.code === "preview.collapsed_grid") ||
-          last?.checks.some(r => r.status === "failed" && plan?.checks.some(c => c.id === r.id && c.assert === "grid")));
-        const method = !working && collapsedLayout && (round === 1 || retryStyles) ? "css" : format;
+        const method = !working && project.spec.web && job.diagnosis.editScope === "style"
+          ? "css" : format;
         const inputPrompt = method === "css" ? JSON.stringify({
-          checks: plan?.checks.filter(c => c.role === "goal").map(c => c.expected),
+          checks: plan?.checks.map(c => [c.title,c.expected]),
           baseline: job.baseline?.map(c => c.actual), rejected: last?.result,
-          measurements: last?.checks.map(c => c.actual), rejectedStyles,
+          measurements: last?.checks.map(c => c.actual), diagnosis: job.diagnosis.findings, priorStyles,
         }) : instruction;
         traceStep("REPAIR", "edit_method", { field: method ?? "auto" });
         let spec = await tools.revise(project, inputPrompt, job.prompt, signal, working,
@@ -506,7 +508,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         signal.throwIfAborted();
         checkpoint(ticket);
         if (method === "css" && spec.web && project.spec.web)
-          rejectedStyles = spec.web.css.slice(project.spec.web.css.length).trim().slice(0, 5000);
+          priorStyles = spec.web.css.slice(project.spec.web.css.length).trim().slice(0,4500);
         if (!!spec.web !== !!project.spec.web || spec.web?.kind !== project.spec.web?.kind)
           throw new DebugError(422, "候选改变了应用类型，已拒绝。");
         let normalized: DebugEvidence[] = [];
@@ -755,7 +757,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
             attempt.result = "修改后无法核对原先的页面元素，未签发通过记录。";
             return finish("needs_review", attempt.result);
           }
-          if (isolated && (reviewPreservation || plan.checks.some(c => c.assert === "grid" || c.assert === "layout") ||
+          if (isolated && (job.task?.outcomes?.length || reviewPreservation || plan.checks.some(c => c.assert === "grid" || c.assert === "layout") ||
               (job.task && job.task.goals.length > 1))) {
             status("checking", "正在逐项核对本次要求与保留功能。", "review");
             const inspectRemaining = () => status("checking", "正在核实浏览器尚未覆盖的要求。", "review");
@@ -785,10 +787,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
           return;
         }
         attempt.result = "复测仍失败：" + summary(plan, attempt.checks);
-        if (method === "css" && round === 1) {
-          checkpoint(ticket, job);
-          continue;
-        }
+
       } catch (err) {
         signal.throwIfAborted();
         const issue = generationIssue(err);

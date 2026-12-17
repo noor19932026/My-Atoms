@@ -16,7 +16,7 @@ if (process.env.P06_LOCAL_METER === "1") {
     if (parsed.hostname === "127.0.0.1") return send(url, opts);
     const body = JSON.parse(opts?.body ?? "{}");
     assert.ok(parsed.protocol === "https:" && parsed.pathname.endsWith("/chat/completions") &&
-      body.model === "qwen-plus" && process.env.ATOMS_LLM_DISABLED === "0");
+      body.model === process.env.P06_EXPECT_MODEL && process.env.ATOMS_LLM_DISABLED === "0");
     const content = body.messages[1].content;
     const heavy = /"tsx"|"component"|"styles"|"controls"|data:image|export default|出现开放提示|可见内容不匹配/.test(content);
     process.send({ meter: true, heavy, chars: content.length });
@@ -37,7 +37,7 @@ export async function local(work, settings = {}) {
   const base = "http://127.0.0.1:" + port + prefix;
   const server = spawn(process.execPath, ["--import", "./scripts/p06-local.mjs", "node_modules/next/dist/bin/next",
     "start", "-H", "127.0.0.1", "-p", String(port)], {
-    env: { ...process.env, P06_LOCAL_METER: "1", NEXT_PUBLIC_ATOMS_BASE_PATH: prefix },
+    env: { ...process.env, P06_EXPECT_MODEL: live ? env.llm.llmModel("TASK") : "", P06_LOCAL_METER: "1", NEXT_PUBLIC_ATOMS_BASE_PATH: prefix },
     windowsHide: true, stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   const meter = [];
@@ -75,6 +75,6 @@ export async function local(work, settings = {}) {
       server.kill();
       await done;
     }
-    console.log("qwen-plus requests:", meter.length);
+    console.log("LLM requests:", meter.length);
   }
 }

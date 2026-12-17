@@ -71,4 +71,4 @@ await local(async({base,author,live,meter,env})=>{
     proc.stdin.end(JSON.stringify({base,key,slug:saved.slug,raw:a.raw,fixed}));
     assert.equal((await once(proc,"exit"))[0],0);
   }
-},{ATOMS_ADMIN_KEY:key,ATOMS_INVITE_REQUIRED:"1",ATOMS_INVITE_CODES:fixed,ATOMS_MODEL_PRICES:JSON.stringify({"qwen-plus":{input:1,output:2}})});
+},{ATOMS_ADMIN_KEY:key,ATOMS_INVITE_REQUIRED:"1",ATOMS_INVITE_CODES:fixed,ATOMS_MODEL_PRICES:JSON.stringify({[process.env.DASHSCOPE_MODEL || "qwen-plus"]:{input:1,output:2}})});
