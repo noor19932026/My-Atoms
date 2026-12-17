@@ -48,7 +48,10 @@ export function freezeGoals(text: string, request: Pick<Task, "goals" | "preserv
       layout.preserveSize = keep;
     }
   } else if (operation.operation === "scale" || operation.operation === "size") {
-    throw new MissingGoal("当前选区没有唯一的元素，请点选要调整的对象。");
+    if (!selected?.verified || element?.kind!=="region")
+      throw new MissingGoal("当前选区没有唯一的元素，请点选要调整的对象。");
+    if (!cited(quote)) throw new MissingGoal("请说明选区需要调整的尺寸。");
+    layout.selected = "截图选区";
   }
   return { ...task, layout };
 }

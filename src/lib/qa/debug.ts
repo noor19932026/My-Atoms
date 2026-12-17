@@ -12,6 +12,7 @@ import { webResponse } from "../web/render";
 import { basePath } from "../app-path";
 import { browserEnvironment, pythonExecutable } from "./python";
 import { acquireBrowser } from "./browser";
+import { sourceHints } from "./source-hints";
 import { traceStep } from "../llm";
 import { reuse } from "../agents/turn-cache";
 import { candidateCalculation } from "./calculation";
@@ -107,7 +108,7 @@ export const previewTestGuide = [
 const distance = z.number().finite().min(-100000).max(100000);
 const element = z.object({
   collapsedGrid: z.number().int().min(2).max(1024).optional(),
-  ref: reference, parent: reference.optional(),
+  ref: reference, parent: reference.optional(), hitMask:z.number().int().min(0).max(33554431).optional(),
   paintKeys: z.array(reference).max(22).optional(),
   backgroundContrast: z.number().min(1).max(21).optional(),
   backgroundLuminance: z.number().min(0).max(1).optional(),
@@ -131,7 +132,7 @@ const layoutResult = z.object({
   elements: z.array(element).max(600), screenshotHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   image: z.string().max(3_740_000).optional(),
 });
-export type PreviewElement = z.infer<typeof element>;
+export type PreviewElement = z.infer<typeof element> & {sourceLine?:number;cssLines?:number[]};
 export type PreviewInspection = {
   ready: boolean; status: "ready" | "failed" | "unavailable";
   summary: string; evidence: DebugEvidence[]; checks: Observation[]; elements: PreviewElement[]; screenshotHash?: string;
@@ -207,7 +208,7 @@ export async function capturePreview({ viewport = "desktop", ...input }: Omit<In
   const { elements = [], image } = result.layout ?? {};
   if (input.signal?.aborted) throw new Error("已取消预览截图。");
   if (result.checks[0]?.status === "failed") throw new Error("首屏未能正常运行，未提供截图。");
-  if (result.checks[0]?.status !== "passed" || !elements.length || !image?.startsWith("data:image/png;base64,"))
+  if (result.checks[0]?.status !== "passed" || !image?.startsWith("data:image/png;base64,"))
     throw new Error("未取得可用的脱敏预览截图。");
   const header = Buffer.from(image.slice(22, 54), "base64");
   if (header.length !== 24 || header.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a")
@@ -215,7 +216,7 @@ export async function capturePreview({ viewport = "desktop", ...input }: Omit<In
   const width = header.readUInt32BE(16), height = header.readUInt32BE(20);
   if (width !== (viewport === "mobile" ? 390 : 1120) || height !== (viewport === "mobile" ? 844 : 800))
     throw new Error("预览图像与布局坐标不一致。");
-  return { width, height, image, elements: elements.filter(e => e.visible && e.inView > 0).map(({ paintKeys: _, ...e }) => e),
+  return { width, height, image, elements: elements.filter(e => e.visible && e.inView > 0).map(sourceHints(input.spec.web)),
     summary: width + "×" + height + " " + layoutSummary(elements) + "。已遮蔽表单输入与识别出的敏感区域。" };
 }
 
@@ -387,7 +388,9 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
         }
         // 汇总层还会限制证据数，优先保留异常，再按操作顺序展示其余计数。
         const runtime = evidence.filter(item => item.code === "runtime");
-        const layout = inspect && layoutResult.safeParse(answer.layout);
+        const measured = inspect && layoutResult.safeParse(answer.layout);
+        const layout = capture && measured && !measured.success
+          ? layoutResult.safeParse({ elements: [], image: answer.layout?.image }) : measured;
         settled = true;
         resolve({ checks: rows, evidence: [...runtime, ...evidence.filter(item => item.code !== "runtime")],
           ...(layout && layout.success && { layout: layout.data }) });

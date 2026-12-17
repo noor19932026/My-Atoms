@@ -15,6 +15,7 @@ export function layoutGuide(layout?: LayoutGoal) {
   if (!layout) return "";
   return [
     "目标以 task.layout 为准。不得根据截图或原话重复换算尺寸、追加禁滚动要求。保留原有必检行为。",
+    layout.selected==="截图选区" && "选框是定位线索，须先根据当前实现核实目标及基准尺寸。无法独立测量时标为待试用，不声称精确达标。",
     (layout.size || layout.fit) && "使用 " + layout.viewport + " 视口的 layout 实测，不用文字、源码或其他视口的数值代替。",
     layout.size && "对 " + (layoutTarget(layout) ?? layout.selected ?? "目标元素") +
       " 验证 CSS 显示尺寸 size=" + layout.size + (layout.preserveSize ? "，这是保留项。" : "。"),

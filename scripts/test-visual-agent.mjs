@@ -36,7 +36,7 @@ if (!live) {
   globalThis.fetch = (url, init) => {
     const request=JSON.parse(init.body);
     assert.equal(request.model,model.model);
-    assert.equal(request.messages[1].content.filter(x=>x.type==="image_url").length,2);
+    assert.equal(request.messages[1].content.filter(x=>x.type==="image_url").length,3);
     assert.equal(++calls,1);
     return original(url,init);
   };

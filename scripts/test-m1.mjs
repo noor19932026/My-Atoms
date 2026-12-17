@@ -138,7 +138,7 @@ try {
     "test-project-context.mjs", "test-app-questions.mjs", "test-p07-recovery.mjs", "test-answer-evidence.mjs",
     "test-debug-plan.mjs", "test-debug-service.mjs", "test-debug-evidence.mjs", "test-agent-entry.mjs",
     ...(process.argv.includes("--browser") ? ["test-agent-loop.mjs", "test-agent-observe.mjs", "test-agent-workbench.mjs", "test-style-delivery.mjs"] : []),
-    ...(process.argv.includes("--browser") ? ["test-visual-agent.mjs", "test-visual-probe.mjs", "test-agent-sandbox.mjs",
+    ...(process.argv.includes("--browser") ? ["test-visual-agent.mjs", "test-visual-probe.mjs", "test-visual-focus.mjs", "test-agent-sandbox.mjs",
       "test-visual-server.mjs"] : []),
     "test-debug-diagnosis-chat.mjs", "test-debug-record-replay.mjs", "test-debug-repair-scope.mjs",
     ...(process.argv.includes("--browser") ? ["test-debug-runner.mjs", "test-debug-matrix.mjs"] : []),

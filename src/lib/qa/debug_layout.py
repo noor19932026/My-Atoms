@@ -156,6 +156,8 @@ MEASURE = r"""(root, controls) => {
   }
   // 与 debug.py 的 locate 使用同一排序，不能以报告中的显示顺序推断控件序号。
   const targets = new Map();
+  const capture = controls?._capture === true;
+  if (capture) delete controls._capture;
   const lookup = typeof controls === 'string';
   for (const [family,selector] of Object.entries(lookup ? {} : controls)) {
     let index=0;
@@ -167,12 +169,14 @@ MEASURE = r"""(root, controls) => {
     }
   }
   const items = [];
+
   let visited = 0;
   function visit(el, parent, key, depth) {
     if (depth>48 || visited>=600 || el.matches('script,style,noscript,template,input[type=file],input[type=password]')) return;
     visited++;
     const tag = depth===0 ? 'root' : tags.has(el.localName) ? el.localName : 'other';
-    const own = ref((parent || '') + ':' + key + ':' + tag);
+    const own = depth && el.id && el.id.length<=100 && root.querySelectorAll('#'+CSS.escape(el.id)).length===1
+      ? ref('id:'+tag+':'+el.id) : ref((parent || '') + ':' + key + ':' + tag);
     if (lookup) {
       if (own===controls) items.push(el);
       if (tag!=='svg') for (let i=0;i<el.children.length && visited<600;i++)
@@ -196,8 +200,16 @@ MEASURE = r"""(root, controls) => {
     // 仅内部比对用，类名和 ID 不离开浏览器。
     const keys=[el.localName,...[...el.classList].slice(0,20).map(c=>'.'+c)];
     if (el.id) keys.push('#'+el.id);
+    let hitMask;
+    if (capture && shown && intersect(box,viewport)>0) {
+      hitMask=0;
+      for (let i=0;i<25;i++) {
+        const x=box.left+box.width*(i%5+.5)/5, y=box.top+box.height*(Math.floor(i/5)+.5)/5;
+        if (el.contains(document.elementFromPoint(x,y))) hitMask |= 1<<i;
+      }
+    }
     items.push({
-      tag, ref:own, depth, ...(parent && {parent}), ...(collapsedGrid && {collapsedGrid:children.length}),
+      ...(hitMask!==undefined && {hitMask}), tag, ref:own, depth, ...(parent && {parent}), ...(collapsedGrid && {collapsedGrid:children.length}),
       display: ['block','grid','flex','inline','contents','none'].includes(display) ? display : 'other',
       visible:Number(shown), children:num(children.length),
       x:num(box.x),y:num(box.y),width:num(box.width),height:num(box.height),
@@ -363,7 +375,13 @@ def mask_private(page):
 def measure(page, controls, capture=False):
     if capture:
         mask_private(page)
-    items = page.locator("#root").evaluate(MEASURE, controls)
+    try:
+        items = page.locator("#root").evaluate(MEASURE, {**controls, "_capture": True} if capture else controls)
+    except Error:
+        if not capture:
+            raise
+        # Only the layout probe may fail open. A failed privacy mask above still prevents capture.
+        items = []
     result = {"elements": items}
     try:
         if capture:
