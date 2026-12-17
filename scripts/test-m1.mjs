@@ -133,7 +133,7 @@ try {
     ...(process.argv.includes("--browser") ? ["test-p06-readonly.mjs", "test-p06-recovery.mjs", "test-p06-routing.mjs"] : []),
     "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-turn-usage-store.mjs", "test-turn-usage-failure.mjs", "test-turn-usage.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
-    "test-project-context.mjs", "test-app-questions.mjs", "test-answer-evidence.mjs",
+    "test-project-context.mjs", "test-app-questions.mjs", "test-p07-recovery.mjs", "test-answer-evidence.mjs",
     "test-debug-plan.mjs", "test-debug-service.mjs", "test-debug-evidence.mjs", "test-agent-entry.mjs",
     ...(process.argv.includes("--browser") ? ["test-agent-loop.mjs", "test-agent-observe.mjs", "test-agent-workbench.mjs", "test-style-delivery.mjs"] : []),
     ...(process.argv.includes("--browser") ? ["test-visual-agent.mjs", "test-visual-probe.mjs", "test-agent-sandbox.mjs",

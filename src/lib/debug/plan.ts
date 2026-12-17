@@ -419,7 +419,10 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
   const memory = projectContext(project, visual?.request ?? prompt);
   const interactions = paths(version.files, !!version.spec.web, (s, max) => clean(s).slice(0, max)).slice(0, 24);
   const source = version.spec.web?.tsx;
-  const ui = source ? clean(source).slice(0, 20_000) : version.spec.collections.map(c => ({
+  const sourceText = source && clean(source);
+  const ui = sourceText ? (context && sourceText.length > 6000 ?
+    sourceText.slice(0, 1800) + "\n[中间省略，可用 read/search 补充]\n" + sourceText.slice(-4200) :
+    sourceText.slice(0, 20_000)) : version.spec.collections.map(c => ({
     name: clean(c.label), fields: c.fields.map(f => ({ label: clean(f.label), type: f.type, required: !!f.required })),
   }));
   let raw: unknown;
@@ -443,7 +446,7 @@ export async function buildPlan(project: Project, prompt: string, previous?: Deb
           "。以选中时的尺寸为基准，不能用本机重排后的大小重新换算。除非用户要求检查遮挡，否则不要添加 uncovered。能直接测量时不要返回 sourceOnly。",
         source && "能用真实动作验证的交互、运动或计算目标优先交互计划。必须按原问题选用 motion 等对应检查，无需额外编写程序。仅对于不适合交互脚本的页面外观、对比度等问题可先测量，再返回 { \"sourceOnly\": true } 交由源码诊断。不得用文字存在代替外观验证。"
       ].filter(Boolean).join("\n"), user: JSON.stringify({ feedback: clean(visual?.request ?? prompt), visual, memory, interactions, ui,
-        css: version.spec.web && clean(version.spec.web.css).slice(0, 14000), rejectedPlan: rejected,
+        css: version.spec.web && clean(version.spec.web.css).slice(0, context ? 3000 : 14000), rejectedPlan: rejected,
         task: context?.task, files: context?.tools.index, preview: context?.preview, tools: context?.tools.history,
         dataControls: !source ? version.spec.collections.map((c, i) => ({
           open: i ? [c.label, "+ 新增" + c.label] : ["新增第一条" + c.label],

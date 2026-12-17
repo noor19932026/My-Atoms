@@ -222,11 +222,12 @@ function consistent(text: string, matches: Match[], controls: Control[]) {
   return fields.every((field, index) => Number(field.initial) === Number(claimed[index]));
 }
 
-export function assessAnswer(raw: unknown, ctx: Sources) {
+export function assessAnswer(raw: unknown, ctx: Sources, selected?: Subject) {
   const response = record(raw);
   const claims = Array.isArray(response.claims) ? response.claims : [response];
   if (!claims.length || claims.length > 12) throw new Error("invalid answer shape");
-  const mode = subject(ctx.question);
+  // Only legacy direct callers lack a model-selected evidence scope.
+  const mode = selected ?? subject(ctx.question);
   const stats = { mode, claims: claims.length, accepted: 0, rejected: 0, exact: 0, normalized: 0,
     control: 0, history: 0, unmatched: 0, fieldFacts: 0, reused: false };
   const locate = resolver(ctx);

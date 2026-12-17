@@ -71,7 +71,7 @@ export async function dispatch(project: Project, owner: string, input: unknown, 
   if (cmd.mode === "repair" && route && route.route !== "repair" && route.route !== "change") {
     const decision = decide(project, cmd.prompt, null, "question");
     if ("exchange" in decision) return response({ exchange: decision.exchange });
-    return answerQuestion(project, cmd.prompt, owner);
+    return answerQuestion(project, cmd.prompt, owner, route);
   }
   const follow = route?.followup && (cmd.issueId ? last : history[(route.issueNumber ?? 1) - 1]);
   if (!route && !repeat && cmd.mode !== "reproduce") throw new DebugError(503, offlineHint);

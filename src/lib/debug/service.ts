@@ -1,5 +1,5 @@
 import * as core from "../store";
-import { traceStep, llmEnabled, llmModel } from "../llm";
+import { InvalidModelOutput, ModelHttpError, ModelTimeout, traceStep, llmEnabled, llmModel } from "../llm";
 import { buildProject, type BuildArtifact } from "../builder";
 import { generateApp } from "../codegen";
 import { reviseWithLlm, DataPlanFailure } from "../revise";
@@ -18,7 +18,7 @@ import { buildPlan, layoutGaps, preservesBaseline, retargetsLayout, ungroundedPa
 import { repeatsPlan } from "./intent";
 import { layoutGoal, visualRequest } from "./visual-request";
 import { candidateDiff, failedAttempts, repairInstruction } from "./memory";
-import { baselineDiagnosis, boundedEvidence, refineDiagnosis, normalizeDiagnosis } from "./diagnosis";
+import { DiagnosisRecovery, baselineDiagnosis, boundedEvidence, refineDiagnosis, normalizeDiagnosis } from "./diagnosis";
 import { reviewSourceFix, reviewUncovered } from "./source-review";
 import { productAgent, resolveDispute, ScopeError } from "../agents/team";
 import { debugProgress } from "../agents/partial";
@@ -358,48 +358,68 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       ? await tools.recordReplay(version.spec, base, alternate.field, signal) : null;
     signal.throwIfAborted();
     const sourceFacts = (initial === "failed" || isolated) ? sourceObservations(version.files, observed) : [];
-    const investigation = { task: job.task, preview: context?.preview, toolResults: bench?.history, visual,
-      previousRequest: previous && clean(previous.prompt), priorAttempts: previous && failedAttempts(previous) };
-    job.diagnosis = baselineDiagnosis(job.prompt,
-      [...sourceFacts, ...projectFacts, ...(alternate?.evidence ?? []), ...(recordBefore?.evidence ?? []), ...observed],
-      reproduction, plan, job.baseline, planError ? "自动检查未覆盖目标，请在预览中核对具体操作。" : undefined);
-    if (tools.diagnose && llmEnabled()) {
-      status("reproducing", "正在结合运行记录和对应版本源码定位故障。", "diagnosis");
-      try {
-        job.diagnosis = await tools.diagnose(job.diagnosis, version.files, visual?.request ?? job.prompt, signal,
-          investigation);
-      } catch { signal.throwIfAborted(); }
-    }
     const alternateFailed = (tools.recordReplay ? recordBefore : alternate)?.checks.some(row => row.status === "failed");
     const sourceOnly = initial !== "failed" && (!alternateFailed || isolated);
     const missing = !plan ? "当前目标没有可执行的自动检查" :
       initial === "passed" ? "本次浏览器操作未复现反馈" : "浏览器未能可靠测量目标";
-    let anchored = job.diagnosis.findings.some(f => f.evidenceIds.some(id =>
+    const investigation = { task: job.task, preview: context?.preview, toolResults: bench?.history, visual,
+      previousRequest: previous && clean(previous.prompt), priorAttempts: previous && failedAttempts(previous),
+      observations: job.baseline, planError };
+    job.diagnosis = baselineDiagnosis(job.prompt,
+      [...sourceFacts, ...projectFacts, ...(alternate?.evidence ?? []), ...(recordBefore?.evidence ?? []), ...observed],
+      reproduction, plan, job.baseline, planError ? "自动检查未覆盖目标，请在预览中核对具体操作。" : undefined);
+    const hasAnchor = () => !!job.diagnosis?.findings.some(f => f.evidenceIds.some(id =>
       job.diagnosis?.evidence.some(e => e.id === id && e.source === "source" && e.location)));
-    if (sourceOnly && (!anchored || job.diagnosis.scope !== "project") && job.diagnosis.scope !== "external" &&
-        mode === "repair" && tools.diagnose && llmEnabled()) {
-      status("reproducing", "正在重新核对反馈与源码中的直接证据。", "diagnosis");
-      try {
-        job.diagnosis = await tools.diagnose(job.diagnosis, version.files, job.prompt, signal, {
-          reason: "前一轮未能核对源码位置。若源码能解释偏差，请引用真实的短片段，无法定位则说明具体缺少的信息。",
-          ...investigation, planError, observations: job.baseline,
-        });
-      } catch { signal.throwIfAborted(); }
-      anchored = job.diagnosis.findings.some(f => f.evidenceIds.some(id =>
-        job.diagnosis?.evidence.some(e => e.id === id && e.source === "source" && e.location)));
+    let reason = "";
+    let extra: unknown;
+    if (tools.diagnose && llmEnabled()) {
+      for (let pass = 0; pass < 2; pass++) {
+        if (pass && (mode !== "repair" || limits().reproduceOnly || deadline - Date.now() < 5000)) break;
+        status("reproducing", pass ? "正在按上次诊断的具体缺口核实证据。" :
+          "正在结合运行记录和对应版本源码定位故障。", "diagnosis");
+        try {
+          job.diagnosis = await tools.diagnose(job.diagnosis, version.files, visual?.request ?? job.prompt, signal,
+            investigation, pass ? { reason, extra: { requested: extra, observations: job.baseline } } : undefined);
+          if (!sourceOnly || job.diagnosis.scope === "external" || (job.diagnosis.scope === "project" && hasAnchor())) break;
+          reason = hasAnchor() ? "尚未确认能否由项目内代码解决，请明确 scope。" :
+            "没有匹配到可验证的源码位置，请缩短引用并确保它在对应文件中唯一。";
+          traceStep("RECOVERY", hasAnchor() ? "need_scope" : "need_source");
+        } catch (error) {
+          signal.throwIfAborted();
+          const action = error instanceof DiagnosisRecovery ? error.action : undefined;
+          if (action?.tool === "clarify") {
+            job.diagnosis.next = clean(action.question);
+            traceStep("RECOVERY", "clarify");
+            return finish("needs_review", "需要确认一项条件。 " + job.diagnosis.next);
+          }
+          if (action && !pass && bench && mode === "repair" && await bench.execute(action)) {
+            extra = bench.history.at(-1);
+            reason = "已执行你申请的只读检查，请根据结果核实原因和源码。";
+            traceStep("RECOVERY", "new_observation", { field: action.tool });
+            continue;
+          }
+          reason = error instanceof DiagnosisRecovery ? error.message :
+            error instanceof ModelTimeout ? "诊断请求超时" :
+            error instanceof InvalidModelOutput ? "诊断响应不是有效 JSON" :
+            error instanceof ModelHttpError ? "诊断服务返回 HTTP " + error.statusCode : "未能取得有效诊断结果";
+          traceStep("RECOVERY", action ? "tool_unavailable" : "diagnosis_rejected");
+          if (error instanceof ModelHttpError && error.statusCode < 500) break;
+        }
+      }
     }
+    const anchored = hasAnchor();
     traceStep("REPAIR_GATE", sourceOnly ? anchored ? "anchored" : "no_source_anchor" : "observed_failure",
       { field: job.diagnosis.scope ?? "missing_scope" });
     if (job.diagnosis.scope === "external")
       return finish("needs_review", "最终效果依赖项目以外的设备或服务。当前只能调整应用内部行为，未生成修改。");
-    if (sourceOnly && isolated && job.diagnosis.scope !== "project")
-      return finish("needs_review", "还不能确认项目内的修改能解决这个问题，保留了原草稿。");
-    if (sourceOnly && (mode === "reproduce" || limits().reproduceOnly || !anchored)) {
+    if (sourceOnly && ((isolated && job.diagnosis.scope !== "project") || mode === "reproduce" ||
+        limits().reproduceOnly || !anchored)) {
+      const fact = job.baseline?.find(row => row.status === "needs_review")?.actual;
       const next = job.diagnosis.next && job.diagnosis.next !== planError
         && !planError ? job.diagnosis.next : "如果问题只在特定页面或设备出现，可以告诉我你当时看到的内容。";
       job.diagnosis.next = next;
-      return finish(initial === "passed" ? "not_reproduced" : "needs_review",
-        missing + (anchored ? "。仅完成源码分析，未生成修改。" : "，源码证据不足，未生成修改。"));
+      return finish(initial === "passed" && (!isolated || job.diagnosis.scope === "project") ? "not_reproduced" : "needs_review",
+        [missing, fact, reason || (anchored ? "仅完成源码分析" : "源码证据不足"), "未修改原稿。"].filter(Boolean).join("。"));
     }
     if (mode === "reproduce" || limits().reproduceOnly)
       return finish("needs_review", alternateFailed ? "独立检查已复现部分故障。仅复现模式未修改草稿。" : "已复现目标故障。本次仅复现，未生成修改。");

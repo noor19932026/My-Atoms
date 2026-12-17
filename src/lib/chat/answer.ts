@@ -1,4 +1,6 @@
-import { traceStep, chatJson, llmEnabled, llmModel } from "../llm";
+import type { Intent } from "../agent-intent";
+import { z } from "zod";
+import { InvalidModelOutput, ModelHttpError, ModelTimeout, traceStep, chatJson, llmEnabled, llmModel } from "../llm";
 import * as store from "../store";
 import { projectContext } from "../context/project";
 import { projectEvidence } from "../debug/evidence";
@@ -97,28 +99,80 @@ export function answerDebugDiagnosis(project: Project, prompt: string, owner: st
   return Response.json({ exchange });
 }
 
-export async function answerQuestion(project: Project, prompt: string, owner: string, routed = false) {
-  const diagnosis = !routed && answerDebugDiagnosis(project, prompt, owner);
+// Literal searches only, against the authorized version. Context windows never run model code.
+export function focusSource(source: string, terms: string[], max: number) {
+  if (!source || source.length <= max) return source;
+  const lines = source.split("\n");
+  const selected = new Set<number>();
+  for (const term of terms) {
+    const index = lines.findIndex(line => line.toLowerCase().includes(term.toLowerCase()));
+    if (index < 0) continue;
+    for (let n = Math.max(0, index - 4); n <= Math.min(lines.length - 1, index + 8); n++) selected.add(n);
+  }
+  if (!selected.size) return excerpt(source, max);
+  const indexes = [...selected].sort((a, b) => a - b);
+  return indexes.map((n, i) => (i && n > indexes[i - 1] + 1 ? "[中间部分已省略]\n" : "") + lines[n])
+    .join("\n").slice(0, max);
+}
+
+const moreEvidence = z.object({ search: z.array(z.string().trim().min(2).max(64)).min(1).max(5) }).strict();
+
+export async function answerQuestion(project: Project, prompt: string, owner: string, intent?: Intent) {
+  const diagnosis = !intent && answerDebugDiagnosis(project, prompt, owner);
   if (diagnosis) return diagnosis;
   if (!store.ownedProject(owner, project.id)) return Response.json({ error: "项目不存在" }, { status: 404 });
   if (!llmEnabled("QUESTION")) return Response.json({ error: "模型未配置或已停用，暂时无法回答应用问题。草稿与待确认方案保持不变。" }, { status: 503 });
   const started = Date.now();
   const { context, guard } = questionContext(project, prompt);
-  const limit = store.reserveRequest(owner, true);
-  if (limit) return Response.json({ error: limit }, { status: 429 });
-  let result: ReturnType<typeof assessAnswer>;
-  try {
-    const raw = await chatJson({ system, user: JSON.stringify(context), stage: "QUESTION" });
-    result = assessAnswer(raw, context);
-    traceStep("ANSWER", result.stats.rejected ? "evidence_rejected" : "accepted",
-      { count: result.stats.rejected, field: result.stats.mode });
-    // No raw questions, code, model output, user identifiers or provider errors in logs.
-    console.info("[app-answer] evidence", result.stats);
-  } catch {
-    traceStep("ANSWER", "no_usable_reply");
-    console.warn("[app-answer] no usable model response");
-    return Response.json({ error: "本次应用答疑未获得有效回复，请稍后重试。草稿与待确认方案保持不变。" }, { status: 503 });
+  const subject = intent?.subject ?? "page";
+  let terms = intent?.terms ?? [];
+  let result: ReturnType<typeof assessAnswer> | undefined;
+  let recovery = "";
+  let compact = false;
+  let reason = "缺少与结论匹配的项目依据";
+  for (let pass = 0; pass < 2; pass++) {
+    const limit = store.reserveRequest(owner, true);
+    if (limit) return Response.json({ error: limit }, { status: 429 });
+    const history = subject === "history";
+    const request = {
+      ...context, subject, recovery: recovery || undefined,
+      component: history || subject === "live" ? "" : focusSource(context.component, terms, compact ? 2400 : pass ? 18000 : 5600),
+      styles: subject === "page" ? focusSource(context.styles, terms, compact ? 500 : 1800) : "",
+      previous: compact ? [] : context.previous.slice(-2),
+      memory: history ? context.memory : { components: context.memory.components.slice(0, compact ? 6 : 20) },
+    };
+    try {
+      const raw = await chatJson({ system: system + "\n按 subject 核实项目问题。当前仅提供部分源码。首轮若缺实现依据，可仅返回 {\"search\":[\"需读取的标识符或标签\"]}。复核轮须返回 claims，每条只引用可见证据。不要猜测。",
+        user: JSON.stringify(request), stage: "QUESTION", budgetMs: pass ? 8000 : 12000 });
+      const search = moreEvidence.safeParse(raw);
+      if (search.success && !pass && !history && subject !== "live") {
+        traceStep("RECOVERY", "read_requested_source", { count: search.data.search.length });
+        terms = search.data.search;
+        recovery = "已按你选定的关键词读取相关片段，请根据实际证据回答。";
+        continue;
+      }
+      const checked = assessAnswer(raw, context, subject);
+      const { stats } = checked;
+      traceStep("ANSWER", stats.rejected ? "evidence_rejected" : "accepted",
+        { count: stats.rejected, field: stats.mode });
+      console.info("[app-answer] evidence", stats);
+      result = checked;
+      if (pass || stats.accepted || stats.fieldFacts || subject === "live" || !stats.rejected) break;
+      traceStep("RECOVERY", "recheck_evidence", { count: stats.unmatched });
+      recovery = "上轮没有可采纳的结论，有 " + stats.unmatched + " 条引用未匹配。只引用当前提供的连续原文，说明能证实的部分。";
+    } catch (error) {
+      const http = error instanceof ModelHttpError;
+      const format = error instanceof InvalidModelOutput || error instanceof SyntaxError;
+      reason = error instanceof ModelTimeout ? "答疑模型响应超时" : http ? "模型服务返回 HTTP " + error.statusCode :
+        format ? "模型回复格式无效" : "未能解析或取得答疑结果";
+      traceStep("ANSWER", "no_usable_reply");
+      if (pass || (http && error.statusCode < 500)) break;
+      compact = true;
+      recovery = reason + "。已精简资料，只给出最有依据的一项简短结论及其原文。";
+      traceStep("RECOVERY", "compact_answer");
+    }
   }
+  if (!result) return Response.json({ error: reason + "。未修改草稿，问题已保留，请稍后重试。" }, { status: 503 });
   const ts = Date.now();
   const exchange: Exchange = { id: store.uid("qa_"), kind: "answer", prompt, text: result.text, model: llmModel("QUESTION"),
     memoryEligible: result.memoryEligible,

@@ -146,6 +146,12 @@ async function processTurn(head: Header, body: Record<string, unknown>, raw: str
     if (head.base !== now.base || head.pending !== now.pending || head.run !== now.run || head.note !== now.note)
       throw new store.StaleReview();
     const { route, lookup } = intent;
+    if (route === "question" && lookup === "general") {
+      if (!intent.answer || replyTo || visual.selection)
+        return replyToTurn(head, prompt, "你想了解一般原理，还是核对当前项目的实际实现？", started, "clarify",
+          ["介绍一般原理", "核对当前实现"], false);
+      return replyToTurn(head, prompt, "通用说明 · " + intent.answer, started, "answer", undefined, false);
+    }
     if (active && route === "withdraw") {
       settle("cancel");
       return replyToTurn(head, prompt, "已撤回本次在途修改，原草稿保持不变。", started);
@@ -161,8 +167,9 @@ async function processTurn(head: Header, body: Record<string, unknown>, raw: str
       return replyToTurn(head, prompt, intent.question || "你希望先核实哪一项？", started, "clarify", intent.options ?? []);
     if (route === "withdraw") return replyToTurn(head, prompt,
       head.pending ? "有待确认的方案，请点击对应方案的取消按钮。草稿未改变。" : "本轮不执行修改，已有草稿保持不变。", started);
-    if (route === "versions" || (route === "question" && lookup && lookup !== "app" && lookup !== "none" && lookup !== "activity"))
-      return readRecord(head, prompt, lookup && lookup !== "app" && lookup !== "none" && lookup !== "activity" ? lookup : "version.summary", started);
+    const record = lookup === "task.result" || lookup === "build.location" || lookup === "version.summary" ? lookup : undefined;
+    if (route === "versions" || (route === "question" && record))
+      return readRecord(head, prompt, record ?? "version.summary", started);
     const project = store.ownedProject(owner, id);
     if (!project?.spec || project.draftVersionId !== base) throw new store.StaleReview();
     if (route === "capability") return replyToTurn(head, prompt,
@@ -170,7 +177,7 @@ async function processTurn(head: Header, body: Record<string, unknown>, raw: str
     const read = route === "question" || route === "discuss";
     if (route === "question" && !replyTo) {
       if (view?.kind === "candidate" || !project.spec.web) return answerSelected(head, prompt, started);
-      return answerQuestion(project, prompt, owner, true);
+      return answerQuestion(project, prompt, owner, intent);
     }
     const last = store.listRuns(id).at(-1);
     if (last && !last.finishedAt) return problem(409, "请等待当前任务完成。");

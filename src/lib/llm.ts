@@ -50,9 +50,18 @@ const stages = Object.keys(roles) as Stage[];
 type Env = Record<string, string | undefined>;
 type ChatRequest = {
   system: string; user: string; stage?: Stage; images?: string[]; signal?: AbortSignal;
+  budgetMs?: number;
   onUsage?: (inputTokens: number | null, outputTokens: number | null) => void;
 };
 export class InvalidModelOutput extends Error {}
+export class ModelTimeout extends Error { name = "TimeoutError"; }
+export class ModelHttpError extends Error {
+  statusCode: number;
+  constructor(status: number) {
+    super("模型调用失败 " + status);
+    this.statusCode = status;
+  }
+}
 
 function resolveConfig(env: Env, stage?: Stage) {
   const read = (name: string) => env[name]?.trim() ?? "";
@@ -164,7 +173,7 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
   const config = resolveConfig(process.env, args.stage);
   if ("error" in config) throw new Error(config.error);
   const { maxTokens, timeoutMs } = config.limits(args.stage);
-  const deadline = AbortSignal.timeout(timeoutMs);
+  const deadline = AbortSignal.timeout(Math.min(args.budgetMs ?? timeoutMs, timeoutMs));
   const signals = [deadline, args.signal, proposalSignal.getStore()].filter((s): s is AbortSignal => !!s);
   const signal = AbortSignal.any(signals);
   signal.throwIfAborted();
@@ -214,7 +223,7 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
       record?.(input, output);
       args.onUsage?.(input, output);
     }
-    if (!res.ok) throw new Error(`模型调用失败 ${res.status}`);
+    if (!res.ok) throw new ModelHttpError(res.status);
     failure = "empty_response";
     const text = json?.choices?.[0]?.message?.content;
     if (!text || typeof text !== "string") throw new InvalidModelOutput("模型返回为空");
@@ -222,6 +231,9 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
     if (json.choices?.[0]?.finish_reason === "length") throw new InvalidModelOutput("模型输出超长");
     failure = "received";
     return text;
+  } catch (error) {
+    if (signal.aborted && signal.reason === deadline.reason && deadline.aborted) throw new ModelTimeout("模型响应超时");
+    throw error;
   } finally {
     if (attempt) traceStep(stage, signal.aborted ? (deadline.aborted ? "timeout" : "cancelled") : failure,
       { call: attempt.id, ms: Date.now() - start, http });
