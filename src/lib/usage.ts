@@ -1,3 +1,4 @@
+import { inTurn } from "./agents/turn-cache";
 import { traceStep, withModelMeter } from "./llm";
 import { readTransaction, uid } from "./store";
 import { recordTrace, linkUsage, recordAttempt, recordTokens, turnUsage, usageIndex } from "./usage-store";
@@ -28,7 +29,7 @@ export function usageTurn() {
         return { id: call, record: (input, output) => {
           if (input !== null || output !== null) track(() => recordTokens(turn, call, input, output));
         } };
-      }, work, event => { if (started) track(() => recordTrace(turn, event)); });
+      }, () => inTurn(work), event => { if (started) track(() => recordTrace(turn, event)); });
     },
     link(scope: string, ref: string) {
       // A replay or a cancelled button starts no new request. Never backfill older turns with zero.

@@ -29,6 +29,7 @@ export function milestone(stage: string, outcome: string, d: {field?:string;http
   if (stage === "REPAIR_GATE") return outcome === "observed_failure" ? "已复现问题，正在核查修复范围" : "正在核查源码依据";
   if (stage === "BUILD") return outcome === "passed" ? "构建通过，正在检查运行效果" : "正在编译候选";
   if (stage === "CACHE") return "已复用当前版本的检查结果";
+  if (stage === "DELEGATION") return outcome === "reuse_goals" ? "目标已明确，沿用这轮要求" : "正在拆分目标和保留项";
   if (stage === "MEMORY") return "已核对近期需求和当前版本";
   if (failures[outcome]) return name + " · " + failures[outcome] + (d.http && d.http >= 400 ? " HTTP " + d.http : "");
 }

@@ -82,7 +82,10 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
   }
   if (input.paint?.length) record(input.paint);
   if (input.paint?.some(r => r.status === "failed")) return report("failed", "候选仍有未通过的样式测量。");
-  const loaded = await inspectPreview({ spec, artifact, signal });
+  const [loaded, narrow] = await Promise.all([
+    inspectPreview({ spec, artifact, signal }),
+    visual?.size ? inspectPreview({ spec, artifact, signal, viewport:"mobile" }) : undefined,
+  ]);
   const collapse = loaded.evidence.find(e => e.code === "preview.collapsed_grid");
   if (collapse) {
     traceStep("ACCEPTANCE", "collapsed_grid");
@@ -99,7 +102,7 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
   const bench = workbench(input, files);
   async function checkWidths() {
     if (layout ? layout.allowOverflowX : /允许横向滚动|允许左右滚动|需要水平滚动|横向溢出允许/.test(visual?.request ?? prompt)) return;
-    const mobile = await inspectPreview({ spec, artifact, signal, viewport: "mobile" });
+    const mobile = narrow ?? await inspectPreview({ spec, artifact, signal, viewport: "mobile" });
     let base;
     for (const [viewport, page] of [["desktop", loaded], ["mobile", mobile]] as const) {
       const issue = horizontalRegression(viewport, undefined, page);

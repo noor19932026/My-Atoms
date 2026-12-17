@@ -13,6 +13,7 @@ import { basePath } from "../app-path";
 import { browserEnvironment, pythonExecutable } from "./python";
 import { acquireBrowser } from "./browser";
 import { traceStep } from "../llm";
+import { reuse } from "../agents/turn-cache";
 import { candidateCalculation } from "./service";
 
 type Input = { plan: DebugPlan; spec: Spec; artifact: BuildArtifact; signal?: AbortSignal; timeoutMs?: number };
@@ -217,7 +218,14 @@ export async function capturePreview({ viewport = "desktop", ...input }: Omit<In
     summary: width + "×" + height + " " + layoutSummary(elements) + "。已遮蔽表单输入与识别出的敏感区域。" };
 }
 
-export async function inspectPreview({ viewport = "desktop", tests = [], ...input }: InspectInput): Promise<PreviewInspection> {
+export async function inspectPreview(input: InspectInput): Promise<PreviewInspection> {
+  if (input.tests !== undefined || !input.artifact?.hash || !input.spec?.web) return inspect(input);
+  // Only the initial layout snapshot can be shared. Never cache clicks, fresh checks or data operations.
+  const key = [input.artifact.hash, input.viewport ?? "desktop", input.timeoutMs, input.spec.appName, input.spec.accent];
+  return reuse("inspection", JSON.stringify(key), () => inspect(input), page => page.ready, input.signal);
+}
+
+async function inspect({ viewport = "desktop", tests = [], ...input }: InspectInput): Promise<PreviewInspection> {
   const parsed = previewTests.safeParse(tests);
   const id = viewport === "mobile" ? "preview_mobile" : "preview_desktop";
   const unavailable = (summary: string): PreviewInspection => ({

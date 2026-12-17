@@ -181,7 +181,9 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     checkpoint(ticket);
     if (!validPlan(plan)) throw new core.StaleReview();
     let trace: DebugEvidence[] = [];
-    if (tools.collect && checks.some(row => row.status !== "passed") && deadline - Date.now() > 7000) {
+    const measuredOnly = tools === engine && checks.every((row,i) => row.status === "passed" ||
+      (row.status === "failed" && ["grid","layout"].includes(plan.checks[i]?.assert)));
+    if (tools.collect && !measuredOnly && checks.some(row => row.status !== "passed") && deadline - Date.now() > 7000) {
       const collected = await tools.collect({ ...input, timeoutMs: Math.min(input.timeoutMs, deadline - Date.now()) });
       signal.throwIfAborted();
       checkpoint(ticket);

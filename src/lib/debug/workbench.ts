@@ -66,7 +66,11 @@ export function workbench(input: Input, files: Record<string, string>) {
     .map(file => ({ file, lines: files[file].split("\n").length }));
   async function execute(raw: unknown) {
     const parsed = reader.safeParse(raw);
-    if (!parsed.success || seen.has(JSON.stringify(parsed.data)) || history.length >= 3) return false;
+    if (!parsed.success) return false;
+    if (seen.has(JSON.stringify(parsed.data)) || history.length >= 3) {
+      traceStep("TOOL_GATE", history.length >= 3 ? "budget" : "already_read", {field:parsed.data.tool});
+      return false;
+    }
     const request = parsed.data;
     traceStep("TOOL", request.tool, { count: history.length + 1 });
     seen.add(JSON.stringify(request));
@@ -86,7 +90,7 @@ export function workbench(input: Input, files: Record<string, string>) {
       const { viewport } = request;
       const tests = request.tool === "measure" ? request.tests : [];
       if (!validPreviewTests(tests) || (request.tool === "measure" && !tests.length)) return false;
-      const page = await inspectPreview({ ...input, viewport, tests });
+      const page = await inspectPreview({ ...input, viewport, ...(tests.length && {tests}) });
       observation = viewFacts(page);
       if (tests.length && page.checks.some(c => c.status === "failed" || c.status === "passed"))
         measures.push({ viewport, tests, results: page.checks });

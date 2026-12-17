@@ -291,6 +291,8 @@ function issue(message: esbuild.Message): WebIssue {
   };
 }
 
+import { reuse } from "../agents/turn-cache";
+
 export async function buildWeb(files: Record<string, string>): Promise<BuildArtifact> {
   const start = performance.now();
   if (Object.keys(files).length !== 3 || ![MAIN, APP, CSS].every(f => Object.hasOwn(files, f) && typeof files[f] === "string")
@@ -298,6 +300,10 @@ export async function buildWeb(files: Record<string, string>): Promise<BuildArti
   if (Buffer.byteLength(files[APP]) > 128 * 1024) fail(APP, "App.tsx 超过 128 KiB，请简化组件。");
   if (Buffer.byteLength(files[CSS]) > 96 * 1024) fail(CSS, "样式超过 96 KiB，请精简。");
   const hash = createHash("sha256").update(JSON.stringify(files)).digest("hex");
+  return reuse("build", hash, () => compile({ ...files }, hash, start), artifact => artifact.hash === hash);
+}
+
+async function compile(files: Record<string, string>, hash: string, start: number): Promise<BuildArtifact> {
   let ctx: esbuild.BuildContext | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
