@@ -1,5 +1,5 @@
 import { inTurn } from "./agents/turn-cache";
-import { traceStep, withModelMeter } from "./llm";
+import { llmModel, traceStep, withModelMeter } from "./llm";
 import { readTransaction, uid } from "./store";
 import { recordTrace, linkUsage, recordAttempt, recordTokens, turnUsage, usageIndex } from "./usage-store";
 import type { TurnUsage } from "./usage-types";
@@ -24,7 +24,7 @@ export function usageTurn() {
       return withModelMeter(stage => {
         started = true;
         const call = uid("call_");
-        track(() => recordAttempt(turn, call, stage));
+        track(() => recordAttempt(turn, call, stage, llmModel(stage as Parameters<typeof llmModel>[0])));
         for (const attach of pending.splice(0)) attach();
         return { id: call, record: (input, output) => {
           if (input !== null || output !== null) track(() => recordTokens(turn, call, input, output));

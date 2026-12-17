@@ -1,3 +1,4 @@
+import { managedAccess, managedRedemption } from "./operations/access";
 import { inviteRequired } from "./store";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
@@ -19,13 +20,14 @@ export function redeem(code: unknown) {
   if (!inviteRequired() || typeof code !== "string" || code.length > 160) return;
   const input = digest(code.trim());
   const key = keys().find(item => timingSafeEqual(input, digest(item)));
-  if (!key) return;
+  if (!key) return managedRedemption(code.trim(),inviteSeconds);
   const body = (Date.now() + inviteSeconds * 1000) + "." + randomBytes(16).toString("hex");
   return body + "." + signature(key, body).toString("hex");
 }
 
 export function inviteAccess(value?: string): InviteAccess {
   if (!inviteRequired()) return "open";
+  if (value?.startsWith("managed.")) return managedAccess(value) ? "editor" : "viewer";
   const parts = value && /^(\d{13})\.([a-f0-9]{32})\.([a-f0-9]{64})$/.exec(value);
   if (!parts || Number(parts[1]) <= Date.now()) return "viewer";
   const mac = Buffer.from(parts[3], "hex");

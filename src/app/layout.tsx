@@ -1,3 +1,4 @@
+import Visit from "@/components/Visit";
 import type { Metadata } from "next";
 import "./globals.css";
 import "./workspace.css";
@@ -14,7 +15,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="zh-CN">
-      <body>{children}</body>
+      <body>{(process.env.ATOMS_ADMIN_KEY?.trim().length ?? 0)>=32 && <Visit/>}{children}</body>
     </html>
   );
 }

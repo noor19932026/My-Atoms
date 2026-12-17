@@ -103,6 +103,25 @@ function db() {
       base_version TEXT NOT NULL, stage TEXT NOT NULL, at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS agent_prep_history ON agent_preparation_results(pid,owner,base_version,at);
+    CREATE TABLE IF NOT EXISTS ops_models (
+      call TEXT PRIMARY KEY, model TEXT NOT NULL, at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS ops_models_time ON ops_models(at);
+    CREATE TABLE IF NOT EXISTS ops_visits (
+      id INTEGER PRIMARY KEY, at INTEGER NOT NULL, device TEXT NOT NULL, owner TEXT, page TEXT NOT NULL,
+      access TEXT NOT NULL, pid TEXT
+    );
+    CREATE INDEX IF NOT EXISTS visits_time ON ops_visits(at);
+    CREATE TABLE IF NOT EXISTS ops_invites (
+      id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, label TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL,
+      quota INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS ops_audit (
+      seq INTEGER PRIMARY KEY, at INTEGER NOT NULL, event TEXT NOT NULL, subject TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ops_sessions (
+      token TEXT PRIMARY KEY, expires INTEGER NOT NULL, binding TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS qa_suites (
       pid TEXT NOT NULL REFERENCES projects(id), ref TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(pid,ref)
     );
@@ -129,6 +148,7 @@ function db() {
       outcome TEXT NOT NULL, call TEXT, details TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS trace_by_turn ON turn_trace(turn,seq);
+    CREATE INDEX IF NOT EXISTS trace_time ON turn_trace(at);
     CREATE TABLE IF NOT EXISTS turn_usage_calls (
       turn TEXT NOT NULL, call TEXT NOT NULL, stage TEXT NOT NULL,
       input_tokens INTEGER, output_tokens INTEGER, PRIMARY KEY(turn,call)

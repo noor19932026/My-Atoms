@@ -8,12 +8,13 @@ function identifiers(...keys: string[]) {
     throw new TypeError("模型用量标识无效");
 }
 
-export function recordAttempt(turn: string, call: string, stage: string): void {
+export function recordAttempt(turn: string, call: string, stage: string, name = "未知"): void {
   identifiers(turn, call);
   if (typeof stage !== "string" || !/^[A-Z_]{1,64}$/.test(stage)) throw new TypeError("模型调用阶段无效");
   debugTransaction(sql => {
     sql.prepare(`INSERT INTO turn_usage_calls(turn,call,stage) VALUES(?,?,?)
       ON CONFLICT(turn,call) DO NOTHING`).run(turn, call, stage);
+    sql.prepare("INSERT OR IGNORE INTO ops_models VALUES(?,?,?)").run(call, /^[a-zA-Z0-9._:/-]{1,100}$/.test(name)?name:"未知", Date.now());
   });
 }
 

@@ -1,0 +1,69 @@
+.ops { --ink:#152d2b; --rule:#dce3dc; --paper:#f4f6f0; --leaf:#126e5c; --lit:#d6f28a; color:var(--ink); background:var(--paper); min-height:100dvh; display:grid; grid-template-columns:218px minmax(0,1fr); font-variant-numeric:tabular-nums }
+.ops h1,.ops h2,.ops p {margin:0}
+.ops h1 {font-size:30px;letter-spacing:-.04em}
+.ops h2 {font-size:17px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+.ops small,.ops p,.ops label,.ops footer {font-size:13px;color:#586b62;font-weight:400}
+.ops button,.ops input,.ops select {padding:9px 14px;border:1px solid var(--rule);background:white;border-radius:8px;min-height:40px}
+.ops input {display:block;margin-top:6px;width:100%}
+.ops button:hover {background:var(--paper)}
+.ops .ops-primary {color:white;background:var(--leaf);font-weight:600;border-color:transparent}
+.ops .ops-primary:hover {background:var(--ink)}
+.ops aside {position:sticky;top:0;height:100dvh;background:#102e29;color:white;display:flex;flex-direction:column;padding:34px 18px 22px;gap:44px}
+.ops-logo {font:italic 700 32px Georgia,serif;letter-spacing:-1px;color:var(--lit);padding-left:10px}
+.ops-logo span {font:600 16px "Segoe UI",sans-serif;letter-spacing:.1px;color:white}
+.ops nav {display:grid;gap:6px;align-content:start;flex:1}
+.ops aside button {background:none;border:0;text-align:left;color:#d6e5dc;white-space:nowrap}
+.ops aside button small {color:#8aa69d;font:12px Consolas,monospace;margin-right:17px}
+.ops aside button:hover {background:#23453d}
+.ops aside [aria-current],.ops aside [aria-current]:hover {background:var(--lit);color:var(--ink);font-weight:600}
+.ops [aria-current] small {color:#416035}
+.ops article {display:grid;min-width:0;width:min(1260px,100%);grid-template-columns:minmax(0,1fr);padding:40px clamp(18px,4vw,64px);margin:0 auto;align-content:start;gap:22px}
+.ops header,.ops header>div+div,.ops footer,.ops-issue,.ops-code {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ops section,.ops-stats,.ops-issue,.ops-code {background:white;border:1px solid var(--rule);border-radius:14px;padding:22px;min-width:0}
+.ops-stats {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:0}
+.ops-stats div {min-width:0;padding:20px clamp(13px,2vw,32px)}
+.ops-stats div+div {border-left:1px solid var(--rule)}
+.ops-stats span {color:#52685d;font-size:13px}
+.ops-stats b {display:block;font:600 clamp(19px,2vw,30px)/1.35 "Segoe UI",sans-serif;letter-spacing:-.03em;overflow-wrap:anywhere;margin-top:6px}
+.ops-grid {display:grid;grid-template-columns:minmax(0,2fr) minmax(200px,1fr);gap:18px}
+.ops section p {margin:12px 0}
+.ops-chart i {display:inline-block;width:10px;height:10px;background:var(--leaf);margin:0 5px 0 0}
+.ops-chart i+i {margin-left:18px;background:#a5cc54}
+.ops-bars {height:178px;display:flex;gap:3%;align-items:end;justify-content:space-evenly;background:repeating-linear-gradient(to top,var(--rule) 0 1px,transparent 1px 25%);margin:22px 0 9px}
+.ops-bars>div {display:flex;align-items:end;gap:2px;height:100%;flex:1;max-width:40px}
+.ops-bars>div:hover {background:var(--paper)}
+.ops-bars span {background:var(--leaf);flex:1;border-radius:3px 3px 0 0}
+.ops-bars span+span {background:#a5cc54}
+.ops-split div {margin-top:19px}
+.ops-split b {float:right}
+.ops-split meter {display:block;width:100%;accent-color:var(--leaf)}
+.ops-table>div {overflow:auto;max-height:62vh;margin:15px -4px 0}
+.ops table {width:100%;border-collapse:collapse;text-align:left;font-size:13px;white-space:nowrap}
+.ops td,.ops th {padding:12px;border-bottom:1px solid var(--rule)}
+.ops th {color:#476456;background:var(--paper);position:sticky;top:0;font-weight:500}
+.ops tbody tr:hover {background:#f6f9f5}
+.ops td button {color:var(--leaf);min-height:0;padding:4px 9px}
+.ops-empty {text-align:center;color:#64796f;padding:42px 0}
+.ops-issue {justify-content:start;align-items:end;gap:18px}
+.ops-issue input {width:138px}
+.ops-code {background:var(--lit);overflow-wrap:anywhere}
+.ops-code code {user-select:all}
+.ops dialog {width:min(960px,96vw);border:0;border-radius:15px;background:var(--paper);color:inherit}
+.ops dialog section {margin-top:12px}
+.ops dialog::backdrop {background:#0d271f77}
+.ops-login {display:grid;grid-template-columns:1fr;place-items:center;background:#102e29}
+.ops-login form {width:min(390px,92vw);display:grid;gap:23px;background:white;border-radius:20px;padding:34px}
+.ops-login .ops-logo,.ops-login .ops-logo span {color:var(--leaf);padding:0}
+.ops [role=alert] {color:#ad3821}
+@media(max-width:900px){
+  .ops {grid-template-columns:minmax(0,1fr)}
+  .ops aside {position:static;height:auto;display:grid;grid-template-columns:1fr auto;padding:13px 18px;gap:12px}
+  .ops nav {display:flex;grid-column:1/-1;grid-row:2;overflow-x:auto}
+  .ops aside button small {display:none}
+  .ops article {padding:22px 14px;gap:15px}
+  .ops-grid {grid-template-columns:minmax(0,1fr)}
+  .ops-stats {grid-template-columns:1fr 1fr}
+  .ops-stats div:nth-child(odd) {border:0}
+  .ops-stats div:nth-child(-n+2) {border-bottom:1px solid var(--rule)}
+  .ops section {padding:17px}
+}
