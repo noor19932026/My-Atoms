@@ -35,17 +35,18 @@ export async function recordMessage(pid: string, base: string | undefined, id: s
 export function journal(pid: string, usage?: Map<string, TurnUsage>) {
   return readTransaction(sql => {
     const turns: { ts: number; lines: ChatLine[] }[] = [];
-    const originals = new Map<string, { prompt: string; ts: number }>();
+    const originals = new Map<string, { prompt: string; ts: number; progressRef: string }>();
     const rows = sql.prepare(`SELECT m.*,p.state AS proposalState,p.run AS applied
       FROM workspace_messages m LEFT JOIN proposals p ON p.pid=m.pid AND m.ref='proposal:'||p.id
       WHERE m.pid=? ORDER BY m.started,m.rowid`).all(pid);
     for (const row of rows) {
       const ref = String(row.ref ?? "");
       const prompt = String(row.prompt), ts = Number(row.started);
-      if (ref) originals.set(ref, { prompt, ts });
+      const progressRef = "message:" + row.id;
+      if (ref) originals.set(ref, { prompt, ts, progressRef });
       if (ref && !ref.startsWith("proposal:")) continue;
       if (row.applied) {
-        originals.set("run:" + row.applied, { prompt, ts });
+        originals.set("run:" + row.applied, { prompt, ts, progressRef });
         continue;
       }
       const finishedAt = row.finished ? Number(row.finished) : undefined;
@@ -56,7 +57,7 @@ export function journal(pid: string, usage?: Map<string, TurnUsage>) {
       const text = waiting ? "服务端已受理，正在同步执行进度。" : !finishedAt ?
         "处理已中断，未收到完成记录。请核对当前版本后重试。" :
         (row.proposalState === "cancelled" ? "方案已取消。" : "") + String(row.reply);
-      turns.push({ ts, lines: [{ role:"me", text:prompt, journal }, { role:"ai", text, journal, finishedAt,
+      turns.push({ ts, lines: [{ role:"me", text:prompt, journal }, { role:"ai", text, journal, progressRef, finishedAt,
         durationMs: finishedAt ? finishedAt-ts : undefined, usage:usage?.get("message:" + id) }] });
     }
     // Read the final job state, not the initial HTTP acknowledgement. This also recovers older debug records.
@@ -70,11 +71,11 @@ export function journal(pid: string, usage?: Map<string, TurnUsage>) {
       const ts = prior?.ts ?? Number(row.started);
       const prompt = prior?.prompt ?? String(row.prompt ?? "");
       if (!prompt || !ts) continue;
-      if (row.run) { originals.set("run:" + row.run, { prompt, ts }); continue; }
+      if (row.run) { originals.set("run:" + row.run, { prompt, ts, progressRef:ref }); continue; }
       if (!row.finished) continue;
       const failed = ["failed","timed_out","needs_review","not_reproduced"].includes(String(row.state));
       const journal: ChatLine["journal"] = { id:String(row.request_key), debugId:String(row.id), state:failed ? "failed" : "done" };
-      turns.push({ ts, lines: [{role:"me", text:prompt, journal}, {role:"ai", journal,
+      turns.push({ ts, lines: [{role:"me", text:prompt, journal}, {role:"ai", journal, progressRef:ref,
         text:String(row.message || "调试已结束。"), finishedAt:Number(row.finished),
         durationMs: Number(row.finished)-ts, usage:usage?.get(ref) }] });
     }

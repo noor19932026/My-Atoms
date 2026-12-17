@@ -170,11 +170,7 @@ export function enqueue(scope: Scope, cmd: Command, prompt: string, issueId?: st
     const revision = core.protection(pid).revision;
     const job: DebugJob = { id: core.uid("dbg_"), issueId: issueId ?? core.uid("issue_"),
       prompt, task, modelCalls: intentCalls, baseVersionId: cmd.baseVersionId, attempts: [], startedAt: now, status: "queued", message: "已接收，等待排查。" };
-    // 已应用的记录与待确认凭据保留，其他历史只保留最近 20 条。
-    sql.prepare(`DELETE FROM debug_jobs WHERE rowid IN (SELECT rowid FROM debug_jobs
-      WHERE pid=? AND owner=? AND preparation IS NULL AND CASE WHEN json_valid(body)
-      THEN json_extract(body,'$.status') NOT IN ('applied','pending_confirmation') END
-      ORDER BY rowid DESC LIMIT -1 OFFSET 20)`).run(pid, owner);
+    // Limit retrieval for model context, never delete past user messages when accepting a new task.
     sql.prepare(`INSERT INTO debug_jobs(id,pid,owner,request_key,signature,revision,preparation,deadline,calls,body)
       VALUES(?,?,?,?,?,?,?,?,?,?)`).run(job.id, pid, owner, cmd.requestId, signature(cmd), revision, preparation, deadline, intentCalls, JSON.stringify(job));
     return { job, ticket: { ...scope, id: job.id, preparation, revision, deadline } };

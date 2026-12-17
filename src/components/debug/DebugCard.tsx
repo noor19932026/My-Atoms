@@ -134,6 +134,16 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
       <summary>复现步骤 · {job.plan.viewport === "mobile" ? "手机" : "桌面"} · {job.plan.steps.length} 步</summary>
       <ol>{job.plan.steps.map((step, i) => <li key={i}>{stepText(step)}</li>)}</ol>
     </details>}
+    {job.attempts.filter(a=>a.checks.length).length>1 && <details>
+      <summary>按目标对比各轮候选</summary>
+      {job.plan?.checks.filter(c=>c.assert!=="noError").map(c=><div key={c.id}>
+        <strong>{c.title}</strong>
+        {job.attempts.map(a=>{
+          const row=a.checks.find(r=>r.id===c.id);
+          return <p key={a.round}>第 {a.round} 轮 · {row ? labels[row.status]+" · "+row.actual : "没有可比结果"}</p>;
+        })}
+      </div>)}
+    </details>}
     {(job.attempts.length > 0 || planError) && <details>
       <summary>处理记录{job.attempts.length > 0 && " · 尝试 " + job.attempts.length + " 轮"}</summary>
       {planError && <p>{job.message}</p>}

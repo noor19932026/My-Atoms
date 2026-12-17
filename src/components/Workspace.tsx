@@ -8,7 +8,8 @@ import PreviewPane from "./PreviewPane";
 import VisualCheck, { type VisualAttachment } from "./VisualCheck";
 import RuntimeService from "./RuntimeService";
 import ProjectMemory from "./agent/ProjectMemory";
-import TurnProgress from "./agent/TurnProgress";
+import { useOutbox } from "./agent/useOutbox";
+import TurnProgress, { TurnHistory } from "./agent/TurnProgress";
 import RequestCard from "./agent/RequestCard";
 import { WorkControls, WorkProgress } from "./agent/WorkActivity";
 import { useWorkActivity, type Ticket, type PartialResult } from "./agent/useWorkActivity";
@@ -105,6 +106,7 @@ export default function Workspace(props: {
   const [repairing, setRepairing] = useState(false);
   const [sending, setSending] = useState("");
   const responding = !!sending;
+  const [revision, setRevision] = useState<{ id:string; kind:"run"|"debug"; text:string }>();
   const [tracking, setTracking] = useState(props.pendingMessage);
   const posting = useRef(false);
   const [discuss, setDiscuss] = useState<boolean>();
@@ -148,6 +150,7 @@ export default function Workspace(props: {
     questions.length ? "请先回答对话中的问题，再从当前草稿发起修复。" :
     running ? "请等待当前任务结束后重新预览。" : undefined;
   const projectUrl = appPath("/api/projects/" + project.id);
+  const outbox = useOutbox(projectUrl, viewer);
   const liveIndex = versions.findIndex(v => v.id === project.publishedVersionId);
   const versionNumber = (id: string) => versions.length - versions.findIndex(v => v.id === id);
   const liveLabel = liveIndex < 0 ? "未发布" : "线上 V" + (versions.length - liveIndex);
@@ -535,6 +538,31 @@ export default function Workspace(props: {
     } catch (error) { showError(error); } finally { posting.current = false; setBusy(false); }
   }
 
+  async function takeBack() {
+    if (!revision || busy || posting.current || viewer) return;
+    setBusy(true);
+    try {
+      if (revision.kind==="run") {
+        const res=await post(appPath("/api/runs/"+revision.id+"/cancel"),{});
+        if (!res.ok) throw Error("任务已经结束，请核对结果。");
+      } else {
+        if (revision.id!==debug.job?.id || !debug.busy) throw Error("调试状态已变化，请同步最新结果。");
+        const res=await post(projectUrl+"/debug/"+revision.id+"/cancel",{});
+        if (res.debugJob?.status!=="cancelled") throw Error("调试已经结束，请核对结果。");
+        debug.accepted(res.debugJob);
+      }
+      setInput(revision.text);
+      setReference(undefined);
+      setDiscuss(false);
+      setMode("auto");
+      setRevision(undefined);
+      setToast("旧任务已停止，核对输入后发送新要求。");
+      await refresh();
+      inputRef.current?.focus();
+    } catch (error) { showError(error); }
+    finally { setBusy(false); }
+  }
+
   async function send(partial?: PartialResult) {
     if (posting.current || (partial ? !canRebuild || partial !== work.partial || !partial.keep.length : !canSend)) return;
     posting.current = true;
@@ -559,6 +587,7 @@ export default function Workspace(props: {
     const command = explicit ? debug.payload(debugMode, prompt, issueId) : undefined;
     const sentId = command ? "debug_" + command.requestId : submission.current?.id;
     setTracking(sentId);
+    outbox.remember(sentId,prompt);
     setMessageError(undefined);
     setFailedUsage(undefined);
     if (!manual && !partial) setInput("");
@@ -568,6 +597,7 @@ export default function Workspace(props: {
       const data = await post(projectUrl + (explicit ? "/debug" : "/runs"),
         explicit ? { prompt, ...command } :
           { ...body, requestId: submission.current?.id }, undefined, ticket);
+      outbox.clear(sentId);
       if (ticket && !ticket.current) return;
       if (ticket && data.partial) {
         work.done(ticket, data.partial, data.error);
@@ -601,6 +631,8 @@ export default function Workspace(props: {
       }
     } catch (error) {
       if (ticket && !ticket.current) return;
+      if (error instanceof RejectedMessage) outbox.clear(sentId);
+      else if (!accepted) void outbox.reconcile(sentId);
       if (!explicit && error instanceof RejectedMessage && error.code !== "in_progress") submission.current = undefined;
       if (!accepted && !manual && !partial) setInput(previous => previous || input);
       if (explicit && error instanceof RejectedMessage) debug.accepted();
@@ -730,7 +762,8 @@ export default function Workspace(props: {
           <div className="panel-body" ref={chatRef} hidden={taskOpen}>
             <div className="chat" aria-live="polite">
               {messages.map((line, index) => {
-                if (line.journal?.debugId && line.journal.debugId === debug.job?.id && !responding) return null;
+                if (line.journal?.debugId && line.journal.debugId === debug.job?.id && !responding &&
+                    debug.job?.baseVersionId === project.draftVersionId) return null;
                 if (line.journal?.state === "waiting" && sending && line.journal.id === tracking) return null;
                 const result = results.get(index);
                 const repair = result?.version && appliedState(result.task, line.text);
@@ -769,8 +802,18 @@ export default function Workspace(props: {
                     }}>重新编辑</button>}
                   {line.role === "ai" && line.journal?.state !== "waiting" && <MessageFooter text={repair ? [repair.label, repairScope, repair.detail].join("\n") : line.text} task={result?.task}
                     finishedAt={line.finishedAt} durationMs={line.durationMs} usage={line.usage}/>}
+                  {line.role==="ai" && !viewer && line.usage && line.progressRef &&
+                    <TurnHistory url={projectUrl} target={line.progressRef}/>}
                 </div>;
               })}
+              {!viewer && outbox.missing.map(row=><div key={row.id} data-unconfirmed="">
+                <div className="msg msg-me"><UserMessage text={row.text}/></div>
+                <div className="msg"><div className="bubble">未确认服务器收到这条消息，原文已暂存在当前标签页。不会自动重发。</div>
+                  <div><button className="btn btn-sm" disabled={locked || !!input} onClick={()=>{setInput(row.text);inputRef.current?.focus();}}>取回原文</button>
+                  <button className="btn btn-sm" onClick={()=>{void outbox.reconcile(row.id);void refresh().catch(showError);}}>核对状态</button>
+                  <button className="btn btn-sm" onClick={()=>outbox.clear(row.id)}>移除本地记录</button></div>
+                </div>
+              </div>)}
               {responding && !collaborating && <div className="msg msg-me"><UserMessage text={sending}/></div>}
               {debug.issue && <div role="alert">{debug.issue} <button className="btn btn-sm" onClick={debug.sync}>同步调试</button></div>}
               {debug.job && !responding && <DebugCard key={debug.job.id} job={debug.job} version={project.draftVersionId}
@@ -844,6 +887,13 @@ export default function Workspace(props: {
               {(messageError || work.partial) && failedUsage && <div className="msg" data-failed-turn="">
                 <TurnUsageDetails usage={failedUsage}/>
               </div>}
+              {!viewer && debug.job?.finishedAt && debug.job.usage && debug.job.baseVersionId===project.draftVersionId &&
+                <TurnHistory key={"progress:"+debug.job.id} url={projectUrl} target={"debug:"+debug.job.id}/>}
+              {!viewer && !busy && (running && run?.mode==="create" || debug.busy) &&
+                <button className="btn btn-sm" disabled={!!input || debug.cancelling} onClick={()=>{
+                  if (debug.busy && debug.job) setRevision({kind:"debug",id:debug.job.id,text:debug.job.prompt});
+                  else if (run) setRevision({kind:"run",id:run.id,text:run.prompt});
+                }}>补充或更正本轮要求</button>}
               {watched && <TurnProgress key={watched} url={projectUrl} target={watched} sync={() => {
                 if (tracking && !sending) { setTracking(undefined); debug.sync(); void refresh().catch(showError); }
               }}/>}
@@ -1051,6 +1101,17 @@ export default function Workspace(props: {
           {otherProjects.length > 0 && <small>切换项目</small>}
           {otherProjects.slice(0,10).map(p => <Link key={p.id} href={"/w/" + p.slug} prefetch={false}>
             <Icon name="layers"/>{projectTitle(p)}</Link>)}
+        </div>
+      </StudioDialog>}
+      {revision && <StudioDialog title="补充或更正" close={()=>setRevision(undefined)}>
+        <div className="project-memory">
+          <p>编辑时原任务继续运行。取回后将停止旧任务，保留已有记录，核对后再发送。</p>
+          <textarea rows={8} aria-label="修订后的完整要求" value={revision.text} maxLength={4000}
+            onChange={e=>setRevision({...revision,text:e.target.value})}/>
+          <button className="btn btn-primary" disabled={busy || !revision.text.trim() || revision.text.length>4000 ||
+            (revision.kind==="debug" ? !debug.busy || debug.job?.id!==revision.id : !running || run?.id!==revision.id)}
+            onClick={()=>void takeBack()}>停止旧任务并取回输入框</button>
+          <button className="btn" disabled={busy} onClick={()=>{setInput(revision.text);setRevision(undefined);}}>仅填入输入框</button>
         </div>
       </StudioDialog>}
       {memoryOpen && <StudioDialog title="项目约定" close={()=>setMemoryOpen(false)} side>

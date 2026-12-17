@@ -3,6 +3,38 @@ import { useEffect, useRef, useState } from "react";
 type Step = { seq:number; text:string; at:number; ms?:number };
 type Packet = { steps:Step[]; started:number; cursor:number; done:boolean };
 
+export function TurnHistory({url,target}:{url:string;target:string}) {
+  const [items,setItems] = useState<Step[]>();
+  const [issue,setIssue] = useState("");
+  const fetching = useRef(false);
+  async function read(){
+    if (fetching.current || items) return;
+    fetching.current=true;
+    setIssue("");
+    try {
+      const lines:Step[]=[];
+      let cursor=0;
+      do {
+        const res=await fetch(url+"/progress?once=1&ref="+encodeURIComponent(target)+"&after="+cursor,
+          {cache:"no-store",signal:AbortSignal.timeout(6000)});
+        if (!res.ok) throw Error();
+        const data:Packet|null=await res.json();
+        if (!data || data.cursor<=cursor) break;
+        lines.push(...data.steps);
+        cursor=data.cursor;
+        if (data.done) break;
+      } while (lines.length<500);
+      setItems(lines);
+    } catch {setIssue("进度暂时不可用，收起后可重新读取。");}
+    finally { fetching.current=false; }
+  }
+  return <details className="turn-history" onToggle={e=>{if(e.currentTarget.open)void read();}}>
+    <summary>查看处理过程</summary>
+    {issue || (!items ? "读取中…" : !items.length ? "没有可回看的步骤" :
+      <ol>{items.map(item=><li key={item.seq}>{item.text}{item.ms!=null && <small> · {(item.ms/1000).toFixed(1)} 秒</small>}</li>)}</ol>)}
+  </details>;
+}
+
 export default function TurnProgress({ url, target, sync }: {url:string; target:string; sync?:()=>void}) {
   const [steps, setSteps] = useState<Step[]>([]);
   const [start, setStart] = useState(Date.now);

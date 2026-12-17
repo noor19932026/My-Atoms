@@ -130,9 +130,11 @@ try {
     "test-p06-contracts.mjs", "test-p06-requests.mjs", "test-p06-decision.mjs", "test-p06-tools.mjs",
     "test-p06-joint.mjs", "test-p06-design.mjs", "test-p06-visual.mjs", "test-p06-views.mjs", "test-p06-goals.mjs",
     "test-p06-candidates.mjs", "test-p06-delivery.mjs", "test-p06-collaboration.mjs", "test-p06-partial.mjs", "test-p06-activity.mjs",
-    ...(process.argv.includes("--browser") ? ["test-p06-readonly.mjs", "test-p06-recovery.mjs", "test-p06-routing.mjs", "test-p07-grid.mjs"] : []),
+    ...(process.argv.includes("--browser") ? ["test-p06-readonly.mjs", "test-p06-recovery.mjs", "test-p06-routing.mjs", "test-p07-grid.mjs",
+      "test-qa-replay.mjs", "test-workspace-journal.mjs", "test-operations.mjs"] : []),
     "test-store.mjs", "test-core-integrity.mjs", "test-extensions.mjs", "test-run-lifecycle.mjs",
     "test-turn-time.mjs", "test-turn-usage-store.mjs", "test-turn-usage-failure.mjs", "test-turn-usage.mjs", "test-repair-patch.mjs", "test-plan-consistency.mjs",
+    "test-turn-cache.mjs", "test-project-notes.mjs", "test-debug-progress.mjs",
     "test-project-context.mjs", "test-app-questions.mjs", "test-p07-recovery.mjs", "test-answer-evidence.mjs",
     "test-debug-plan.mjs", "test-debug-service.mjs", "test-debug-evidence.mjs", "test-agent-entry.mjs",
     ...(process.argv.includes("--browser") ? ["test-agent-loop.mjs", "test-agent-observe.mjs", "test-agent-workbench.mjs", "test-style-delivery.mjs"] : []),
@@ -146,7 +148,7 @@ try {
     "test-design-store.mjs", "test-design-agent.mjs", "test-design-handoff.mjs", "test-design-api.mjs",
   ]) {
     const args = !process.argv.includes("--browser") ? [] : file === "test-debug-service.mjs" ? ["--browser", "--http"] :
-      ["test-p06-delivery.mjs", "test-p06-partial.mjs", "test-p06-activity.mjs"].includes(file) ? ["--browser"] : [];
+      ["test-p06-delivery.mjs", "test-p06-partial.mjs", "test-p06-activity.mjs", "test-workspace-journal.mjs", "test-operations.mjs"].includes(file) ? ["--browser"] : [];
     const task = spawn(process.execPath, ["scripts/" + file, ...args], { env, windowsHide: true, stdio: "inherit" });
     const [code] = await once(task, "exit");
     assert.equal(code, 0, file);

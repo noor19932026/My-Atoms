@@ -133,7 +133,7 @@ import { journal } from "./chat/journal";
 export function conversation(project: Project, runs: Run[], versions = store.listVersions(project.id),
   usage?: Map<string, import("./usage-types").TurnUsage>, includeJournal = true) {
   const byRun = new Map(versions.map(v => [v.runId, v.id]));
-  const { turns, originals } = includeJournal ? journal(project.id, usage) : { turns: [] as { ts: number; lines: ChatLine[] }[], originals: new Map<string, {prompt:string;ts:number}>() };
+  const { turns, originals } = includeJournal ? journal(project.id, usage) : { turns: [] as { ts: number; lines: ChatLine[] }[], originals: new Map<string, {prompt:string;ts:number;progressRef:string}>() };
   for (const r of runs) {
     const complete = r.status === "ready" || r.status === "deployed";
     const link = { runId: r.id, versionId: complete ? byRun.get(r.id) : undefined };
@@ -145,6 +145,7 @@ export function conversation(project: Project, runs: Run[], versions = store.lis
     } else if (r.status === "cancelled" || r.status === "failed") {
       lines.push({ role: "ai", text: r.error || "已取消，草稿保持不变。", ...(r.usage && { usage: r.usage }), ...link });
     }
+    if (includeJournal && lines[1]?.usage) lines[1].progressRef = originals.get("run:" + r.id)?.progressRef ?? "run:" + r.id;
     turns.push({ ts: originals.get("run:" + r.id)?.ts ?? r.startedAt, lines });
   }
   const notes = store.listExchanges(project.id);
@@ -154,7 +155,7 @@ export function conversation(project: Project, runs: Run[], versions = store.lis
     const original = originals.get("exchange:" + note.id);
     turns.push({ ts: original?.ts ?? note.ts, lines: [
       { role: "me", text: original?.prompt ?? note.prompt },
-      { role: "ai", text: note.text, exchangeKind: note.kind, choices: active ? note.choices : undefined,
+      { role: "ai", text: note.text, progressRef: original?.progressRef, exchangeKind: note.kind, choices: active ? note.choices : undefined,
         questions: active ? note.questions : undefined, exchangeId: active ? note.id : undefined, source: note.model,
         finishedAt: note.ts, durationMs: note.durationMs, usage: usage?.get("exchange:" + note.id) },
     ] });
