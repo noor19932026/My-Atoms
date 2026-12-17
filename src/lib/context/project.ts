@@ -113,6 +113,8 @@ function relevant<T>(rows: T[], prompt: string, render: (row: T) => string, coun
     .sort((a, b) => a.i - b.i).map(s => s.row);
 }
 
+import { memoryHints } from "./memory";
+
 export function projectContext(project: Project, prompt: string) {
   const { saved, version } = currentDraft(project);
   const { chain, changes } = lineage(saved);
@@ -130,6 +132,7 @@ export function projectContext(project: Project, prompt: string) {
   // 已确认方案可能明确推翻第一句话，最初想法不再作为硬约束。
   if (!approved) requests.unshift(originalRequest);
   // 即使回复没有通过核验，也能从用户问句定位控件。不得把失败回答或未确认方案写入记忆。
+  const projectNotes = memoryHints(saved.id,version.id);
   const prior = notes.findLast(note => note.kind === "answer" && typeof note.id === "string" && note.id.startsWith("qa_"))?.prompt ?? "";
   const components = componentFacts(version.spec, prompt + "\n" + prior);
   const references = components.filter(c => {
@@ -138,7 +141,7 @@ export function projectContext(project: Project, prompt: string) {
   }).map(c => c.label);
   return {
     version: number, kind: version.spec.web?.kind ?? "data", title: clean(version.spec.appName),
-    originalRequest, plan: approved?.plan ?? null,
+    originalRequest, plan: approved?.plan ?? null, ...(projectNotes && {projectNotes}),
     constraints: activeConstraints(approved?.plan.constraints ?? [], requests, rules),
     lastQuestionControls: compact(references, 12),
     changes: relevant(changes, prompt, r => r.request, 6),

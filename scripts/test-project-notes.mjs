@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import { isolated, seed } from "./test-p04-fixtures.mjs";
+import { registerHooks } from "node:module";
+const env=await isolated();
+const item=await seed(env,"tool");
+const hook=registerHooks({resolve(name,ctx,next){
+  if(ctx.parentURL?.includes("/src/lib/") && name.startsWith(".") && !name.endsWith(".ts")) name+=".ts";
+  return next(name,ctx);
+}});
+const {saveMemory,memory,memoryHints}=await import("../src/lib/context/memory.ts");
+const {lightContext,workspaceHeader}=await import("../src/lib/agents/workspace.ts");
+hook.deregister();
+const {pid,owner}=item.scope, base=item.saved.draftVersionId;
+const fields=memory(pid,base).items;
+assert.equal(memoryHints(pid,base),undefined);
+const first=saveMemory(pid,base,0,{...fields,behavior:"修改时长后仍可暂停",preferences:"深色主题"});
+assert.equal(first.revision,1);
+assert.equal(lightContext(workspaceHeader(pid,owner)).projectNotes.behavior,"修改时长后仍可暂停");
+assert.throws(()=>saveMemory(pid,base,0,fields));
+assert.throws(()=>saveMemory(pid,"stale",1,fields));
+assert.equal(saveMemory(pid,base,1,{...fields,behavior:"密码：不可记录".replace("：",":")}),undefined);
+assert.equal(saveMemory(pid,base,1,fields).revision,2);
+assert.equal(memoryHints(pid,base),undefined);
+assert.equal(env.store.listVersions(pid).length,1);
+console.log("PASS 保存和清空项目约定，拒绝敏感资料、旧修订与过期版本，不生成新版本");

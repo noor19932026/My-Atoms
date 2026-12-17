@@ -3,6 +3,7 @@ import { clean } from "../context/policy";
 import { getVersion, proposalEntry, reserveRequest, readTransaction, uid, saveExchange, sharedDemo, digest, agentTransaction } from "../store";
 import { chatJson, llmModel } from "../llm";
 import type { Exchange } from "../types";
+import { memoryHints, recentOutcome } from "../context/memory";
 import { readShortContext } from "./sources";
 import { executeReadOnlyTool } from "./tools";
 
@@ -43,6 +44,7 @@ export function lightContext(head: Header) {
   if (view?.kind === "history") return { recent: [], view: "history" };
   const brief = readShortContext({ pid, owner }, base, view?.kind === "candidate" ? view.ref : undefined);
   return { recent: brief.recent.map(m => ({ role: m.role, text: m.text })).slice(-8),
+    projectNotes: memoryHints(pid,base,true), recentFailure:recentOutcome(pid,base),
     view: view?.kind, pending: !!head.pending, lastTask: brief.lastTask?.state };
 }
 
@@ -60,6 +62,8 @@ export function replyToTurn(head: Header, prompt: string, text: string, started:
 export function readRecord(head: Header, prompt: string, lookup: "task.result" | "build.location" | "version.summary", started: number) {
   const scope = { owner: head.owner, pid: head.pid };
   const base = head.base!;
+  const prior = lookup === "task.result" && head.view?.kind === "draft" && recentOutcome(head.pid,base);
+  if (prior && prior.error) return replyToTurn(head,prompt,"上次请求未完成。" + prior.error + " [证据 工作台失败记录]",started,"answer",undefined,false);
   const task = readShortContext(scope, base, head.view?.kind === "candidate" ? head.view.ref : undefined).lastTask;
   const ref = lookup === "version.summary" ? base : task?.ref;
   const record = ref && executeReadOnlyTool(scope, base, { taskId: uid("agt_"), requestId: uid("q_"), revision: 1,

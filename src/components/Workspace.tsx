@@ -7,6 +7,7 @@ import CodePane from "./CodePane";
 import PreviewPane from "./PreviewPane";
 import VisualCheck, { type VisualAttachment } from "./VisualCheck";
 import RuntimeService from "./RuntimeService";
+import ProjectMemory from "./agent/ProjectMemory";
 import TurnProgress from "./agent/TurnProgress";
 import RequestCard from "./agent/RequestCard";
 import { WorkControls, WorkProgress } from "./agent/WorkActivity";
@@ -119,6 +120,7 @@ export default function Workspace(props: {
   const taskOpen = !!(props.readOnlyAgent && project.draftVersionId && checkingTask);
   const [runs, setRuns] = useState(props.initialRuns);
   const [projectMenu, setProjectMenu] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const [activity, setActivity] = useState(false);
   const [visual, setVisual] = useState<string>();
   const [otherProjects, setOtherProjects] = useState<Project[]>([]);
@@ -939,6 +941,8 @@ export default function Workspace(props: {
         </section>
         <section className="panel work-pane" aria-label="应用工作区">
           <div className="work-actions">
+            {!viewer && project.draftVersionId && <button className="plain-btn" disabled={locked}
+              onClick={()=>setMemoryOpen(true)}>项目约定</button>}
             <button className="plain-btn" onClick={() => setActivity(true)} title="查看最近一次运行">
               <Icon name="pulse" size={15}/>活动
             </button>
@@ -1048,6 +1052,9 @@ export default function Workspace(props: {
           {otherProjects.slice(0,10).map(p => <Link key={p.id} href={"/w/" + p.slug} prefetch={false}>
             <Icon name="layers"/>{projectTitle(p)}</Link>)}
         </div>
+      </StudioDialog>}
+      {memoryOpen && <StudioDialog title="项目约定" close={()=>setMemoryOpen(false)} side>
+        <ProjectMemory url={projectUrl} close={()=>setMemoryOpen(false)}/>
       </StudioDialog>}
       {activity && <StudioDialog title="运行活动" close={() => setActivity(false)} side>
         <div className="task-panel">

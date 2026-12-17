@@ -86,6 +86,10 @@ function db() {
       base_version TEXT NOT NULL, stage TEXT NOT NULL, at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS agent_prep_history ON agent_preparation_results(pid,owner,base_version,at);
+    CREATE TABLE IF NOT EXISTS project_memory (
+      pid TEXT NOT NULL REFERENCES projects(id), base TEXT NOT NULL, revision INTEGER NOT NULL,
+      body TEXT NOT NULL, PRIMARY KEY(pid,base)
+    );
     CREATE TABLE IF NOT EXISTS debug_progress (
       job TEXT NOT NULL REFERENCES debug_jobs(id), round INTEGER NOT NULL, plan TEXT NOT NULL,
       digest TEXT NOT NULL, spec TEXT NOT NULL, PRIMARY KEY(job,round)
