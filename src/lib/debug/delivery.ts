@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { chatJson } from "../llm";
+import { chatJson, traceStep } from "../llm";
 import { teamModels } from "../agents/team";
 import { partialEvidence, type PartialEvidence } from "../agents/partial";
 import { clean } from "../context/policy";
@@ -60,6 +60,7 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
       stop = true;
       message = "重建目标仍有未核实项，未签发候选。" + message;
     }
+    traceStep("DELIVERY", outcome, { count: checks.length, field: stop ? "stop" : undefined });
     if (outcome === "failed" && checks.length) {
       frozen.progress = partialEvidence(task, prompt, frozen.plan, checks, artifact.hash,
         input.original && !input.paint?.length && !frozen.measures?.length ? frozen.independent : undefined);
@@ -219,7 +220,10 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
       continue;
     }
     const answer = judgment.safeParse(raw);
-    if (!answer.success) return partial();
+    if (!answer.success) {
+      traceStep("ACCEPTANCE", "invalid_schema", { field: answer.error.issues[0]?.path.join(".") });
+      return partial();
+    }
     if (answer.data.outcome === "request_changes") {
       const {requirement,evidence,detail}=answer.data;
       const grounded = requirement && clean(prompt).includes(requirement) && evidence && evidence.length >= 5 &&

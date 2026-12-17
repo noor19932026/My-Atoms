@@ -8,10 +8,32 @@ export function withProposalSignal<T>(signal: AbortSignal, work: () => T) {
 
 // A started HTTP attempt counts even if it later times out or yields an invalid completion.
 // Background workers inherit the request's meter, independently of cancellation or other turns.
-type ModelMeter = (stage: string) => (input: number | null, output: number | null) => void;
-const modelMeter = new AsyncLocalStorage<ModelMeter>();
-export function withModelMeter<T>(meter: ModelMeter, work: () => T) {
-  return modelMeter.run(meter, work);
+type ModelMeter = (stage: string) => { id: string; record: (input: number | null, output: number | null) => void };
+export type TraceEvent = {
+  stage: string; outcome: string; call?: string; at: number; http?: number; ms?: number;
+  sizes?: Record<string, number>; count?: number; field?: string;
+};
+type Sink = (event: TraceEvent) => void;
+const modelMeter = new AsyncLocalStorage<{ meter: ModelMeter; trace: Sink }>();
+export function withModelMeter<T>(meter: ModelMeter, work: () => T, trace: Sink) {
+  return modelMeter.run({ meter, trace }, work);
+}
+
+// Only internal labels and numeric measurements. Never serialize prompt values or provider errors.
+export function traceStep(stage: string, outcome: string, detail: Omit<TraceEvent, "stage" | "outcome" | "at"> = {}) {
+  modelMeter.getStore()?.trace({ stage, outcome, at: Date.now(), ...detail });
+}
+
+function sizesFor(args: ChatRequest) {
+  const sizes: Record<string, number> = { system: args.system.length, user: args.user.length, images: args.images?.length ?? 0 };
+  try {
+    const data = JSON.parse(args.user);
+    for (const key of ["recent","history","memory","component","ui","styles","css","source","files","preview",
+      "evidence","previous","priorAttempts","tools","results","selection","task","observations","correction"]) {
+      if (data?.[key] != null) sizes[key] = JSON.stringify(data[key]).length;
+    }
+  } catch { /* Plain text is measured only by total length. */ }
+  return sizes;
 }
 
 // Only the explicitly selected profile may supply credentials. Never search other providers for a missing value.
@@ -147,47 +169,63 @@ export async function chatText(args: ChatRequest, jsonMode = false): Promise<str
   const signal = AbortSignal.any(signals);
   signal.throwIfAborted();
   const message = content(args);
-  const record = modelMeter.getStore()?.(args.stage ?? "DEFAULT");
-  const res = await fetch(config.endpoint, {
-    method: "POST",
-    redirect: "error",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${config.key}`,
-    },
-    body: JSON.stringify({
-      model: config.model,
-      messages: [
-        { role: "system", content: args.system },
-        { role: "user", content: message },
-      ],
-      temperature: config.temperature,
-      max_tokens: maxTokens,
-      ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
-    }),
-    signal,
-  });
+  const stage = args.stage ?? "DEFAULT";
+  const attempt = modelMeter.getStore()?.meter(stage);
+  const record = attempt?.record;
+  const start = Date.now();
+  let http: number | undefined;
+  let failure = "network_error";
+  if (attempt) traceStep(stage, "sent", { call: attempt.id, sizes: sizesFor(args) });
+  try {
+    const res = await fetch(config.endpoint, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${config.key}`,
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages: [
+          { role: "system", content: args.system },
+          { role: "user", content: message },
+        ],
+        temperature: config.temperature,
+        max_tokens: maxTokens,
+        ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
+      }),
+      signal,
+    });
 
-  const json = (await res.json().catch(error => {
-    if (res.ok) throw error;
-    return {};
-  })) as {
-    choices?: { message?: { content?: string }; finish_reason?: string }[];
-    usage?: { prompt_tokens?: number; completion_tokens?: number };
-  };
+    http = res.status;
+    failure = res.ok ? "invalid_envelope" : "http_error";
+    const json = (await res.json().catch(error => {
+      if (res.ok) throw error;
+      return {};
+    })) as {
+      choices?: { message?: { content?: string }; finish_reason?: string }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
 
-  if (args.onUsage || record) {
-    const count = (n?: number) => n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : null;
-    const input = count(json?.usage?.prompt_tokens);
-    const output = count(json?.usage?.completion_tokens);
-    record?.(input, output);
-    args.onUsage?.(input, output);
+    if (args.onUsage || record) {
+      const count = (n?: number) => n !== undefined && Number.isSafeInteger(n) && n >= 0 ? n : null;
+      const input = count(json?.usage?.prompt_tokens);
+      const output = count(json?.usage?.completion_tokens);
+      record?.(input, output);
+      args.onUsage?.(input, output);
+    }
+    if (!res.ok) throw new Error(`模型调用失败 ${res.status}`);
+    failure = "empty_response";
+    const text = json?.choices?.[0]?.message?.content;
+    if (!text || typeof text !== "string") throw new InvalidModelOutput("模型返回为空");
+    failure = "truncated";
+    if (json.choices?.[0]?.finish_reason === "length") throw new InvalidModelOutput("模型输出超长");
+    failure = "received";
+    return text;
+  } finally {
+    if (attempt) traceStep(stage, signal.aborted ? (deadline.aborted ? "timeout" : "cancelled") : failure,
+      { call: attempt.id, ms: Date.now() - start, http });
   }
-  if (!res.ok) throw new Error(`模型调用失败 ${res.status}`);
-  const text = json?.choices?.[0]?.message?.content;
-  if (!text || typeof text !== "string") throw new InvalidModelOutput("模型返回为空");
-  if (json.choices?.[0]?.finish_reason === "length") throw new InvalidModelOutput("模型输出超长");
-  return text;
 }
 
 export async function chatJson(args: ChatRequest): Promise<unknown> {
@@ -195,6 +233,7 @@ export async function chatJson(args: ChatRequest): Promise<unknown> {
   try {
     return JSON.parse(stripFences(text));
   } catch {
+    traceStep(args.stage ?? "DEFAULT", "invalid_json");
     throw new InvalidModelOutput("模型返回的不是合法 JSON");
   }
 }

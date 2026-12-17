@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { chatJson } from "./llm";
+import { chatJson, traceStep } from "./llm";
 import { clean } from "./context/policy";
 import { lightContext, workspaceHeader, type Header } from "./agents/workspace";
 import { reserveRequest } from "./store";
@@ -44,6 +44,7 @@ async function infer<T extends z.ZodTypeAny>(owner: string, schema: T, system: s
     });
     const result = schema.safeParse(await request());
     if (result.success) return result.data;
+    traceStep("TASK", "invalid_schema", { field: result.error.issues[0]?.path.join(".") });
     const fields = result.error.issues.map(i => i.path.join(".")).join("、").slice(0, 120);
     if (reserveRequest(owner, true)) throw new Error();
     return schema.parse(await request("仅修正返回格式，字段 " + fields + " 不符合约定。未用的可选字段请省略。"));
@@ -98,6 +99,7 @@ export async function iterationIntent(owner: string, project: Pick<Project, "id"
       '仅明确要求整页无滚动或首屏容纳时额外返回顶层 measurement={"operation":"none","quote":"原话","fit":true}。普通长页面不要附加限制。',
   ].filter(Boolean).join("\n"), { prompt: clean(prompt), ...state, ...(issues.length && { issues }),
     selection: hint?.visual?.summary, mode: hint?.mode, active: hint?.active });
+  traceStep("ROUTE", result.route, { field: result.lookup ?? undefined });
   if (result.route !== "change" && result.route !== "repair") return result;
   return { ...result, task: freezeGoals(prompt, result.task, hint?.visual, result.measurement, !!hint?.active || result.followup) };
 }

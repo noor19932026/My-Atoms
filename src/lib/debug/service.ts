@@ -1,5 +1,5 @@
 import * as core from "../store";
-import { llmEnabled, llmModel } from "../llm";
+import { traceStep, llmEnabled, llmModel } from "../llm";
 import { buildProject, type BuildArtifact } from "../builder";
 import { generateApp } from "../codegen";
 import { reviseWithLlm, DataPlanFailure } from "../revise";
@@ -157,6 +157,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
   const pulse = setInterval(touch, 5000);
   function status(state: DebugJob["status"], message: string, call?: "product" | "plan" | "replan" | "diagnosis" | "repair" | "review") {
     signal.throwIfAborted();
+    traceStep("DEBUG", state, { field: call });
     Object.assign(job, { status: state, message });
     checkpoint(ticket, job, call);
   }
@@ -165,12 +166,17 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     if (state === "failed" || state === "needs_review" || state === "timed_out") job.partial = debugProgress(job);
     Object.assign(job, { status: state, message: clean(message).slice(0, 280), finishedAt: Date.now() });
     checkpoint(ticket, job);
+    traceStep("RESULT", state, { count: job.attempts.length, ms: Date.now() - job.startedAt });
   }
   async function observe(plan: DebugPlan, spec: Spec, artifact: BuildArtifact) {
     signal.throwIfAborted();
     checkpoint(ticket);
     const input = { plan, spec, artifact, signal, timeoutMs: Math.min(limits().check, deadline - Date.now()) };
+    const started = Date.now();
     const checks = normalize(plan, await tools.check(input));
+    for (const row of checks) traceStep("BROWSER", row.status, {
+      field: plan.checks.find(c => c.id === row.id)?.assert, ms: Date.now() - started,
+    });
     signal.throwIfAborted();
     checkpoint(ticket);
     if (!validPlan(plan)) throw new core.StaleReview();
@@ -382,6 +388,8 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       anchored = job.diagnosis.findings.some(f => f.evidenceIds.some(id =>
         job.diagnosis?.evidence.some(e => e.id === id && e.source === "source" && e.location)));
     }
+    traceStep("REPAIR_GATE", sourceOnly ? anchored ? "anchored" : "no_source_anchor" : "observed_failure",
+      { field: job.diagnosis.scope ?? "missing_scope" });
     if (job.diagnosis.scope === "external")
       return finish("needs_review", "最终效果依赖项目以外的设备或服务。当前只能调整应用内部行为，未生成修改。");
     if (sourceOnly && isolated && job.diagnosis.scope !== "project")

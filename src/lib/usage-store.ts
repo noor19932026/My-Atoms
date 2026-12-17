@@ -1,4 +1,5 @@
 import { debugTransaction, readTransaction } from "./store";
+import type { TraceEvent } from "./llm";
 import type { TurnUsage } from "./usage-types";
 
 // Only server-generated references and stage names cross this storage boundary.
@@ -38,6 +39,17 @@ export function linkUsage(turn: string, scope: string, ref: string): void {
   });
 }
 
+export function recordTrace(turn: string, event: TraceEvent) {
+  const { at, stage, outcome, call, http, ms, field, count, sizes } = event;
+  identifiers(turn, stage, outcome, ...(call ? [call] : []));
+  const details = JSON.stringify({ http, ms, count, sizes,
+    field: field && /^[a-zA-Z0-9_.-]{1,96}$/.test(field) ? field : undefined });
+  debugTransaction(sql => {
+    sql.prepare("INSERT INTO turn_trace(turn,at,stage,outcome,call,details) VALUES(?,?,?,?,?,?)")
+      .run(turn, at, stage, outcome, call ?? null, details);
+  });
+}
+
 function empty(): TurnUsage {
   return { requests: 0, inputTokens: 0, outputTokens: 0, missingInput: 0, missingOutput: 0, stages: [] };
 }
@@ -70,12 +82,12 @@ function aggregate(rows: Record<string, unknown>[]) {
 export function usageIndex(scope: string): Map<string, TurnUsage> {
   identifiers(scope);
   return readTransaction(sql => {
-    const links = sql.prepare("SELECT ref,turn FROM turn_usage_links WHERE scope=?").all(scope);
+    const links = sql.prepare("SELECT ref,turn FROM turn_usage_links WHERE scope=? AND ref NOT LIKE 'trace:%'").all(scope);
     const result = new Map<string, TurnUsage>();
     if (!links.length) return result;
     // One grouped query per scope. A turn linked to several objects contributes only once.
     const byTurn = aggregate(sql.prepare(totals +
-      "turn IN (SELECT turn FROM turn_usage_links WHERE scope=?)" + grouped).all(scope));
+      "turn IN (SELECT turn FROM turn_usage_links WHERE scope=? AND ref NOT LIKE 'trace:%')" + grouped).all(scope));
     for (const link of links) result.set(String(link.ref), byTurn.get(String(link.turn)) ?? empty());
     return result;
   });

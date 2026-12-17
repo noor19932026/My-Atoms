@@ -1,3 +1,4 @@
+import { traceStep } from "../llm";
 import type { Project, Run, RunEvent, Spec } from "../types";
 import { llmEnabled } from "../llm";
 import { BuildError, type BuildArtifact } from "../builder";
@@ -254,6 +255,7 @@ async function generateWeb(project: Project, prompt: string, kind: WebKind, owne
       if (!issue) throw error;
       const stage = error instanceof BuildError ? "构建" : "生成结果";
       const key = issue.code + ":" + issue.message;
+      traceStep("GENERATION", errors.has(key) ? "no_progress" : "rejected", { field: issue.code });
       if (issue.code === "timeout" || issue.code === "compiler" || errors.has(key) || !reserve()) {
         const attempt = correction ? "自动修正后仍未通过" : "未通过";
         const detail = issue.code === "patch"

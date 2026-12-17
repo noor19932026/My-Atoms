@@ -1,6 +1,6 @@
-import { withModelMeter } from "./llm";
+import { traceStep, withModelMeter } from "./llm";
 import { readTransaction, uid } from "./store";
-import { linkUsage, recordAttempt, recordTokens, turnUsage, usageIndex } from "./usage-store";
+import { recordTrace, linkUsage, recordAttempt, recordTokens, turnUsage, usageIndex } from "./usage-store";
 import type { TurnUsage } from "./usage-types";
 import type { DesignSession } from "./design/types";
 import type { DebugJob } from "./debug/types";
@@ -25,10 +25,10 @@ export function usageTurn() {
         const call = uid("call_");
         track(() => recordAttempt(turn, call, stage));
         for (const attach of pending.splice(0)) attach();
-        return (input, output) => {
+        return { id: call, record: (input, output) => {
           if (input !== null || output !== null) track(() => recordTokens(turn, call, input, output));
-        };
-      }, work);
+        } };
+      }, work, event => { if (started) track(() => recordTrace(turn, event)); });
     },
     link(scope: string, ref: string) {
       // A replay or a cancelled button starts no new request. Never backfill older turns with zero.
@@ -98,9 +98,21 @@ type Result = {
 // Their final totals are read when the job reaches its terminal state, never frozen at HTTP 202.
 export async function projectTurn(pid: string | undefined, work: (linkDiscussion: (id: string) => void) => Promise<Response>) {
   const turn = usageTurn();
-  const response = await turn.run(() => work(id => {
-    if (pid) turn.link(projectKey(pid), "exchange:" + id);
-  }));
+  // Link the first model attempt before awaiting it, even if the worker later exits.
+  if (pid) turn.link(projectKey(pid), uid("trace:"));
+  const response = await turn.run(async () => {
+    const start = Date.now();
+    try {
+      const result = await work(id => {
+        if (pid) turn.link(projectKey(pid), "exchange:" + id);
+      });
+      traceStep("REQUEST", result.ok ? "responded" : "rejected", { http: result.status, ms: Date.now() - start });
+      return result;
+    } catch (error) {
+      traceStep("REQUEST", "exception", { ms: Date.now() - start });
+      throw error;
+    }
+  });
   if (!response.headers.get("content-type")?.includes("application/json")) return response;
   const data = await response.clone().json().catch(() => null) as Result | null;
   if (!data || typeof data !== "object") return response;

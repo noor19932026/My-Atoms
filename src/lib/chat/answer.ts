@@ -1,4 +1,4 @@
-import { chatJson, llmEnabled, llmModel } from "../llm";
+import { traceStep, chatJson, llmEnabled, llmModel } from "../llm";
 import * as store from "../store";
 import { projectContext } from "../context/project";
 import { projectEvidence } from "../debug/evidence";
@@ -110,9 +110,12 @@ export async function answerQuestion(project: Project, prompt: string, owner: st
   try {
     const raw = await chatJson({ system, user: JSON.stringify(context), stage: "QUESTION" });
     result = assessAnswer(raw, context);
+    traceStep("ANSWER", result.stats.rejected ? "evidence_rejected" : "accepted",
+      { count: result.stats.rejected, field: result.stats.mode });
     // No raw questions, code, model output, user identifiers or provider errors in logs.
     console.info("[app-answer] evidence", result.stats);
   } catch {
+    traceStep("ANSWER", "no_usable_reply");
     console.warn("[app-answer] no usable model response");
     return Response.json({ error: "本次应用答疑未获得有效回复，请稍后重试。草稿与待确认方案保持不变。" }, { status: 503 });
   }

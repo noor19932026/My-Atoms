@@ -8,7 +8,7 @@ import { verifyRepair } from "./modules/verification";
 import { inspectRules } from "./protection";
 import { features } from "./features";
 import { buildFinding, finding } from "./diagnosis";
-import { llmEnabled, llmModel } from "./llm";
+import { traceStep, llmEnabled, llmModel } from "./llm";
 import { prepareWeb, webSummary } from "./web/engine";
 import { buildWeb, webFiles } from "./web/build";
 import { offlineHint, webIntent } from "./web/intent";
@@ -89,6 +89,7 @@ export async function propose(project: Project, prompt: string, owner: string, p
       model: llmModel("DEVELOPMENT"), baseVersionId: project.draftVersionId! }, previous?.id, preparationId, discussion,
       { owner, files: result.files, artifact: result.artifact, task: result.task ?? task }));
     stage = undefined;
+    traceStep("RESULT", "proposal");
     return { proposal };
   } finally {
     if (renew) clearInterval(renew);
@@ -229,6 +230,7 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
         await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
         store.commitVersion(run, candidate ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成",
           spec, files, artifact);
+        traceStep("RESULT", "committed");
       } finally {
         clearInterval(timer);
       }
@@ -265,7 +267,9 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
     await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
     const label = run.mode === "iterate" ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成";
     store.commitVersion(run, label, spec, files, artifact);
+    traceStep("RESULT", "committed");
   } catch (error) {
+    traceStep("RESULT", error instanceof WebFailure ? "web_failure" : error instanceof DataPlanFailure ? "data_failure" : "run_failed");
     if (error instanceof WebFailure || error instanceof DataPlanFailure) {
       const diagnostic = { ...finding("generation", "构建", error.message, run.baseVersionId),
         title: error instanceof WebFailure ? "Web 应用未生成" : "数据应用未生成",

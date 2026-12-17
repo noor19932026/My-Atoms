@@ -1,4 +1,5 @@
 // Failure-only transport tests. No external host, model response text or successful application.
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -74,6 +75,17 @@ try {
   const calls = readTransaction(sql => sql.prepare("SELECT * FROM turn_usage_calls").all());
   assert.equal(calls.length, 4);
   assert.doesNotMatch(JSON.stringify(calls), /do-not-store|local-non-secret|busy|empty|offline-failure/);
+  const report = scope => JSON.parse(execFileSync(process.execPath, ["scripts/turn-trace.mjs", scope],
+    { encoding: "utf8" }));
+  const trace = report("project:p1");
+  assert.equal(trace.events.filter(e => e.outcome === "sent").length, 3);
+  assert.deepEqual(trace.events.filter(e => e.call && e.outcome !== "sent").map(e => e.outcome),
+    ["http_error", "empty_response", "http_error"]);
+  assert.equal(trace.events.at(-1).http, 503);
+  assert.equal(trace.events.find(e => e.http === 429).input_tokens, 4);
+  assert.equal(report("project:p2").events.filter(e => e.outcome === "sent").length, 1);
+  assert.doesNotMatch(JSON.stringify(trace), /do-not-store|local-non-secret|busy|empty"|incomplete/);
+  console.log("PASS 失败轮次可按项目回查，传输状态、耗时和上下文大小不含原文");
   console.log("PASS 配置拒绝及发送前取消没有请求，明细不写入指令、模型正文或凭据");
 } finally {
   server.close();

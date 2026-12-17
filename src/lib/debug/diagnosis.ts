@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { chatJson } from "../llm";
+import { chatJson, traceStep } from "../llm";
 import { clean } from "../context/policy";
 import type { DebugDiagnosis, DebugEvidence, DebugFinding, DebugPlan, Observation } from "./types";
 
@@ -95,7 +95,10 @@ export async function refineDiagnosis(report: DebugDiagnosis, files: Record<stri
       evidence: report.evidence, previous, files: sources }),
   });
   const parsed = analysis.safeParse(raw);
-  if (!parsed.success) return report;
+  if (!parsed.success) {
+    traceStep("DIAGNOSIS", "invalid_schema", { field: parsed.error.issues[0]?.path.join(".") });
+    return report;
+  }
   const evidence = [...report.evidence];
   const findings = [...report.findings];
   for (const hypothesis of parsed.data.hypotheses) {
@@ -121,6 +124,7 @@ export async function refineDiagnosis(report: DebugDiagnosis, files: Record<stri
     if (summary && !findings.some(f => f.summary === summary))
       findings.push({ status: "suspected", summary, evidenceIds: [...new Set(ids)] });
   }
+  traceStep("DIAGNOSIS", parsed.data.scope ?? "scope_missing", { count: findings.length - report.findings.length });
   const next = parsed.data.next && short(parsed.data.next, 240);
   return normalizeDiagnosis({ ...report, scope: parsed.data.scope, evidence, findings, ...(next && { next }) });
 }

@@ -1,3 +1,4 @@
+import { traceStep } from "../llm";
 import { z } from "zod";
 import { clean } from "../context/policy";
 import { inspectPreview, previewTestGuide, validPreviewTests } from "../qa/debug";
@@ -67,6 +68,7 @@ export function workbench(input: Input, files: Record<string, string>) {
     const parsed = reader.safeParse(raw);
     if (!parsed.success || seen.has(JSON.stringify(parsed.data)) || history.length >= 3) return false;
     const request = parsed.data;
+    traceStep("TOOL", request.tool, { count: history.length + 1 });
     seen.add(JSON.stringify(request));
     input.signal?.throwIfAborted();
     let observation: unknown;

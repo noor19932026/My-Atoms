@@ -90,6 +90,11 @@ function db() {
       owner TEXT NOT NULL, pid TEXT NOT NULL REFERENCES projects(id), id TEXT NOT NULL,
       signature TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER, body TEXT, PRIMARY KEY(owner,pid,id)
     );
+    CREATE TABLE IF NOT EXISTS turn_trace (
+      seq INTEGER PRIMARY KEY, turn TEXT NOT NULL, at INTEGER NOT NULL, stage TEXT NOT NULL,
+      outcome TEXT NOT NULL, call TEXT, details TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS trace_by_turn ON turn_trace(turn,seq);
     CREATE TABLE IF NOT EXISTS turn_usage_calls (
       turn TEXT NOT NULL, call TEXT NOT NULL, stage TEXT NOT NULL,
       input_tokens INTEGER, output_tokens INTEGER, PRIMARY KEY(turn,call)
