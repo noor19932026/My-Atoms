@@ -184,27 +184,42 @@ def timed(page, checks, duration, started, targets=(), scene_entry=False):
     return tasks
 
 
-def grid_geometry(page, expected):
-    shape, _, dimensions = expected.partition("@")
+def grid_geometry(page, expected, target="@page"):
+    from debug_layout import MEASURE
+    geometry, _, minimum = expected.partition(" numbers=")
+    shape, _, dimensions = geometry.partition("@")
     rows, cols = map(int, shape.split("x"))
     size = list(map(int, dimensions.split("x"))) if dimensions else None
-    # 平台固定的只读探针。模型只提供期望数值，不能传入浏览器脚本或选择器。
-    measured = page.locator("#root").evaluate("""(root, count) => {
-        const visible = e => e.checkVisibility({opacityProperty:true,visibilityProperty:true})
-            && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0;
+    # No model-provided selectors or scripts. A reference is re-resolved for every candidate.
+    scan = r"""(root, request) => {
+        const {count, ref, digits} = request;
+        const shown = e => e.checkVisibility({opacityProperty:true,visibilityProperty:true});
+        const visible = e => shown(e) && e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().height > 0;
         const candidates = [];
-        const nodes = root.querySelectorAll("*");
+        const nodes = ref ? (""" + MEASURE + r""")(root,ref) : root.querySelectorAll("*");
         if (nodes.length > 5000) return [];
         for (const container of nodes) {
-            if (!container.childElementCount || !visible(container)) continue;
+            if (!container.childElementCount || !shown(container)) continue;
             const direct = [...container.children];
             let cells = direct;
             if (direct.length !== count && direct.length >= 2 && direct.every(e =>
                 e.childElementCount > 1 && e.childElementCount === direct[0].childElementCount)) {
                 cells = direct.flatMap(e => [...e.children]);
             }
-            if (cells.length !== count || !cells.every(visible)) continue;
             const box = container.getBoundingClientRect();
+            const style = getComputedStyle(container);
+            const declared = style.gridTemplateColumns !== "none" && style.gridTemplateRows !== "none";
+            if (cells.length !== count && !ref) continue;
+            const seen = cells.filter(visible).length;
+            if (cells.length !== count || !visible(container) || seen !== count) {
+                // Hidden children may belong to a responsive variant. A collapsed visible
+                // layout and a deliberately hidden element are different observations.
+                if (!ref && (!cells.every(shown) || (!declared && container.getAttribute("role") !== "grid"))) continue;
+                candidates.push({broken:true, cells:cells.length, seen, w:Math.round(box.width),
+                    h:Math.round(box.height), display:style.display});
+                if (candidates.length>1) break;
+                continue;
+            }
             const rects = cells.map(e => e.getBoundingClientRect());
             const axis = name => {
                 const points = rects.map(r => r[name]).sort((a,b)=>a-b);
@@ -219,19 +234,52 @@ def grid_geometry(page, expected):
                 Math.abs(r.width-rects[0].width)<=1 && Math.abs(r.height-rects[0].height)<=1);
             const separate = xs.every((x,i)=>!i || x-xs[i-1]>=rects[0].width-1) &&
                 ys.every((y,i)=>!i || y-ys[i-1]>=rects[0].height-1);
+            // Count distinct occupied cells. A separate overlay may hold the text, but its
+            // center must be inside a cell, in the same panel and not occluded by another layer.
+            const occupied = new Set();
+            if (digits) {
+                const host = container.parentElement || container;
+                const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+                let n, budget=5000;
+                while ((n=walker.nextNode()) && --budget>0) {
+                    const el = n.parentElement;
+                    if (!/^[+-]?\d+(?:\.\d+)?$/.test(n.nodeValue.trim()) || !visible(el)) continue;
+                    const s = getComputedStyle(el);
+                    if (s.fontSize === "0px" || s.color === "transparent" || (s.color.startsWith("rgba(") && s.color.endsWith(", 0)"))) continue;
+                    const range = document.createRange();
+                    range.selectNodeContents(n);
+                    const r = range.getBoundingClientRect();
+                    if (!r.width || !r.height) continue;
+                    const x=r.left+r.width/2, y=r.top+r.height/2;
+                    const hit=document.elementFromPoint(x,y);
+                    if (!hit || (!el.contains(hit) && s.pointerEvents!=="none")) continue;
+                    const index = rects.findIndex(c => x>=c.left && x<c.right && y>=c.top && y<c.bottom);
+                    if (index>=0 && (container.contains(el) || !el.closest("header,footer,nav,h1,h2,h3,button")))
+                        occupied.add(index);
+                }
+            }
             candidates.push({cells:rects.length, rows:ys.length, cols:xs.length, w:Math.round(box.width),
-                h:Math.round(box.height), regular:complete && fits && separate});
-            if (candidates.length>1) return [];
+                h:Math.round(box.height), regular:complete && fits && separate, occupied:occupied.size});
+            if (candidates.length>1) break;
         }
         return candidates;
-    }""", rows * cols)
+    }"""
+    measured = page.locator("#root").evaluate(scan, {
+        "count": rows * cols, "ref": target[5:] if target.startswith("@ref:") else "", "digits": bool(minimum)
+    })
     if len(measured) != 1:
-        return None, "无法唯一定位完整网格，需核对页面结构"
+        return None, "有多组可能的网格，请指定容器" if measured else "未定位到匹配网格，请核对结构、状态或绘制方式"
     grid = measured[0]
+    if grid.get("broken"):
+        return False, (f'网格容器 {grid["w"]}×{grid["h"]} px，display={grid["display"]}，'
+                       f'DOM 子项 {grid["cells"]} 个，实际有面积且可见 {grid["seen"]} 个，要求 {rows * cols} 个')
     passed = grid["regular"] and (grid["rows"], grid["cols"]) == (rows, cols)
     if size:
         passed = passed and [grid["w"], grid["h"]] == size
     actual = f'{grid["rows"]} 行 {grid["cols"]} 列，{grid["w"]}×{grid["h"]} px，{grid["cells"]} 个可见单元格'
+    if minimum:
+        passed = passed and grid["occupied"] >= int(minimum)
+        actual += f'，可见数字占据 {grid["occupied"]} 个不同格子'
     return passed, actual + ("" if grid["regular"] else "，存在异常尺寸、重叠或溢出")
 
 
@@ -243,7 +291,7 @@ def evaluate(page, check, sandbox, saved, series, started, progressing, before_k
     if key == "noError":
         return result(not sandbox.errors, "发现运行异常" if sandbox.errors else "未捕获异常", "页面异常、未处理拒绝与控制台错误")
     if key == "grid":
-        return result(*grid_geometry(page, expected), "预期 " + expected + "，按实际可见元素位置核对")
+        return result(*grid_geometry(page, expected, target), "预期 " + expected + "，按实际可见元素位置核对")
     if key == "layout":
         return result(*check_layout(page, target, expected, unique))
     if key in ("persisted", "absent"):

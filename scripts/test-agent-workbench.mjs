@@ -29,6 +29,10 @@ const original = { spec: app.spec, artifact: app.artifact, files: env.web.webFil
 const request = { kind:"site", prompt:app.prompt, previous:app.spec.web, diagnosticRepair:true };
 assert.equal(webPrompt(request).byLine, false);
 assert.equal(webPrompt({ ...request, diagnosticFormat:"line" }).byLine, true);
+const styleRequest = webPrompt({ ...request, diagnosticFormat:"css" });
+assert.equal(styleRequest.styleOnly, true);
+assert.match(styleRequest.system, /JSON/);
+assert.equal(webPrompt({ ...request, diagnosticFormat:"literal" }).styleOnly, false);
 const patch = { summary:"修改文字颜色", edits:[{ file:"css", find:"#eeeeee", replace:"#111111" }] };
 assert.throws(() => applyEdits(patch, app.spec.web, true));
 assert.equal(applyEdits(patch, app.spec.web, false).css, app.spec.web.css.replace("#eeeeee", "#111111"));

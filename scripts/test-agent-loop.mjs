@@ -15,7 +15,7 @@ const hook = registerHooks({ resolve(name, ctx, next) {
   return next(name, ctx);
 } });
 const { creationIntent, iterationIntent } = await import("../src/lib/agent-intent.ts");
-const { candidateEvidence, groundedReview } = await import("../src/lib/debug/source-review.ts");
+const { candidateEvidence, coverageScope, groundedReview } = await import("../src/lib/debug/source-review.ts");
 const { checkDelivery } = await import("../src/lib/debug/delivery.ts");
 hook.deregister();
 
@@ -114,6 +114,10 @@ assert.equal(candidateEvidence({ ...jobEvidence, attempts:[{digest:"candidate", 
 assert.equal(candidateEvidence({ ...jobEvidence, attempts:[{digest:"candidate", checks:[after]}] }), undefined);
 const gap = { outcome:"gap", requirement:"0表示空白", evidence:"String(value)", reason:"零值被显示为数字" };
 const snippet = { "src/App.tsx":"<span>{String(value)}</span>" };
+assert.deepEqual(coverageScope({ outcome:"covered" }, feedback), []);
+assert.deepEqual(coverageScope({ outcome:"inspect", requirements:["0表示空白"] }, feedback), ["0表示空白"]);
+assert.equal(coverageScope({ outcome:"inspect", requirements:["凭空附加要求"] }, feedback), undefined);
+assert.equal(coverageScope({ outcome:"inspect", requirements:[] }, feedback), undefined);
 assert.equal(groundedReview(gap, feedback, snippet).accept, false);
 assert.equal(groundedReview(gap, feedback, {}), undefined);
 assert.equal(groundedReview(gap, "只处理错位", snippet), undefined);

@@ -184,11 +184,20 @@ MEASURE = r"""(root, controls) => {
     const style = getComputedStyle(el);
     const display = style.display.replace(/^inline-/, '');
     const children = [...el.children];
+    // Explicit tracks, an ineffective display mode and zero-area cells together identify a collapsed grid.
+    // Exclude hidden tabs, intentional overlays and layouts that have a usable fallback.
+    const collapsedGrid = !shown && (box.width>0 || box.height>0) && style.display==='block' &&
+      style.gridTemplateColumns!=='none' && style.gridTemplateRows!=='none' &&
+      el.checkVisibility({opacityProperty:true,visibilityProperty:true}) &&
+      children.length>=2 && children.length<=1024 && children.every(child=>{
+        const r=child.getBoundingClientRect();
+        return (!r.width || !r.height) && child.checkVisibility({opacityProperty:true,visibilityProperty:true});
+      });
     // 仅内部比对用，类名和 ID 不离开浏览器。
     const keys=[el.localName,...[...el.classList].slice(0,20).map(c=>'.'+c)];
     if (el.id) keys.push('#'+el.id);
     items.push({
-      tag, ref:own, depth, ...(parent && {parent}),
+      tag, ref:own, depth, ...(parent && {parent}), ...(collapsedGrid && {collapsedGrid:children.length}),
       display: ['block','grid','flex','inline','contents','none'].includes(display) ? display : 'other',
       visible:Number(shown), children:num(children.length),
       x:num(box.x),y:num(box.y),width:num(box.width),height:num(box.height),

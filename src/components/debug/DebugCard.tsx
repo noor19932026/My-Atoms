@@ -68,8 +68,12 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
   const missing = goals.filter(c => !latest?.checks.some(v => v.id === c.id && v.status === "passed"));
   const comparison = !!latest?.checks.length;
   const noProposal = current && !running && !pending && !applied && job.status !== "superseded";
+  const unmeasured = job.baseline?.find(c => c.status === "needs_review");
+  const stopped = job.diagnosis?.scope === "external" ? "需要外部能力" :
+    unmeasured ? "原稿目标未能测量" : job.diagnosis?.reproduction === "reproduced" ? "已复现，等待处理" :
+    !job.plan ? "检查条件待确认" : "修复依据不足";
   const label = !current ? "历史调试" : pending && !matched ? "正在核对方案" : matched && job.manualReview ? "可试用修改" :
-    job.status === "needs_review" && !job.attempts.length ? "尚未生成修改" : status[job.status];
+    job.status === "needs_review" && !job.attempts.length ? stopped : status[job.status];
   // 兼容旧版计划校验失败的记录。内部参数无法由用户修正。
   const planError = job.message?.startsWith("无法安全复测");
   const note = planError ? "平台未能自动检查这个目标，未生成修改。" : job.message;
@@ -79,6 +83,9 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
       <small>{name(job.baseVersionId)}{applied && job.versionId && " → " + name(job.versionId)}</small></header>
     <p className={styles.goal}>{job.prompt}</p>
     {current && note && !pending && <p>{note}</p>}
+    {noProposal && job.status === "needs_review" && !job.attempts.length && <small>
+      尚未生成修改{unmeasured && !note?.includes(unmeasured.actual) ? " · " + unmeasured.actual : ""}
+    </small>}
     {!current && <p>报告仅适用于当时的版本。</p>}
     {noProposal && <p className={styles.notice}>草稿未变。{invalidLayout
       ? "旧检查未能正确测量布局。继续修复时会重新制定检查计划。"

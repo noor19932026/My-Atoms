@@ -6,6 +6,18 @@ export const layoutRef = /^@ref:e[0-9a-f]{8}$/;
 const metric = /^(?:size=[1-9]\d{0,3}x[1-9]\d{0,3}|(?:width|height|fontSize)=[1-9]\d{0,3}|(?:x|y)=-?(?:0|[1-9]\d{0,3})|gap=(?:0|[1-9]\d{0,3})|row=(?:[2-9]|[12]\d|3[0-2])|fitX|fitY|centerX|centerY|inView|uncovered|equalWidth|equalGap|rowCenter)$/;
 const layoutClaim = /无滚动|滚动条|适配首屏|溢出|不裁切|居中|等宽|间距|对齐|遮挡|未被覆盖|尺寸|字号|宽度|高度|颜色|底色|背景色|对比度|#[0-9a-f]{6}|no[-_ ]?scroll|overflow|cent(?:er|re)ed|unobstructed|spacing|aligned/i;
 
+export function validGrid(value = "") {
+  const shape = /^(\d{1,2})x(\d{1,2})(?:@[1-9]\d{0,3}x[1-9]\d{0,3})?(?: numbers=([1-9]\d{0,3}))?$/.exec(value);
+  if (!shape || ![shape[1], shape[2]].every(n => !n.startsWith("0") && Number(n) <= 32)) return false;
+  return !shape[3] || Number(shape[3]) <= Number(shape[1]) * Number(shape[2]);
+}
+
+export function weakGridCheck(checks: Check[], check: Check) {
+  return check.role === "goal" && check.target === "@page" && ["contains","equals"].includes(check.assert) &&
+    /^\d+$/.test(check.expected ?? "") &&
+    checks.some(c => c.assert === "grid" && c.after === check.after);
+}
+
 export function layoutIssue(check: Pick<Check, "assert" | "target" | "expected" | "title" | "from">) {
   const { assert, target, expected = "", title = "" } = check;
   if (assert === "layout") {
@@ -25,8 +37,8 @@ export function layoutIssue(check: Pick<Check, "assert" | "target" | "expected" 
       return "layout 的检查标题超出实际测量范围。只描述已测的指标，颜色和对比度另用样式测量";
     return;
   }
-  if (layoutRef.test(target)) return "结构引用只能用于 layout";
-  if (assert === "grid" && (/^1x1(?:@|$)/.test(expected) || /画布|canvas|按钮.*(?:居中|间距|对齐)/i.test(title)))
+  if (layoutRef.test(target) && assert !== "grid") return "结构引用只能用于 layout 或 grid";
+  if (assert === "grid" && (/^1x1(?:@| |$)/.test(expected) || /画布|canvas|按钮.*(?:居中|间距|对齐)/i.test(title)))
     return "grid 仅核实重复单元格。请用 layout 定位实际元素或按钮组父容器";
   if (assert === "equals" || assert === "contains" || assert === "visible") {
     const literal = expected && title.includes(expected) && /文字|文案|字样|文本|literal/i.test(title) &&

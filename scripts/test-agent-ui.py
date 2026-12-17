@@ -112,6 +112,7 @@ def check(browser, bundle, width, kind):
         expect(page.locator(".composer-row .btn-primary")).to_be_disabled()
         editor.fill("")
         if kind == "unresolved":
+            expect(report).to_contain_text("检查条件待确认")
             expect(report).to_contain_text("尚未生成修改")
             assert "待人工复测" not in report.inner_text() and "checks.1.target" not in report.inner_text()
             expect(card).to_have_count(0)

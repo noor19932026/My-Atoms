@@ -83,6 +83,13 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
   if (input.paint?.length) record(input.paint);
   if (input.paint?.some(r => r.status === "failed")) return report("failed", "候选仍有未通过的样式测量。");
   const loaded = await inspectPreview({ spec, artifact, signal });
+  const collapse = loaded.evidence.find(e => e.code === "preview.collapsed_grid");
+  if (collapse) {
+    traceStep("ACCEPTANCE", "collapsed_grid");
+    record([{ id: collapse.id, status: "failed", expected: "网格布局具有实际尺寸", actual: collapse.summary,
+      detail: "布局模板没有生效" }]);
+    return report("failed", collapse.summary + "请为当前组件提供实际 CSS 和非零容器尺寸，不依赖外部样式库。");
+  }
   if (loaded.status === "failed") return report("failed", "隔离预览启动异常。" + loaded.summary +
     JSON.stringify(loaded.evidence.filter(e => e.location).map(e => e.location)));
   const partial = (hint = "") => frozen.failed ? report("failed", "先前未通过的必检项无法复核，保留原稿。" + hint, true) :

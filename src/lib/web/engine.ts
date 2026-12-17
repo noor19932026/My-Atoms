@@ -136,7 +136,7 @@ export async function verifyCandidate(previous: WebContent, web: WebContent, pro
 
 // 每轮只申请一次真实补丁。编辑基准可以是已核验部分行为的隔离候选。
 export async function debugWeb(project: Project, instruction: string, prompt: string, signal: AbortSignal,
-  working?: WebContent, range?: RepairRange, format?: "literal" | "line", styleProbe?: { open: string[] },
+  working?: WebContent, range?: RepairRange, format?: "literal" | "line" | "css", styleProbe?: { open: string[] },
   task?: DebugJob["task"]) {
   const previous = project.spec?.web;
   if (!previous || !llmEnabled()) throw new WebFailure(offlineHint);

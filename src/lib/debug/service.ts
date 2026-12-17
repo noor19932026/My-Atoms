@@ -19,7 +19,7 @@ import { repeatsPlan } from "./intent";
 import { layoutGoal, visualRequest } from "./visual-request";
 import { candidateDiff, failedAttempts, repairInstruction } from "./memory";
 import { DiagnosisRecovery, baselineDiagnosis, boundedEvidence, refineDiagnosis, normalizeDiagnosis } from "./diagnosis";
-import { reviewSourceFix, reviewUncovered } from "./source-review";
+import { reviewProgress, reviewSourceFix, reviewUncovered } from "./source-review";
 import { productAgent, resolveDispute, ScopeError } from "../agents/team";
 import { debugProgress } from "../agents/partial";
 import { sourceObservations } from "./source-observations";
@@ -49,7 +49,7 @@ export function constrainDebugRevision(before: Spec, after: Spec, prompt: string
 }
 
 async function proposeFix(project: Project, instruction: string, prompt: string, signal: AbortSignal,
-  working?: Spec, evidence: DebugEvidence[] = [], format?: "literal" | "line", styleProbe?: { open: string[] },
+  working?: Spec, evidence: DebugEvidence[] = [], format?: "literal" | "line" | "css", styleProbe?: { open: string[] },
   task?: DebugJob["task"]) {
   const before = project.spec!;
   if (before.web) return debugWeb(project, instruction, prompt, signal, working?.web,
@@ -300,13 +300,14 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     let reviewPreservation = false;
     if (isolated && mode === "repair" && plan && job.baseline && deadline - Date.now() > 65000) {
       const gaps = layoutGaps(plan, job.baseline);
-      if (gaps.some(c => c.assert !== "grid" && c.target !== "@page")) {
+      if (gaps.some(c => c.assert === "grid" ?
+          first?.elements.some(e => e.children >= 2 && (e.display === "grid" || e.collapsedGrid)) : c.target !== "@page")) {
         status("planning", "布局对象无法可靠定位，正在核对目标并重测原稿。", "replan");
         try {
           const revised = await tools.plan(project, job.prompt, previous, signal, projectFacts, {
             plan, baseline: job.baseline,
             reason: "只修正未定位布局项 " + gaps.map(c => c.id).join("、") +
-              " 的 target。使用同一对象唯一的语义目标或预览引用。保持 id、指标、步骤、视口和其他检查不变。",
+              " 的 target。网格必须选对应容器的 @ref:结构引用，其他用同一对象的语义目标或预览引用。保持 id、指标、步骤、视口和其他检查不变。",
           }, context);
           if (revised.digest !== plan.digest && retargetsLayout(plan, revised, gaps)) {
             const retry = await observe(revised, version.spec, base);
@@ -438,14 +439,25 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       locations.every(f => f.endsWith(".tsx")) && !repairRange(project.spec.web.tsx, sourceFacts) ? "line" : undefined;
     if (project.spec.web?.css && plan?.checks.some(c => ["grid","layout"].includes(c.assert) && c.role === "goal"))
       format = "literal";
+    const collapsedLayout = first?.evidence.some(e => e.code === "preview.collapsed_grid") &&
+      initial === "failed" && plan?.checks.every(c => c.role === "goal" ? c.assert === "grid" :
+        job.baseline?.some(r => r.id === c.id && r.status === "passed"));
     let repeated = 0;
     // 只停止无进展的尝试。一个新假设可以继续验证，不按模型调用次数截断。
     const failures = new Set<string>();
+    const disputedRequirements = new Set<string>();
+    let rejectedStyles: string | undefined;
     for (let round = 1; ; round++) {
       signal.throwIfAborted();
       const last = job.attempts.at(-1);
       if (last) {
-        const fingerprint = JSON.stringify([last.result.replace(/。下一轮请.*$/, ""), last.checks.map(c => [c.id, c.status, c.actual])]);
+        const fingerprint = JSON.stringify([last.result.replace(/。下一轮请.*$/, ""), last.checks.map(c => {
+          const rule = plan?.checks.find(r => r.id === c.id);
+          // With no pixel target, a different box size alone cannot establish progress on grid geometry.
+          const actual = rule?.assert === "grid" && !rule.expected?.includes("@")
+            ? c.actual.replace(/\d+×\d+ px/g, "尺寸") : c.actual;
+          return [c.id, c.status, actual];
+        })]);
         if (failures.has(fingerprint)) {
           if (plan && job.baseline && last.checks.length) {
             const disputed = ungroundedPageChecks(plan, job.baseline, [job.prompt, previous?.prompt ?? ""]);
@@ -455,7 +467,10 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
               return finish("needs_review", "复核发现以下检查缺少可靠依据，已停止自动修改并保留草稿。" +
                 unresolved.map(c => c.title).join("、"));
           }
-          return finish("failed", "不同尝试出现相同失败，已停止重复修改。草稿未变。");
+          traceStep("RECOVERY", "repeated_failure");
+          const observed = last.checks.find(c => c.status === "failed")?.actual;
+          return finish("failed", "不同尝试出现相同失败，已停止重复修改。草稿未变。" +
+            (observed ? "最近实测：" + observed : ""));
         }
         failures.add(fingerprint);
       }
@@ -467,10 +482,22 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
       status("repairing", "正在依据原稿和实测证据生成第 " + round + " 轮候选。", "repair");
       try {
         const styleProbe = { open: [] as string[] };
-        let spec = await tools.revise(project, instruction, job.prompt, signal, working,
-          working ? (last?.evidence ?? []) : sourceFacts, format, styleProbe, job.task);
+        // Try the narrowest edit matching the model's measured goals first. Reopen component edits if it fails.
+        const retryStyles = round === 2 && rejectedStyles && (last?.evidence?.some(e => e.code === "preview.collapsed_grid") ||
+          last?.checks.some(r => r.status === "failed" && plan?.checks.some(c => c.id === r.id && c.assert === "grid")));
+        const method = collapsedLayout && (round === 1 || retryStyles) ? "css" : format;
+        const inputPrompt = method === "css" ? JSON.stringify({
+          checks: plan?.checks.filter(c => c.role === "goal").map(c => c.expected),
+          baseline: job.baseline?.map(c => c.actual), rejected: last?.result,
+          measurements: last?.checks.map(c => c.actual), rejectedStyles,
+        }) : instruction;
+        traceStep("REPAIR", "edit_method", { field: method ?? "auto" });
+        let spec = await tools.revise(project, inputPrompt, job.prompt, signal, working,
+          working ? (last?.evidence ?? []) : sourceFacts, method, styleProbe, job.task);
         signal.throwIfAborted();
         checkpoint(ticket);
+        if (method === "css" && spec.web && project.spec.web)
+          rejectedStyles = spec.web.css.slice(project.spec.web.css.length).trim().slice(0, 5000);
         if (!!spec.web !== !!project.spec.web || spec.web?.kind !== project.spec.web?.kind)
           throw new DebugError(422, "候选改变了应用类型，已拒绝。");
         let normalized: DebugEvidence[] = [];
@@ -541,6 +568,9 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
             summary: paintSummary([row]) });
           if (sourceOnly || paint.some(row => row.status === "failed")) measured.checks.push(...paint);
         }
+        const collapse = current?.evidence.find(e => e.code === "preview.collapsed_grid");
+        if (collapse && measured) measured.checks.push({ id: collapse.id, expected: "网格具有实际尺寸",
+          status: "failed", actual: collapse.summary, detail: "布局模板未生效" });
         if (current?.status === "failed" || measured?.checks.some(c => c.status === "failed")) {
           attempt.evidence = boundedEvidence([...runtime, ...(measured?.evidence ?? [])]);
           attempt.checks = measured?.checks ?? [];
@@ -579,16 +609,39 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
           status("checking", "正在复核原始需求与候选实现，检查是否遗漏相关改动。", "review");
           let review = await reviewSourceFix(job, files, signal, current && viewFacts(current));
           signal.throwIfAborted();
-          if (!review.accept && !attempt.checks.some(c => c.status === "failed")) {
+          if (!review) {
+            status("checking", "复核格式无效，正在复查同一份候选。", "review");
+            review = await reviewSourceFix(job, files, signal, current && viewFacts(current),
+              "上轮未返回有效结构。只输出 accept 布尔值和 feedback 简短文字。");
+          }
+          if (review && !review.accept && !attempt.checks.some(c => c.status === "failed")) {
             status("checking", "产品经理正在对照原始要求复核测试异议。", "product");
             const decision = await resolveDispute(job,review.feedback,signal);
-            if (decision.required) review.feedback = decision.reason + "。" + review.feedback;
-            else {
+            if (decision.required) {
+              const { requirement, key } = reviewProgress(job.task, decision.quote ?? "", attempt.checks);
+              if (disputedRequirements.has(key)) {
+                traceStep("SOURCE_REVIEW", "no_new_evidence");
+                attempt.result = review.feedback;
+                return finish("needs_review", "复核仍未确认「" + requirement.slice(0, 70) +
+                  "」，没有新的实测证据。已停止重复修改，保留原稿。" + review.feedback);
+              }
+              disputedRequirements.add(key);
+              review.feedback = decision.reason + "。" + review.feedback;
+            } else {
               status("checking", "测试人员正在按已确认的范围重新检查。", "review");
               review = await reviewSourceFix(job, files, signal, current && viewFacts(current),
                 "产品复核发现额外要求：" + decision.reason + "。原异议：" + review.feedback);
+              if (review && !review.accept) {
+                traceStep("SOURCE_REVIEW", "scope_disputed");
+                attempt.result = review.feedback;
+                return finish("needs_review", "复核对修改范围仍有分歧，未按未经确认的要求继续改动。" + review.feedback);
+              }
             }
             signal.throwIfAborted();
+          }
+          if (!review) {
+            attempt.result = "复核未返回有效结论，不能据此判定候选有误。";
+            return finish("needs_review", attempt.result + "未继续修改，保留原稿。");
           }
           if (!review.accept) {
             attempt.result = review.feedback;
@@ -629,7 +682,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         // the unresolved measurements and compare both artifacts using the same method.
         if (isolated && context && job.baseline && current?.ready && deadline - Date.now() > 65000 &&
             !resultRows.checks.some(row => row.status === "failed")) {
-          const gaps = layoutGaps(plan, resultRows.checks).filter(c => c.assert === "layout" && c.target !== "@page");
+          const gaps = layoutGaps(plan, resultRows.checks).filter(c => c.assert === "grid" || (c.assert === "layout" && c.target !== "@page"));
           if (gaps.length) {
             status("checking", "正在修正无法定位的检查项，沿用当前候选核对原稿和修改结果。", "replan");
             try {
@@ -687,10 +740,11 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
           if (isolated && (reviewPreservation || plan.checks.some(c => c.assert === "grid" || c.assert === "layout") ||
               (job.task && job.task.goals.length > 1))) {
             status("checking", "正在逐项核对本次要求与保留功能。", "review");
-            let review = await reviewUncovered(job, files, signal);
+            const inspectRemaining = () => status("checking", "正在核实浏览器尚未覆盖的要求。", "review");
+            let review = await reviewUncovered(job, files, signal, inspectRemaining);
             if (!review) {
               status("checking", "复核意见缺少可核对依据，正在重新核对候选。", "review");
-              review = await reviewUncovered(job, files, signal);
+              review = await reviewUncovered(job, files, signal, inspectRemaining);
             }
             if (!review) {
               attempt.result = "浏览器检查通过，其余需求尚未核实。";
@@ -713,6 +767,10 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
           return;
         }
         attempt.result = "复测仍失败：" + summary(plan, attempt.checks);
+        if (method === "css" && round === 1) {
+          checkpoint(ticket, job);
+          continue;
+        }
       } catch (err) {
         signal.throwIfAborted();
         const issue = generationIssue(err);

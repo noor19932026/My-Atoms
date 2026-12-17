@@ -6,12 +6,13 @@ import path from "node:path";
 import { z } from "zod";
 import { renderPreviewHtml, type BuildArtifact } from "../builder";
 import type { DebugEvidence, DebugPlan, Observation } from "../debug/types";
-import { alias, countTargetIssue, layoutIssue, layoutRef } from "../debug/targets";
+import { alias, countTargetIssue, layoutIssue, layoutRef, validGrid, weakGridCheck } from "../debug/targets";
 import type { Spec } from "../types";
 import { webResponse } from "../web/render";
 import { basePath } from "../app-path";
 import { browserEnvironment, pythonExecutable } from "./python";
 import { acquireBrowser } from "./browser";
+import { traceStep } from "../llm";
 import { candidateCalculation } from "./service";
 
 type Input = { plan: DebugPlan; spec: Spec; artifact: BuildArtifact; signal?: AbortSignal; timeoutMs?: number };
@@ -64,7 +65,8 @@ function valid(plan: DebugPlan) {
           plan.steps[snapshots.get(c.from)! - 1]?.target !== c.target)) ||
         (c.expected !== undefined && !short(c.expected, 120)) ||
         typeof c.title !== "string" || layoutIssue(c) ||
-        (c.assert === "grid" && (c.target !== "@page" || !/^(?:[1-9]|[12]\d|3[0-2])x(?:[1-9]|[12]\d|3[0-2])(?:@[1-9]\d{0,3}x[1-9]\d{0,3})?$/.test(c.expected ?? ""))) ||
+        weakGridCheck(plan.checks, c) ||
+        (c.assert === "grid" && ((c.target !== "@page" && !layoutRef.test(c.target)) || !validGrid(c.expected))) ||
         (c.assert === "count" && (!/^\d{1,4}$/.test(c.expected ?? "") || countTargetIssue(c))) ||
         (["equals", "contains", "count", "persisted", "absent", "direction"].includes(c.assert) && c.expected === undefined) ||
         (c.assert === "direction" && !["up","down","left","right","turn"].includes(c.expected!)) ||
@@ -102,6 +104,7 @@ export const previewTestGuide = [
 
 const distance = z.number().finite().min(-100000).max(100000);
 const element = z.object({
+  collapsedGrid: z.number().int().min(2).max(1024).optional(),
   ref: reference, parent: reference.optional(),
   paintKeys: z.array(reference).max(22).optional(),
   backgroundContrast: z.number().min(1).max(21).optional(),
@@ -233,6 +236,11 @@ export async function inspectPreview({ viewport = "desktop", tests = [], ...inpu
   const device = viewport === "mobile" ? "手机 390×844" : "桌面 1120×800";
   const summary = device + " " + (status === "ready" ? layoutSummary(all) : load.actual + "。" + load.detail);
   const evidence: DebugEvidence[] = [{ id, code: "preview." + status, source: "browser", summary }];
+  for (const e of all.filter(item => item.collapsedGrid).slice(0, 3)) {
+    evidence.push({ id: id + "_grid_" + e.ref, code: "preview.collapsed_grid", source: "browser",
+      summary: device + " 网格声明未生效，容器 " + e.width + "×" + e.height + " px，display=" + e.display +
+        "，" + e.collapsedGrid + " 个直接子项均无面积。请检查布局类是否有对应 CSS 定义。" });
+  }
   for (const e of all.filter(item => item.tag === "canvas" && item.visible).slice(0, 3)) {
     evidence.push({ id: id + "_" + e.ref, code: "preview.layout", source: "browser",
       summary: device + " 画布显示尺寸 " + e.width + "×" + e.height + " px，位置 " + e.x + "," + e.y +
@@ -247,6 +255,7 @@ export async function inspectPreview({ viewport = "desktop", tests = [], ...inpu
   }
   // 仅发有限数量的结构和数值信息；优先本轮引用、异常位置及交互控件。
   const priority = (e: PreviewElement) => {
+    if (e.collapsedGrid) return 5;
     if (e.tag === "root" || parsed.data.some(t => e.ref === t.ref)) return 4;
     if (e.overflowX || (e.contrast ?? 21) < 3 || (e.cells ?? 0) >= 4 || (e.covered ?? 0) >= 50) return 3;
     return /^(?:button|a|input|select|textarea|canvas|output|h[1-6])$/.test(e.tag) ? 2 : 1;
@@ -285,13 +294,18 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
   mode: "run" | "inspect" | "capture" = "run"): Promise<Result> {
   const inspect = mode !== "run", capture = mode === "capture";
   if (!Array.isArray(plan?.checks)) return { checks: [], evidence: [] };
-  const unknown = (detail: string): Result => ({ evidence: [], checks: plan.checks.map(c => ({
-    id: c?.id, status: "needs_review", expected: "获得可核验证据", actual: "未可靠完成", detail,
-  })) });
+  let settled = false;
+  const unknown = (detail: string, reason: string): Result => {
+    if (!settled) traceStep("BROWSER", reason, { field: mode });
+    settled = true;
+    return { evidence: [], checks: plan.checks.map(c => ({
+      id: c?.id, status: "needs_review", expected: "获得可核验证据", actual: "未可靠完成", detail,
+    })) };
+  };
   if (!valid(plan) || !artifact?.js || !!spec.web !== !!artifact.web)
-    return unknown("计划不合规或应用产物不匹配。");
-  if (signal?.aborted) return unknown("本次验证已取消。");
-  if (!Number.isFinite(timeoutMs) || timeoutMs < 1) return unknown("运行验证超时。");
+    return unknown("计划不合规或应用产物不匹配。", "invalid_input");
+  if (signal?.aborted) return unknown("本次验证已取消。", "cancelled");
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 1) return unknown("运行验证超时。", "timeout");
   const env = { ...browserEnvironment(), ATOMS_LLM_DISABLED: "1", PYTHONDONTWRITEBYTECODE: "1" };
   const children: ChildProcessWithoutNullStreams[] = [];
   const exits: Promise<void>[] = [];
@@ -304,14 +318,14 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
     const html = await page?.text();
     if (!page) dir = await mkdtemp(path.join(tmpdir(), "atoms-debug-"));
     permit = await acquireBrowser(timeoutMs, signal);
-    if (!permit) return unknown(signal?.aborted ? "本次验证已取消。" : "隔离浏览器繁忙，未完成本次验证。");
+    if (!permit) return signal?.aborted ? unknown("本次验证已取消。", "cancelled") : unknown("隔离浏览器繁忙，未完成本次验证。", "busy");
     const remaining = permit.remaining;
     return await new Promise<Result>((resolve) => {
-      const fail = () => resolve(unknown("隔离浏览器或临时数据接口不可用，请核对运行环境。"));
-      cancel = () => resolve(unknown("本次验证已取消。"));
+      const fail = () => resolve(unknown("隔离浏览器或临时数据接口不可用，请核对运行环境。", "tool_failed"));
+      cancel = () => resolve(unknown("本次验证已取消。", "cancelled"));
       signal?.addEventListener("abort", cancel, { once: true });
       if (signal?.aborted) return cancel();
-      timer = setTimeout(() => resolve(unknown("运行验证超时，未取得完整结果。")), remaining);
+      timer = setTimeout(() => resolve(unknown("运行验证超时，未取得完整结果。", "timeout")), remaining);
       function launch(command: string, args: string[], receive: (msg: string) => void) {
         const child = spawn(command, args, { windowsHide: true,
           env: dir ? { ...env, ATOMS_DATA_DIR: dir } : env, stdio: "pipe" });
@@ -365,6 +379,7 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
         // 汇总层还会限制证据数，优先保留异常，再按操作顺序展示其余计数。
         const runtime = evidence.filter(item => item.code === "runtime");
         const layout = inspect && layoutResult.safeParse(answer.layout);
+        settled = true;
         resolve({ checks: rows, evidence: [...runtime, ...evidence.filter(item => item.code !== "runtime")],
           ...(layout && layout.success && { layout: layout.data }) });
       });
@@ -395,7 +410,7 @@ async function run({ plan, spec, artifact, signal, timeoutMs = 45000 }: Input, p
       }
     });
   } catch {
-    return unknown("未能启动隔离验证。");
+    return unknown("未能启动隔离验证。", "launch_failed");
   } finally {
     if (timer) clearTimeout(timer);
     if (cancel) signal?.removeEventListener("abort", cancel);
