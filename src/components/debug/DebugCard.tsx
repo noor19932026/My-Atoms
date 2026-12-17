@@ -82,6 +82,8 @@ export default function DebugCard({ job, version, name, loaded, proposal, blocke
     <header><strong role="status">{running && <i className="spinner"/>}{label}</strong>
       <small>{name(job.baseVersionId)}{applied && job.versionId && " → " + name(job.versionId)}</small></header>
     <p className={styles.goal}>{job.prompt}</p>
+    {noProposal && !!job.bestRound && ["failed","timed_out","needs_review"].includes(job.status) &&
+      <p>第 {job.bestRound} 轮保留了已验证的进展。继续同一问题时可复用，仍需完整复测和确认。</p>}
     {current && note && !pending && <p>{note}</p>}
     {noProposal && job.status === "needs_review" && !job.attempts.length && <small>
       尚未生成修改{unmeasured && !note?.includes(unmeasured.actual) ? " · " + unmeasured.actual : ""}

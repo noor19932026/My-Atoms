@@ -21,6 +21,7 @@ import { candidateDiff, failedAttempts, repairInstruction } from "./memory";
 import { DiagnosisRecovery, baselineDiagnosis, boundedEvidence, refineDiagnosis, normalizeDiagnosis } from "./diagnosis";
 import { reviewProgress, reviewSourceFix, reviewUncovered } from "./source-review";
 import { productAgent, resolveDispute, ScopeError } from "../agents/team";
+import { improves, retain, restoreProgress } from "./progress";
 import { debugProgress } from "../agents/partial";
 import { sourceObservations } from "./source-observations";
 import { repairRange } from "./repair-scope";
@@ -435,7 +436,11 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
     const seen = new Set(previous?.plan?.digest === plan?.digest
       ? previous?.attempts.map(a => a.digest).filter(Boolean) : []);
     const cause = sourceOnly ? missing : plan && job.baseline ? summary(plan, job.baseline) : "独立检查发现目标异常";
-    let working: Spec | undefined;
+    const saved = isolated && reuse && previous && plan && !sourceOnly ? restoreProgress(ticket,previous,plan) : undefined;
+    let best = saved?.prior;
+    let bestSpec = saved?.spec;
+    let working: Spec | undefined = bestSpec;
+    if (saved) traceStep("RECOVERY","checkpoint_restored");
     const locations = job.diagnosis.evidence.flatMap(e => e.source === "source" && e.location ? [e.location.file] : []);
     let format: "literal" | "line" | undefined = project.spec.web?.tsx.includes("\n") && locations.length &&
       locations.every(f => f.endsWith(".tsx")) && !repairRange(project.spec.web.tsx, sourceFacts) ? "line" : undefined;
@@ -477,6 +482,8 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         failures.add(fingerprint);
       }
       const instruction = repairInstruction({ ...job, attempts: [...(previous?.attempts ?? []), ...job.attempts] }, !!working) +
+        (best && working === bestSpec ? "\n当前基于已验证进展的版本，保留通过的目标，结合最新失败记录继续。该基准的检查：" +
+          JSON.stringify(best.checks.map(c=>[c.id,c.status,c.actual])) : "") +
         (previous ? "\n同一问题的前次反馈（与本轮冲突时以本轮为准）：" + clean(previous.prompt) : "");
       const attempt: DebugAttempt = { round, cause: last ? "根据上一轮结果重新定位：" + last.result :
         sourceOnly ? missing : "原版未满足：" + cause, change: "尚未生成候选", result: "正在生成", checks: [] };
@@ -487,7 +494,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         // Try the narrowest edit matching the model's measured goals first. Reopen component edits if it fails.
         const retryStyles = round === 2 && rejectedStyles && (last?.evidence?.some(e => e.code === "preview.collapsed_grid") ||
           last?.checks.some(r => r.status === "failed" && plan?.checks.some(c => c.id === r.id && c.assert === "grid")));
-        const method = collapsedLayout && (round === 1 || retryStyles) ? "css" : format;
+        const method = !working && collapsedLayout && (round === 1 || retryStyles) ? "css" : format;
         const inputPrompt = method === "css" ? JSON.stringify({
           checks: plan?.checks.filter(c => c.role === "goal").map(c => c.expected),
           baseline: job.baseline?.map(c => c.actual), rejected: last?.result,
@@ -528,7 +535,7 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
         if (!attempt.change || hash === base.hash || seen.has(hash)) {
           attempt.result = hash === base.hash || !attempt.change ? "没有代码差异" : "候选与已有尝试重复";
           if (isolated && ++repeated < 2) {
-            working = undefined;
+            working = bestSpec;
             attempt.result += "。请换一个方向检查触发逻辑、组件层级和样式。";
             checkpoint(ticket, job);
             continue;
@@ -717,9 +724,18 @@ export async function runDebug(ticket: Ticket, job: DebugJob, mode: Command["mod
           .map(row => ({ ...row, id: "candidate_" + row.id }));
         attempt.evidence = boundedEvidence([...candidateFacts, ...normalized, ...resultRows.evidence, ...runtime,
           ...(measured?.evidence ?? [])]);
-        if (spec.web && result !== "passed" && usefulCandidate(plan, job.baseline ?? [], attempt.checks,
-            [...sourceFacts, ...observed], attempt.evidence)) working = spec;
-        else if (working && result !== "passed") working = undefined;
+        if (spec.web && result !== "passed") {
+          const useful = usefulCandidate(plan, job.baseline ?? [], attempt.checks,
+            [...sourceFacts, ...observed], attempt.evidence);
+          if (isolated && useful && improves(plan,best,attempt) && retain(ticket,job,attempt,spec)) {
+            job.bestRound = attempt.round;
+            best = attempt;
+            bestSpec = spec;
+            traceStep("RECOVERY","checkpoint_saved",{count:attempt.round});
+          }
+          working = bestSpec ?? (useful ? spec : undefined);
+          if (bestSpec && best !== attempt) traceStep("RECOVERY","checkpoint_restored");
+        }
         if (result === "unknown") {
           const runtimeFailed = plan.checks.some(c => c.assert === "noError" &&
             attempt.checks.some(row => row.id === c.id && row.status === "failed"));

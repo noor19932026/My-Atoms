@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { isolated, seed, command } from "./test-p04-fixtures.mjs";
+process.env.ATOMS_LLM_DISABLED="1";
+const env=await isolated();
+const item=await seed(env,"tool"), alt=await seed(env,"site");
+const hooks=registerHooks({ resolve(name,ctx,next){
+  if(ctx.parentURL?.includes("/src/lib/") && name.startsWith(".") && !name.endsWith(".ts")) name+=".ts";
+  return next(name,ctx);
+}});
+const { improves, retain, restoreProgress }=await import("../src/lib/debug/progress.ts");
+hooks.deregister();
+const {job,ticket}=env.jobs.enqueue(item.scope,command(env,item),item.prompt);
+const plan=env.planner.validatePlan({goal:"两个目标",viewport:"desktop",steps:[{action:"wait",ms:200}],
+  checks:["heading","detail"].map(id=>({id,title:id,target:"@page",role:"goal",required:true,assert:"contains",expected:id,after:1}))});
+const spec=structuredClone(item.spec);
+spec.web.css+="\nmain{margin:0}";
+const digest=env.store.digest(JSON.stringify(env.web.webFiles(spec.web)));
+const attempt={round:1,digest,checks:plan.checks.map(c=>({id:c.id,status:c.id==="detail"?"failed":"passed",actual:c.title,expected:c.title,detail:""}))};
+assert.ok(improves(plan,undefined,attempt));
+assert.ok(!improves(plan,attempt,attempt));
+assert.ok(!improves(plan,undefined,{...attempt,checks:attempt.checks.slice(0,-1)}));
+assert.ok(!improves(plan,undefined,{...attempt,checks:attempt.checks.map(c=>({...c,status:c.id==="runtime_guard"?"failed":"passed"}))}));
+job.plan=plan; job.attempts=[attempt]; job.bestRound=1;
+assert.equal(retain(ticket,job,attempt,spec),true);
+env.jobs.checkpoint(ticket,{...job,status:"needs_review",finishedAt:Date.now()});
+const previous=env.jobs.getJob(item.scope,job.id);
+const next=env.jobs.enqueue(item.scope,command(env,item),item.prompt,job.issueId);
+assert.deepEqual(restoreProgress(next.ticket,previous,plan).spec,spec);
+assert.ok(!restoreProgress({...next.ticket,pid:alt.scope.pid},previous,plan));
+assert.ok(!restoreProgress(next.ticket,previous,{...plan,digest:"stale"}));
+env.jobs.cancelJob(item.scope,next.job.id);
+assert.ok(!restoreProgress(next.ticket,previous,plan));
+assert.equal(env.store.listVersions(item.scope.pid).length,1);
+assert.equal(env.store.pendingReview(item.scope.pid),null);
+console.log("PASS 验证进展仅在同一项目、问题、版本、计划和有效租约下恢复，回归、撤销与越权不复用");

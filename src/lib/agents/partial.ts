@@ -96,7 +96,7 @@ export function partialEvidence(task: Task | undefined, prompt: string, plan: De
 }
 
 export function debugProgress(job: DebugJob) {
-  const attempt = job.attempts.findLast(a => a.digest && a.checks.length);
+  const attempt = job.attempts.find(a => !!job.bestRound && a.round === job.bestRound && !!a.digest && a.checks.length > 0) ?? job.attempts.findLast(a => a.digest && a.checks.length);
   if (!attempt) return;
   return partialEvidence(job.task, job.prompt, job.plan, attempt.checks).partial;
 }
