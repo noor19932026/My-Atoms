@@ -5,6 +5,7 @@ import type { ClipboardEvent, DragEvent } from "react";
 import "./chat-files.css";
 import { requestId } from "./design/client";
 import StudioDialog from "./StudioDialog";
+import WebResearch from "./WebResearch";
 
 type Item = { name: string; image?: string; text?: string };
 type Group = { items: Item[]; key: string };
@@ -128,7 +129,7 @@ export function useChatFiles(scope: string, carry = false) {
     if (scope === destination && active.items.length) setLast(active);
     if (!keep) change([]);
   }
-  return { active, last, pending, error, add, change, handlers, payload, sent, reuse: () => change(last.items) };
+  return { scope, active, last, pending, error, add, change, handlers, payload, sent, reuse: () => change(last.items) };
 }
 
 export function ChatFiles({ files, disabled, preview }: { files: ReturnType<typeof useChatFiles>; disabled: boolean;
@@ -155,6 +156,7 @@ export function ChatFiles({ files, disabled, preview }: { files: ReturnType<type
       <svg height="15" width="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
         <path d="M20 11 11 20a6 6 0 0 1-8-9l9-9a4.2 4.2 0 1 1 6 6l-9 9a2.2 2.2 0 0 1-3-3l8-8"/></svg>
       {files.pending ? "处理中…" : "添加附件"}</button>
+    <WebResearch key={files.scope} disabled={locked} attach={files.add}/>
     {preview && <button type="button" disabled={locked} onClick={() => void files.add(capture)}>附上草稿首屏</button>}
     {!items.length && !!files.last.items.length && <button type="button" disabled={locked} onClick={files.reuse}>引用上次附件</button>}
     <button type="button" aria-expanded={help} onClick={() => setHelp(!help)}>上传限制</button>

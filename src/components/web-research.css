@@ -1,0 +1,13 @@
+.research-pane, .research-pane article, .research-pane label { display: grid; gap: 10px; min-width: 0; }
+.research-pane { padding: 16px 20px 24px; font-size: 14px; gap: 14px; }
+.research-pane label { color: #34405a; font-weight: 550; gap: 5px; }
+.research-pane :is(select, input, textarea) { font: inherit; font-weight: 400; width: 100%; min-width: 0; border: 1px solid #d5dbe6; padding: 9px; border-radius: 9px; color: #16253b; background: #fff; }
+.research-pane article { border-top: 1px solid #e0e4ec; padding-top: 16px; }
+.research-pane :is(a, p) { overflow-wrap: anywhere; line-height: 1.6; margin: 0; white-space: pre-wrap; }
+.research-pane a { color: #2d53bd; font-size: 12px; }
+.research-pane small { color: #59677d; line-height: 1.5; }
+.research-pane [role=alert] { color: #b03834; }
+.research-controls, .research-shots { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px; }
+.research-shots img { max-width: 100%; max-height: 310px; object-fit: contain; border: 1px solid #dce2eb; }
+.research-shots img:not(:only-child) { max-width: 65%; }
+.research-shots img + img { width: 29%; }

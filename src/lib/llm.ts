@@ -46,7 +46,7 @@ function sizesFor(args: ChatRequest) {
 // Only the explicitly selected profile may supply credentials. Never search other providers for a missing value.
 const roles = {
   INTENT: "INTENT", TASK: "INTENT",
-  PLAN: "PLAN", ITERATION: "PLAN",
+  PLAN: "PLAN", ITERATION: "PLAN", WEB_SEARCH: "PLAN", WEB_READ: "PLAN",
   DEVELOPMENT: "DEVELOPMENT", WEB_GENERATE: "DEVELOPMENT", WEB_EDIT: "DEVELOPMENT", REPAIR: "DEVELOPMENT",
   QUESTION: "DIAGNOSTICS", DIAGNOSIS: "DIAGNOSTICS", DIAGNOSTICS: "DIAGNOSTICS",
   ACCEPTANCE: "ACCEPTANCE", VISION: "VISION",
@@ -150,6 +150,39 @@ export function llmStatus(stage?: Stage) {
 }
 
 export const visionStatus = () => llmStatus("VISION");
+
+// Research is opt-in. Never attach project context or chat files to an external search.
+export async function researchResponse(input: string, read: boolean, signal: AbortSignal) {
+  const stage = read ? "WEB_READ" : "WEB_SEARCH";
+  const config = resolveConfig(process.env, stage);
+  if ("error" in config || config.provider !== "DASHSCOPE" || config.model !== "qwen3.8-flash" ||
+      config.endpoint !== "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")
+    throw new Error("请检查北京百炼 Flash 配置。");
+  const attempt = modelMeter.getStore()?.meter(stage);
+  const start = Date.now();
+  let http: number | undefined;
+  let outcome = "network_error";
+  try {
+    const response = await fetch(config.endpoint.replace(/chat\/completions$/, "responses"), {
+      method: "POST", signal, redirect: "error", cache: "no-store",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + config.key },
+      body: JSON.stringify({ model: config.model, input, enable_thinking: read,
+        max_output_tokens: read ? 3200 : 1600,
+        tools: read ? [{ type: "web_search" }, { type: "web_extractor" }] : [{ type: "web_search" }] }),
+    });
+    http = response.status;
+    if (!response.ok) {
+      outcome = "http_error";
+      throw new ModelHttpError(http);
+    }
+    const data = await response.json();
+    attempt?.record(data.usage?.input_tokens ?? null, data.usage?.output_tokens ?? null);
+    outcome = "received";
+    return data as unknown;
+  } finally {
+    traceStep(stage, outcome, { call: attempt?.id, ms: Date.now() - start, http });
+  }
+}
 export const llmEnabled = (stage?: Stage) => llmStatus(stage).enabled;
 export function llmModel(stage?: Stage) {
   const status = llmStatus(stage);
