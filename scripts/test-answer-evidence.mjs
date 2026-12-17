@@ -95,6 +95,16 @@ assert.ok(single.text.includes(duration));
 assert.equal(single.stats.fieldFacts, 2, "一次询问多个控件时，补足未被解释的已知字段");
 console.log("PASS 中文数值、字段顺序、控件归属和证据条数校验");
 
+for (const code of ["draft.length", "cart.total * rate", "pages[index]", "rows.filter(r => r.active)", "Math.round(amount)", "order?.customer?.name"]) {
+  const data = { ...context(first), component: "function App(){ return <output>{" + code + "}</output> }" };
+  const check = quote => assessAnswer({ claims:[{ kind:"behavior", text:"根据当前数据计算并输出结果。", evidence:[{source:"component",quote}] }] },data,"behavior");
+  assert.equal(check(code).stats.accepted,1,code);
+  assert.equal(check("other.value").stats.accepted,0);
+  for (const component of ["// "+code, "const label="+JSON.stringify(code), "function App(){return <div>sample.value</div>}"])
+    assert.equal(assessAnswer({claims:[{kind:"behavior",text:"会计算。",evidence:[code]}]}, {...data,component},"behavior").stats.accepted,0);
+}
+console.log("PASS 计算表达式、属性、下标、函数与可选链可引用，拒绝注释、静态文案和不存在的引用");
+
 const behavior = "那它每四轮会自动进入长休息吗？";
 const branch = 'return completedCycles%4===3?"longBreak":"shortBreak";';
 const trigger = "每四轮进入长休息。";

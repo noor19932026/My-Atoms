@@ -56,7 +56,8 @@ async function infer<T extends z.ZodTypeAny>(owner: string, schema: T, system: s
     const result = schema.safeParse(raw);
     if (result.success) return result.data;
     traceStep("TASK", "invalid_schema", { field: result.error.issues[0]?.path.join(".") });
-    const fields = result.error.issues.map(i => i.path.join(".")).join("、").slice(0, 120);
+    const fields = result.error.issues.map(i => i.path.join(".") +
+      (i.code === "invalid_enum_value" ? " 只能选择 " + i.options.join(" / ") : "")).join("、").slice(0, 420);
     if (reserveRequest(owner, true)) throw new Error();
     return schema.parse(await request("仅修正返回格式，字段 " + fields + " 不符合约定。未用的可选字段请省略。"));
   } catch {
@@ -104,7 +105,7 @@ export async function iterationIntent(owner: string, project: Pick<Project, "id"
     '优先区分用户在提问、反馈缺陷还是提出新要求。陈述当前成品不对并给出应有结果，已表达纠正意图，不要求用户再补祈使句。若只有拒绝、暂缓或禁止，即使给了尺寸或曾要求修改，也必须 route=withdraw，不要输出 task。若用户同时要求改一个对象、保留另一个，只将肯定部分列为 goals，否定部分逐字放入 preserve。',
     '问原因、问实现、只分析或先不动时 route=question。另填 lookup 选择查询能力。上次任务结果、失败原因、待确认方案状态用 task.result，具体编译位置用 build.location，当前版本、发布状态和恢复来源用 version.summary，应用功能或实现原理用 app。纯能力咨询 route=capability，版本操作 route=versions（不能执行）。',
     '独立于项目的一般知识、游戏规则、算法原理或术语解释用 route=question,lookup=general，并在本次 JSON 的 answer 中直接简洁回答用户，不引用项目事实、不声称操作或检查过项目。不确定问题所指时澄清。只有能独立回答才选 general。',
-    '区分询问某类应用的一般原理和询问本项目具体实现。只有核对具体控件、实现、运行状态或需求历史才用 lookup=app，subject 必填 page（页面与控件）、behavior（具体算法或行为）、history（历史约定）、live（此刻运行状态）。可提供 terms 数组，列出至多 6 个待查的控件、标识符或代码关键词。不要在首轮编造项目结论。用户要求明确改动或修复时不要当成问答。',
+    '区分询问某类应用的一般原理和询问本项目具体实现。询问当前实现的格式为 {"route":"question","lookup":"app","subject":"behavior","terms":["相关关键词"]}。不要将 subject 值当成 lookup。只有核对具体控件、实现、运行状态或需求历史才用 lookup=app，subject 必填 page（页面与控件）、behavior（具体算法或行为）、history（历史约定）、live（此刻运行状态）。可提供 terms 数组，列出至多 6 个待查的控件、标识符或代码关键词。不要在首轮编造项目结论。用户要求明确改动或修复时不要当成问答。',
     '讨论或优化方案用 discuss。撤回请求用 withdraw（不能代替按钮撤销）。设置长期字段保护用 protect。指代模糊且不能自行查明时 route=clarify，给 question 问句及 options 字符串数组。',
     '当前应用有问题且用户说出了正确的布局、数量或行为，即使省略“请修改”，仍用 repair 生成待确认的修复候选。将原话中的故障写入 symptom，目标引用正确结果。例：“现在的列表不对，每页是十条的”是 repair。明确问为什么、是否正确、只分析或不要修改时才按问答处理。即使同时给出外观尺寸或新增要求也如此。没有现存偏差的外观偏好、新功能、预防性错误提示和调整待确认候选用 change。问上一次为何失败不授权修复。局部否定不否定其余修改。',
     '仅 change/repair 附 task={"goals":["逐项用户原话片段"],"preserve":["要求保留的原话"],"presentation":false}。纯外观为 true，功能或混合为 false。如果一句话需要结合当前项目才能知道真正的完成条件、改动可能影响既有数据或操作，或要拆分多项互相依赖的目标，给 task 增加 consultProduct=true 请求产品角色协助；清晰的单一目标不用重复整理。追问同一故障时 followup=true，已知序号填 issueNumber。不要输出其他建议或代码。',

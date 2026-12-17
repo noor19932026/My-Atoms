@@ -1,3 +1,4 @@
+import { expressionEvidence } from "./expression";
 import type { ComponentFact as Control } from "../context/components";
 import type { ProjectContext } from "../context/project";
 import { clean, usableAnswer } from "../context/policy";
@@ -101,6 +102,7 @@ function contains(source: string, fragment: string) {
 }
 
 function resolver(ctx: Sources) {
+  let expression: ReturnType<typeof expressionEvidence> | undefined;
   const files = { component: ctx.component, styles: ctx.styles };
   const code = { component: normalize(files.component), styles: normalize(files.styles) };
   const memory = ctx.memory;
@@ -136,8 +138,8 @@ function resolver(ctx: Sources) {
       if (ref.source !== undefined && ref.source !== file) continue;
       const via = contains(files[file], raw) ? "exact" : contains(code[file], value) ? "normalized" : null;
       if (!via) continue;
-      const logic = file === "component" && !/^(?:\/\/|\/\*)/.test(value) &&
-        /=>|={2,3}|!==?|\?.+:|%\d|&&|\|\||\b(?:if|switch|set[A-Z]\w*|setInterval|setTimeout)\(|\bcase .+:|on[A-Z]\w*=/.test(value);
+      const logic = file === "component" &&
+        (expression ??= expressionEvidence(ctx.component, normalize))(value);
       return { via, value, logic };
     }
   };
@@ -232,6 +234,7 @@ export function assessAnswer(raw: unknown, ctx: Sources, selected?: Subject) {
     control: 0, history: 0, unmatched: 0, fieldFacts: 0, reused: false };
   const locate = resolver(ctx);
   const output: string[] = [];
+  const gaps = new Set<string>();
   let parsed = 0;
   for (const item of claims) {
     const claim = record(item);
@@ -250,7 +253,7 @@ export function assessAnswer(raw: unknown, ctx: Sources, selected?: Subject) {
       /是指|指的?是|用于|表示|通常|一般|意味着|代表|用来|是.{1,36}(?:时间|时长|过程|间隔|阶段)/.test(text) &&
       !/当前|默认|已经|实际|页面|输入框|支持|保存|实现|自动|触发|数值|设为|绑定|启用|提供|按钮|同步|\d/.test(text) && !numbers(text).length;
     const needsLogic = mode === "behavior" || claim.kind === "behavior" ||
-      behavior.test(text) || /支持|上传|保存到|同步|启用|绑定了|会把|会在|会将|运行时|导出|联动|跳转/.test(text);
+      (!selected && (behavior.test(text) || /支持|上传|保存到|同步|启用|绑定了|会把|会在|会将|运行时|导出|联动|跳转/.test(text)));
     const history = mode === "history" && claim.kind === "history" && matches.every(m => m.via === "history") &&
       (!matches.some(m => m.rejectedDecision) || /不|未|排除|拒绝|取消|无需|禁止|去掉|否决/.test(text)) &&
       !/已经实现|当前(?:已|可以|支持)|现已|已生效|验证通过/.test(text);
@@ -260,6 +263,10 @@ export function assessAnswer(raw: unknown, ctx: Sources, selected?: Subject) {
     if (mode === "live" || runtime.test(text) || (claim.kind !== undefined &&
         !["page", "concept", "behavior", "history"].includes(String(claim.kind))) || !usableAnswer(text) ||
         (!supported && !(explanation && !needsLogic))) {
+      if (!matches.length || matches.length !== pieces.length) gaps.add("引用缺失或与本轮提供的原文不符");
+      else if (needsLogic && !matches.some(m => m.logic)) gaps.add("请引用完整的计算或操作表达式，单个名称和界面文字无法验证行为");
+      else if (!consistent(text, matches, ctx.memory.components)) gaps.add("结论中的数字或字段与引用不一致，区分例子与代码常量");
+      else gaps.add("请区分实现、历史和当前运行状态");
       stats.rejected++;
       continue;
     }
@@ -272,7 +279,7 @@ export function assessAnswer(raw: unknown, ctx: Sources, selected?: Subject) {
     if (prior) {
       stats.reused = true;
       return { text: "本次未能重新核实，以下引用当前版本中已核实的回答。\n" + clean(prior),
-        memoryEligible: false, stats };
+        memoryEligible: false, stats, gaps: [...gaps] };
     }
   }
   if (mode === "page" || mode === "concept") {
@@ -289,5 +296,5 @@ export function assessAnswer(raw: unknown, ctx: Sources, selected?: Subject) {
   }
   const text = clean(output.join("\n"));
   if (!text || text.length > 3600) throw new Error("invalid answer size");
-  return { text, memoryEligible: !stats.rejected && !stats.unmatched && stats.accepted > 0, stats };
+  return { text, memoryEligible: !stats.rejected && !stats.unmatched && stats.accepted > 0, stats, gaps: [...gaps] };
 }
