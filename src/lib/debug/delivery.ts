@@ -1,3 +1,4 @@
+import { rememberSuite } from "../store";
 import { z } from "zod";
 import { chatJson, traceStep } from "../llm";
 import { teamModels } from "../agents/team";
@@ -146,6 +147,7 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
       return partial("未能核实 " + missing.map(c => c.title).join("、") + "。");
     }
     if (checks.some(c => c.status !== "passed")) return partial("尚有测量项未核实。");
+    rememberSuite(artifact,plan);
     return report("checked", "已实测 " + plan.checks.map(c => c.title).join("、") + "，这些检查均通过。");
   }
   function method(raw: DebugPlan, previous?: DebugPlan) {

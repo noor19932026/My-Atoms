@@ -1,3 +1,4 @@
+import type { DebugPlan } from "./debug/types";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
@@ -7,6 +8,22 @@ import type { DebugJob } from "./debug/types";
 import type { Diagnostic, Exchange, Project, Resource, Run, RunEvent, RunEventType, ShareCommand, Spec, Version } from "./types";
 import type { Candidate, Change, Impact, Proposal, ProposalEvidence } from "./review";
 import type { Conflict, Protection, Rule } from "./protection-types";
+
+// Bind only validated host actions. No model-generated program, user record or external URL is replayed.
+const plans = new WeakMap<BuildArtifact,DebugPlan>();
+export function rememberSuite(artifact:BuildArtifact,plan:DebugPlan) {
+  plans.set(artifact,plan);
+}
+export function saveSuite(db:DatabaseSync,pid:string,key:string,artifact:BuildArtifact,plan?:DebugPlan) {
+  const suite = plan ?? plans.get(artifact);
+  if (suite) db.prepare("INSERT OR IGNORE INTO qa_suites(pid,ref,body) VALUES(?,?,?)")
+    .run(pid,key,JSON.stringify(suite));
+}
+
+export function copySuite(db:DatabaseSync,pid:string,from:string,to:string) {
+  db.prepare("INSERT OR IGNORE INTO qa_suites(pid,ref,body) SELECT pid,?,body FROM qa_suites WHERE pid=? AND ref=?")
+    .run(to,pid,from);
+}
 
 const root = process.env.ATOMS_DATA_DIR || path.join(process.cwd(), ".data");
 export const uid = (prefix: string) => prefix + randomUUID().replaceAll("-", "");
@@ -86,6 +103,9 @@ function db() {
       base_version TEXT NOT NULL, stage TEXT NOT NULL, at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS agent_prep_history ON agent_preparation_results(pid,owner,base_version,at);
+    CREATE TABLE IF NOT EXISTS qa_suites (
+      pid TEXT NOT NULL REFERENCES projects(id), ref TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(pid,ref)
+    );
     CREATE TABLE IF NOT EXISTS project_memory (
       pid TEXT NOT NULL REFERENCES projects(id), base TEXT NOT NULL, revision INTEGER NOT NULL,
       body TEXT NOT NULL, PRIMARY KEY(pid,base)
@@ -789,6 +809,8 @@ export function commitVersion(run: Run, label: string, spec: Version["spec"], fi
     if (!getArtifact(pid, artifactHash)) throw new Error("构建产物校验失败");
     db().prepare("INSERT INTO versions VALUES(?,?,?,?,?,?,?)")
       .run(pid, summary.id, run.id, artifactHash, JSON.stringify(summary), JSON.stringify(spec), JSON.stringify(files));
+    if (restoredFrom || run.proposalId) copySuite(db(),pid,(restoredFrom || run.proposalId)!,summary.id);
+    else saveSuite(db(),pid,summary.id,artifact);
     updateProject({ ...project, draftVersionId: summary.id, spec, status: "preview_ready" });
     const credits = restoredFrom ? 0 : current.mode === "create" ? 4 : 1.5;
     if (spec.web && !restoredFrom) {
@@ -1308,6 +1330,8 @@ export function saveReview(pid: string, draft: Omit<Candidate, "id" | "createdAt
     db().prepare("INSERT INTO proposal_proofs(proposal,baseline,origin,build,checksum) VALUES(?,?,?,?,?)")
       .run(candidate.id, binding.baseline, binding.origin, binding.build, reviewChecksum(pid, owner, candidate, binding));
     if (verified?.job) bindDebug(pid, candidate, preparationId, verified);
+    if (verified?.artifact && !candidate.manualReview) saveSuite(db(),pid,candidate.id,verified.artifact,verified.job?.plan);
+    else if (refresh && previousId) copySuite(db(),pid,previousId,candidate.id);
     if (discussion?.answer) saveExchange(pid, discussion.answer);
     return publicReview(candidate);
   });

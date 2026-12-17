@@ -2,7 +2,10 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { digest, getArtifact, getRun, getVersion } from "../store";
+import { runChecks } from "./debug";
+import { validPlan, validatePlan } from "../debug/plan";
+import type { DebugPlan } from "../debug/types";
+import { digest, getArtifact, getRun, getVersion, readTransaction } from "../store";
 import { getFrozenPrompt } from "../design/store";
 import { webResponse } from "../web/render";
 import { browserEnvironment, pythonExecutable } from "./python";
@@ -16,27 +19,14 @@ const names = {
   json: "格式化、错误提示与恢复", chars: "字符计数与清空",
   flip: "翻牌与还原", unknown: "核心操作", mobile: "手机布局", runtime: "运行异常",
 };
-type Rule = keyof typeof names;
-type Check = { id: Rule; title: string; status: "pending" | "passed" | "failed" | "skipped"; detail?: string };
+export type Rule = keyof typeof names;
+type Check = { id: Rule | `replay_${string}`; title: string; status: "pending" | "passed" | "failed" | "skipped"; detail?: string };
 type Report = {
   id: string; versionId: string; status: "queued" | "running" | "passed" | "failed" | "needs_review" | "superseded" | "timed_out";
   checks: Check[]; startedAt: number; finishedAt?: number;
 };
 
-function rules(text: string): Rule[] {
-  const found: Rule[] = [];
-  if (/提词|演讲卡|提示卡|cue card/i.test(text)) found.push("cue");
-  if (/页数/.test(text) && /份数/.test(text) && /(?:4|四)\s*页|页数.{0,4}(?:4|四)/.test(text) &&
-      /向上取整|不足.{0,5}页|单独装订/.test(text)) found.push("paper");
-  if (/加法|两数之和|两个数.{0,4}相加|addition calculator/i.test(text)) found.push("add");
-  if (/均摊|平摊|人均金额|AA制|split bill/i.test(text)) found.push("split");
-  else if (/除法|被除数|除数|两数相除|division calculator/i.test(text)) found.push("divide");
-  if (/翻牌|翻面|翻转卡|正反面|闪卡|flashcard/i.test(text)) found.push("flip");
-  if (/json.{0,32}(?:格式化|美化|排版|缩进|format|prettify)|(?:格式化|美化|排版|缩进|format|prettify).{0,32}json/i.test(text))
-    found.push("json");
-  if (/字符(?:数|统计|计数)|统计.{0,8}字符|character count/i.test(text)) found.push("chars");
-  return found;
-}
+import { rules } from "./calculation";
 
 type Numeric = { kind: string; constraints: string[]; examples: string[] };
 function numericSpec(selected: Set<Rule>, prompts: string[], approved?: string): Numeric | undefined {
@@ -207,31 +197,77 @@ export async function checkMobileCandidate(artifact: BuildArtifact, web: { title
   return checks[0].status === "passed" ? checks[1] : checks[0];
 }
 
-// 只从原稿确定运算类型，不根据候选摘要猜答案，也不将任何需求或用户输入发送给浏览器。
-export function candidateCalculation(original: string): "add" | "divide" | "split" | undefined {
-  const kinds = rules(original);
-  if (kinds.length !== 1 || /加减乘除|四则运算|加权均摊|按比例分摊|带余(?:数|除法)|多步运算/.test(original)) return;
-  const [kind] = kinds;
-  return kind === "add" || kind === "divide" || kind === "split" ? kind : undefined;
-}
+export { candidateCalculation } from "./calculation";
 
 async function execute(owner: string, pid: string, job: Report, numeric?: Numeric) {
   if (!save(owner, pid, { ...job, status: "running" })) return;
   const v = getVersion(pid, job.versionId);
   if (!v) return save(owner, pid, unavailable(job, "版本不可读取"));
-  if (!v.spec.web) return save(owner, pid, unavailable(job, "数据应用需人工验收，未访问业务数据"));
   const artifact = getArtifact(pid, v.artifactHash);
-  if (!artifact?.web || artifact.hash !== digest(JSON.stringify(v.files))) {
+  if (!artifact || !!artifact.web !== !!v.spec.web || artifact.hash !== digest(JSON.stringify(v.files))) {
     return save(owner, pid, unavailable(job, "构建产物不可用或与版本源码不一致"));
+  }
+  const suites = readTransaction(db => db.prepare(`WITH RECURSIVE lineage(id,n) AS (
+    VALUES(?,0) UNION ALL SELECT coalesce(json_extract(v.summary,'$.restoredFrom'),json_extract(v.summary,'$.parentVersionId')),n+1
+    FROM versions v JOIN lineage l ON l.id=v.id WHERE v.pid=? AND n<64)
+    SELECT s.body,l.n FROM lineage l JOIN qa_suites s ON s.pid=? AND s.ref=l.id ORDER BY n LIMIT 3`)
+    .all(job.versionId,pid,pid));
+  const extra: Check[] = [];
+  const seen = new Set<string>();
+  const deadline=job.startedAt + leaseMs - 1500;
+  let current = false;
+  for (const row of suites) {
+    const plan:DebugPlan = JSON.parse(String(row.body));
+    if (!validPlan(plan) || seen.has(plan.digest)) continue;
+    seen.add(plan.digest);
+    const prior = !!row.n;
+    if (!prior) current=true;
+    const profiles:DebugPlan[]=[plan];
+    if (!prior && plan.viewport==="desktop" && plan.steps.some(s=>s.action==="click") &&
+        !plan.checks.some(c=>c.assert==="layout" || (c.assert==="grid" && c.expected?.includes("@")))) {
+      profiles.push(validatePlan({goal:plan.goal,viewport:"mobile",checks:plan.checks,
+        steps:plan.steps.map(s=>s.action==="click"?{action:"tap",target:s.target}:s)}));
+    }
+    for (const profile of profiles) {
+      const rows=await runChecks({plan:profile,artifact,spec:v.spec,timeoutMs:Math.min(14000,deadline-Date.now())});
+      for (const result of rows) {
+        const c=profile.checks.find(c=>c.id===result.id);
+        if (!c || (c.assert==="noError" && result.status==="passed")) continue;
+        // A previous requirement may have been deliberately replaced. Flag a change, never rewrite the new goal.
+        const status=result.status==="passed"?"passed":result.status==="failed"&&!prior?"failed":"skipped";
+        extra.push({id:`replay_${plan.digest.slice(0,12)}_${profile.viewport}_${c.id}`,status,
+          title:(prior?"历史回归 · ":"本版 · ")+(profile.viewport==="mobile"?"手机 · ":"桌面 · ")+c.title,
+          detail:(prior && result.status==="failed"?"与历史预期不同，请核对是否主动调整。":"")+result.actual});
+      }
+    }
+  }
+  if (!v.spec.web) {
+    if (!current || !extra.length) extra.push({id:"unknown",title:"数据操作",status:"skipped",detail:"没有可回放的数据操作，未访问业务记录。"});
+    return save(owner,pid,finish(job,extra));
   }
   const page = webResponse({ artifact, title: v.spec.appName, accent: v.spec.accent }, true);
   const policy = page.headers.get("content-security-policy");
   if (!page.ok || !policy) throw Error();
   const checks = await runBrowser(await page.text(), policy, job.checks, numeric);
-  save(owner, pid, finish(job, checks));
+  const verified = current && extra.some(c=>c.title.startsWith("本版") && c.status==="passed");
+  save(owner, pid, finish(job, [...checks.filter(c=>!verified || c.id!=="unknown"),...extra]));
 }
 
-export function acceptance(owner: string, pid: string, expected?: string) {
+export function afterCommit(pid:string,runId:string) {
+  // Report failures must not undo an already committed draft or debit a new model request.
+  const schedule=(retry:number) => {
+    try {
+      const row=readTransaction(db=>db.prepare(`SELECT p.owner, v.id FROM projects p JOIN versions v
+        ON p.id=v.pid AND json_extract(p.body,'$.draftVersionId')=v.id WHERE v.pid=? AND v.run=?`).get(pid,runId));
+      if (!row) return;
+      const result=acceptance(String(row.owner),pid,String(row.id),true);
+      if (result && "error" in result && retry<6) setTimeout(()=>schedule(retry+1),5000).unref();
+    } catch { console.warn("本版自动验收未能启动，可从工作台重新运行。"); }
+  };
+  schedule(0);
+}
+
+export function acceptance(owner: string, pid: string, expected?: string, auto=false) {
   const approved = expected ? getFrozenPrompt(owner, pid)?.prompt : undefined;
   let start: Report | undefined;
   let numeric: Numeric | undefined;
@@ -244,7 +280,7 @@ export function acceptance(owner: string, pid: string, expected?: string) {
     const row = db.prepare("SELECT body FROM qa_reports WHERE owner=? AND pid=? AND version=?")
       .get(owner, pid, versionId);
     const report: Report | null = row ? JSON.parse(String(row.body)) : null;
-    if (!expected || (report && !report.finishedAt)) return { report };
+    if (!expected || (report && (auto || !report.finishedAt))) return { report };
     const busy = db.prepare(`SELECT count(*) n FROM qa_reports
       WHERE CASE WHEN json_valid(body) THEN json_extract(body,'$.status') END IN ('queued','running')`).get();
     if (Number(busy?.n) >= 2) return { error: "浏览器正在验收其他项目，请稍后重试" };

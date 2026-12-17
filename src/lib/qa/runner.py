@@ -201,6 +201,24 @@ def run(browser, data):
         if "无法启动应用，请返回工作台检查" in root.inner_text():
             raise ValueError()
         checks["load"] = result("passed", "当前草稿在独立浏览器中显示内容")
+        # Only read geometry and a boolean drawing signal. Never export a screenshot or pixel data.
+        surfaces = root.evaluate("""root => [...root.querySelectorAll("canvas,svg")].filter(el =>
+          el.checkVisibility({opacityProperty:true,visibilityProperty:true}) && el.getBoundingClientRect().width>=80)
+          .slice(0,8).map(el => {
+            const b = el.getBoundingClientRect();
+            if (b.height<1) return 'collapsed';
+            try {
+              if (el.localName==='svg') { const rect=el.getBBox(); return rect.width || rect.height ? 'drawn':'unknown'; }
+              if (!el.width || !el.height) return 'collapsed';
+              const t=document.createElement('canvas'); t.width=t.height=16;
+              const ctx=t.getContext('2d');ctx.drawImage(el,0,0,16,16);
+              return ctx.getImageData(0,0,16,16).data.some((v,i)=>i%4===3 && v>0) ? 'drawn':'unknown';
+            } catch { return 'unknown'; }
+          })""")
+        if "collapsed" in surfaces or "unknown" in surfaces:
+            checks["load"] = result("skipped", "页面已加载，画布或矢量图当前缺少可见绘制证据，请在实际操作后复核")
+        elif surfaces:
+            checks["load"] = result("passed", "页面已加载，检测到绘制区域，具体交互按独立步骤核对")
     except (ValueError, Error):
         checks["load"] = result("failed", "页面未在时限内显示应用内容")
         return checks
@@ -224,7 +242,7 @@ def run(browser, data):
                 page.set_viewport_size({"width": 390, "height": 844})
                 page.wait_for_timeout(450)
                 fits = root.evaluate("""r => document.documentElement.scrollWidth <= innerWidth+1 &&
-                  [...r.querySelectorAll('button,input,textarea,canvas')].filter(n => n.checkVisibility())
+                  [...r.querySelectorAll('button,input,textarea,canvas,svg')].filter(n => n.checkVisibility())
                     .every(n => {const b=n.getBoundingClientRect();return b.left>=-1 && b.right<=innerWidth+1}) &&
                   !!r.querySelector('*') && r.getBoundingClientRect().width > 0""")
                 if fits and data.get("stackInputs") is True:

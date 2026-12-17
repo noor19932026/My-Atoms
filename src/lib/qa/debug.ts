@@ -14,7 +14,7 @@ import { browserEnvironment, pythonExecutable } from "./python";
 import { acquireBrowser } from "./browser";
 import { traceStep } from "../llm";
 import { reuse } from "../agents/turn-cache";
-import { candidateCalculation } from "./service";
+import { candidateCalculation } from "./calculation";
 
 type Input = { plan: DebugPlan; spec: Spec; artifact: BuildArtifact; signal?: AbortSignal; timeoutMs?: number };
 

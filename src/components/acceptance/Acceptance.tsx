@@ -109,6 +109,10 @@ export default function Acceptance({ projectUrl, versionId, version, busy, repai
     }
   }, [url, versionId]);
 
+  useEffect(() => {
+    if (versionId) void load("read");
+  },[versionId,load]);
+
   // Workspace keys this component by project and draft. Never reuse a request after switching drafts.
   useEffect(() => () => {
     request.current?.abort();
@@ -129,7 +133,7 @@ export default function Acceptance({ projectUrl, versionId, version, busy, repai
   return <>
     <button className={styles.trigger} aria-label="运行验收" title={status ? titles[status] : "运行验收"}
       aria-haspopup="dialog" onClick={() => { setOpen(true); void load("read"); }}>
-      <Icon name="shield" size={15}/><span>验收</span>
+      <Icon name="shield" size={15}/><span>{active ? "验收中" : status==="failed" ? "验收未通过" : status==="needs_review" ? "待核对" : "验收"}</span>
       {status && <i data-status={status}/>}
     </button>
     {open && <StudioDialog title="草稿验收" side close={() => setOpen(false)}>

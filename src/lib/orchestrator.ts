@@ -8,6 +8,7 @@ import { verifyRepair } from "./modules/verification";
 import { inspectRules } from "./protection";
 import { features } from "./features";
 import { buildFinding, finding } from "./diagnosis";
+import { afterCommit } from "./qa/service";
 import { traceStep, llmEnabled, llmModel } from "./llm";
 import { prepareWeb, webSummary } from "./web/engine";
 import { buildWeb, webFiles } from "./web/build";
@@ -202,6 +203,7 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
       await inspectRules({ ...host(project, run), targetVersionId: restore.id }, "restore", "beforeCommit",
         restore.spec, run.ruleRevision);
       store.commitVersion(run, "恢复 · " + restore.label.slice(0, 28), restore.spec, restore.files, artifact, restore.id);
+      afterCommit(project.id,run.id);
       return;
     }
 
@@ -230,6 +232,7 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
         await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
         store.commitVersion(run, candidate ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成",
           spec, files, artifact);
+        afterCommit(project.id,run.id);
         traceStep("RESULT", "committed");
       } finally {
         clearInterval(timer);
@@ -267,6 +270,7 @@ async function execute(run: Run, project: Project, owner?: string, restore?: Ver
     await inspectRules(host(project, run), run.mode, "beforeCommit", spec, run.ruleRevision ?? 0);
     const label = run.mode === "iterate" ? "迭代 · " + run.prompt.slice(0, 24) : "初始生成";
     store.commitVersion(run, label, spec, files, artifact);
+    afterCommit(project.id,run.id);
     traceStep("RESULT", "committed");
   } catch (error) {
     traceStep("RESULT", error instanceof WebFailure ? "web_failure" : error instanceof DataPlanFailure ? "data_failure" : "run_failed");
