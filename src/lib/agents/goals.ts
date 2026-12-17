@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { clean } from "../context/policy";
 import type { DebugJob } from "../debug/types";
-import { selectionTarget, type VisualInput } from "./visual";
+import { liveTarget, selectionTarget, type VisualInput } from "./visual";
 
 // Only the model decides which operation the user asked for. Sizes and object identity
 // are resolved by the host from the exact selection presented to that decision.
@@ -36,6 +36,8 @@ export function freezeGoals(text: string, request: Pick<Task, "goals" | "preserv
     const w = Math.round(element.size.width), h = Math.round(element.size.height);
     layout.baseline = w + "x" + h;
     layout.selected = element.label;
+    const live = liveTarget(selected!);
+    if (live) layout.live = live;
     layout.target = selectionTarget(selected!) ?? element.target;
     if (operation.operation !== "none") {
       if (!cited(quote)) throw new MissingGoal("无法核实尺寸目标的来源，未启动修改。");

@@ -332,6 +332,9 @@ function dimensions(terms: string[]) {
 export function verifyVisualGoal(plan: DebugPlan, prompt: string, layout?: LayoutGoal) {
   if (layout) {
     const { size, fit, preserveSize, baseline, viewport } = layout;
+    if (layout.live?.needsEntry && !plan.checks.some(c => c.required && c.role === "goal" &&
+        plan.steps.slice(0, c.after).some(step => ["click", "tap", "press", "fill"].includes(step.action))))
+      reject("请先进入实时选中的页面或弹窗，再对目标执行必检断言");
     if (preserveSize && (!baseline || baseline !== size)) reject("保留尺寸缺少一致的原始测量");
     if ((size || fit) && viewport !== plan.viewport) reject("必须在选定的 " + viewport + " 视口实测");
     const page = plan.checks.filter(c => c.assert === "layout" && c.target === "@page");

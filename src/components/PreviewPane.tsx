@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { readLog, type LogEntry } from "@/lib/preview-log";
 import { Icon } from "./StudioIcons";
+import LivePicker, { type PickerOptions } from "./LivePicker";
 import ProjectInsights, { type InsightOptions } from "./ProjectInsights";
 
-export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, progress, failure, retry, insights, onLoaded, candidate, sync }: {
+export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, progress, failure, retry, insights, onLoaded, candidate, sync, picker }: {
+  picker?: PickerOptions;
   onLoaded?: (version?: string) => void;
   candidate?: boolean;
   sync?: () => Promise<void>;
@@ -103,6 +105,7 @@ export default function PreviewPane({ url, report, onLog, onDiagnose, webLabel, 
           <button className={"tab" + (mobile ? " active" : "")} aria-pressed={mobile} onClick={() => setMobile(true)}><Icon name="phone" size={15}/>手机</button>
         </div>
         <span className="url" title={webLabel}>{webLabel || (candidate ? "只读预览" : url ? "预览数据与线上分开" : "")}</span>
+        {picker && ready && !problem && <LivePicker key={"picker:" + src + String(mobile)} options={picker} frame={ref} mobile={mobile}/>}
         {insights && <ProjectInsights key={src + String(mobile)} options={insights} frame={ref} ready={ready}/>}
         {problem ? (
           error && onDiagnose ? <button className="btn btn-sm badge-red" onClick={onDiagnose}>查看诊断</button> :

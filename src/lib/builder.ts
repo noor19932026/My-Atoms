@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { previewMap, previewMonitor, type PreviewMap } from "./preview-monitor";
+import { previewMap, pickerScript, previewMonitor, type PreviewMap } from "./preview-monitor";
 
 export interface BuildArtifact {
   web?: true;
@@ -108,6 +108,7 @@ export function renderPreviewHtml(opts: {
   token: string;
   readOnly?: boolean;
   diagnostics?: boolean;
+  picker?: boolean;
 }): string {
   const safeJs = opts.artifact.js.replace(/<\/script/gi, "<\\/script");
   const safeCss = opts.artifact.css.replace(/<\/style/gi, "<\\/style");
@@ -146,7 +147,7 @@ ${opts.readOnly ? "<style>.btn-primary,.record-table th:last-child,.record-table
   });
 `;
   const after = '</script>\n<script type="module">\n';
-  const monitor = opts.diagnostics ? previewMonitor(opts.artifact.previewMap, before, after) : "";
+  const monitor = opts.diagnostics ? previewMonitor(opts.artifact.previewMap, before, after, opts.picker) : opts.picker ? pickerScript() : "";
   return `${before}${monitor}${after}${safeJs}</script>
 </body>
 </html>`;

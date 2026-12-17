@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import type { BuildArtifact } from "../builder";
-import { previewMonitor } from "../preview-monitor";
+import { pickerScript, previewMonitor } from "../preview-monitor";
 
-type Page = { artifact: BuildArtifact; title: string; accent: string; diagnostics?: boolean };
+type Page = { artifact: BuildArtifact; title: string; accent: string; picker?:boolean; diagnostics?: boolean };
 
 // 不复用数据应用的引导脚本。生成代码无需项目标识、会话或运行时数据授权。
-export function webResponse({ artifact, title, accent, diagnostics }: Page, embeddable: boolean) {
+export function webResponse({ artifact, title, accent, diagnostics, picker }: Page, embeddable: boolean) {
   if (!artifact.web || !artifact.js) return new Response("Web 产物不可用", { status: 503 });
   const heading = title.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   const color = /^#[a-f0-9]{6}$/i.test(accent) ? accent : "#4a62ff";
@@ -19,7 +19,7 @@ export function webResponse({ artifact, title, accent, diagnostics }: Page, embe
     '</head><body><div id="root"></div>',
     "<script>",
   ].join("\n");
-  const monitor = diagnostics ? previewMonitor(artifact.previewMap, before, "try {\n") : "";
+  const monitor = diagnostics ? previewMonitor(artifact.previewMap, before, "try {\n", picker) : picker ? pickerScript() : "";
   // 浏览器先把 CRLF/CR 解析为 LF。监控代码来自函数源码，也要在计算哈希前统一换行。
   const script = [
     monitor + "try {",

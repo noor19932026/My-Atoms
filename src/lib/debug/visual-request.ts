@@ -15,6 +15,7 @@ export function layoutGuide(layout?: LayoutGoal) {
   if (!layout) return "";
   return [
     "目标以 task.layout 为准。不得根据截图或原话重复换算尺寸、追加禁滚动要求。保留原有必检行为。",
+    layout.live && "按实时 DOM 线索核实目标。若 needsEntry 为真，请先通过安全操作进入目标页面或弹窗再检查，不能用首屏同名元素代替，无法复现标为待验证。不要执行真实写入。",
     layout.selected==="截图选区" && "选框是定位线索，须先根据当前实现核实目标及基准尺寸。无法独立测量时标为待试用，不声称精确达标。",
     (layout.size || layout.fit) && "使用 " + layout.viewport + " 视口的 layout 实测，不用文字、源码或其他视口的数值代替。",
     layout.size && "对 " + (layoutTarget(layout) ?? layout.selected ?? "目标元素") +
@@ -26,7 +27,7 @@ export function layoutGuide(layout?: LayoutGoal) {
 
 // The marker is a historical envelope, not a classifier for current requests.
 export function visualRequest(prompt: string, layout?: LayoutGoal) {
-  const marker = /(?:^|\n)请结合以下(?:视觉|布局)检查建议调整界面，以我的要求为准。\r?\n(草稿 V\d+ (桌面|手机)首屏 [^\n]+)/.exec(prompt);
+  const marker = /(?:^|\n)请结合以下(?:视觉|布局)检查建议调整界面，以我的要求为准。\r?\n(草稿 V\d+ (桌面|手机)(?:首屏|实时预览) [^\n]+)/.exec(prompt);
   if (layout) return {
     request: marker ? prompt.slice(0, marker.index).trim() : prompt,
     scope: marker?.[1].trim(), ...layout,

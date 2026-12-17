@@ -124,8 +124,9 @@ async function responseBody(response: Response) {
   return result;
 }
 
-export default function VisualCheck({ projectUrl, versionId, version, original, disabled, close, insert, modify }: {
+export default function VisualCheck({ pickLive, projectUrl, versionId, version, original, disabled, close, insert, modify }: {
   projectUrl: string; versionId: string; version: number; original: string; disabled?: string;
+  pickLive?: (extra: string) => void;
   modify?: (text:string, attachment:VisualAttachment)=>void;
   close: () => void; insert: (text: string, attachment: VisualAttachment) => void;
 }) {
@@ -248,6 +249,8 @@ export default function VisualCheck({ projectUrl, versionId, version, original, 
           <button className="plain-btn" disabled={waiting || capturing} onClick={() => setReload(n => n + 1)}>
             <Icon name="refresh" size={15}/>重新截图</button>
         </div>
+        {pickLive && <button className="plain-btn" disabled={waiting} onClick={() => pickLive(prompt)}>
+          <Icon name="select" size={15}/>在当前预览中点选弹窗或页面元素</button>}
         <small>这里是隔离环境中的草稿首屏，截图 5 分钟内有效。临时操作和业务记录不会带入。</small>
         {shot ? <SelectionArea key={viewport + reload} shot={shot} selection={selection} disabled={waiting || expired}
           select={target => { setSelection(target); setResult(undefined); setError(""); }}/> :

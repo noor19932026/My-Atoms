@@ -1,6 +1,5 @@
 import ts from "typescript";
 import type { WebContent } from "../web/types";
-import type { PreviewElement } from "./debug";
 
 function hash(s:string) {
   let value=2166136261;
@@ -42,7 +41,7 @@ export function sourceHints(web?:WebContent) {
       }
     }
   }
-  return ({paintKeys=[],...e}:PreviewElement)=>{
+  return <T extends { tag:string; paintKeys?:string[] }>({paintKeys=[],...e}:T)=>{
     const candidates=nodes.get(e.tag)??[];
     const matches=candidates.filter(n=>n.keys.length && n.keys.every(k=>paintKeys.includes(k)));
     const source=matches.length===1?matches[0]:candidates.length===1 && !candidates[0].keys.length?candidates[0]:undefined;

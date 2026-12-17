@@ -1,3 +1,5 @@
+import type { LiveSelection } from "../live-selection";
+import type { sourceHints } from "../qa/source-hints";
 import { ancestors, regionTargets } from "../visual-target";
 import { z } from "zod";
 import { clean } from "../context/policy";
@@ -37,6 +39,7 @@ export type VisualInput = {
 };
 type Binding = Scope & {
   versionId: string; versionNumber: number; viewport: VisualContext["viewport"];
+  live?: { path: string; needsEntry: boolean };
   guidance?: string; screen: Size; selected: VisualSelection; source: VisualReport["source"];
 };
 type VisualRecord = Binding & {
@@ -112,7 +115,7 @@ function describe(binding: Binding) {
   const label = selected.kind === "page" ? "整个首屏" : selected.label + " · " + dimensions(selected.size) +
     "，左上角 (" + Math.round(selected.x) + ", " + Math.round(selected.y) + ")";
   return "草稿 V" + versionNumber + (viewport === "desktop" ? " 桌面" : " 手机") +
-    "首屏 " + dimensions(screen) + " · " + label;
+    (binding.live ? "实时预览 " : "首屏 ") + dimensions(screen) + " · " + label;
 }
 
 // Parse only the historical VisualCheck envelope and its fixed measurement fields.
@@ -173,6 +176,41 @@ export function resolveVisualInput(scope: Scope, prompt: string, visualContext?:
   };
   bound.set(result, info);
   return result;
+}
+
+export function issueLiveContext(scope: Scope, data: LiveSelection, lookup: ReturnType<typeof sourceHints>) {
+  const version = draft(scope);
+  if (version.versionId !== data.versionId) throw stale();
+  const { nodes, trail, width, height, viewport } = data;
+  const el = nodes[nodes.length - 1];
+  if (!el.width || !el.height || el.x >= width || el.y >= height || el.x + el.width <= 0 || el.y + el.height <= 0)
+    throw new VisualError(400, "目标已不可见，请重新点选。");
+  const dialog = nodes.some(n => n.dialog);
+  const selected: VisualSelection = {
+    kind: "element", tag: el.tag, label: (dialog && !el.dialog ? "弹窗内的" : "") + (labels.get(el.tag) ?? el.tag),
+    x: el.x, y: el.y, size: { width: el.width, height: el.height },
+  };
+  function location(n: typeof el) {
+    const match = lookup({ tag: n.tag, paintKeys: n.keys });
+    return n.tag + ":nth-child(" + n.order + ")" + (n.dialog ? "[弹窗]" : "") +
+      (match.sourceLine ? " App.tsx:" + match.sourceLine : "") +
+      (match.cssLines ? " styles.css:" + match.cssLines.join(",") : "");
+  }
+  const path = "实时 DOM 层级（末项选中，行号仅为候选，请核对源码）：" + nodes.map(location).join(" > ") +
+    "，字号 " + el.font + "px。" + (trail.length ? "近期点击线索（不一定全是入口）：" + trail.map(location).join(" → ") : "");
+  const ref = uid("vis_");
+  const captureId = uid("live_");
+  const ttl = 300000;
+  const record: VisualRecord = { pid: scope.pid, owner: scope.owner, ...version, ref, captureId,
+    viewport, selected, screen: { width, height }, source: "layout", suggestions: [],
+    guidance: path, live: { path, needsEntry: dialog || trail.length > 0 }, expires: Date.now() + ttl };
+  selections.set(scope.pid, record);
+  setTimeout(() => revokeVisualCapture(scope.pid, captureId), ttl).unref();
+  return { scope: describe(record), context: { ref, versionId: version.versionId, viewport, adoption: "reference" } };
+}
+
+export function liveTarget(input: VisualInput) {
+  return bound.get(input)?.live;
 }
 
 export function selectionTarget(input: VisualInput) {

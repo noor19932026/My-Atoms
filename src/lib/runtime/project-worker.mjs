@@ -27,7 +27,7 @@ process.on("message", async msg => {
       process.send({ seq: msg.seq, version: instance.version, ready: true });
     } else if (instance && msg.action === "page" && msg.version === instance.version && msg.pid === instance.pid) {
       const { artifact, title, accent } = instance;
-      const page = { artifact, title, accent, diagnostics: !!msg.diagnostics };
+      const page = { artifact, title, accent, picker:true, diagnostics: !!msg.diagnostics };
       if (artifact.web) {
         const response = webResponse(page, true);
         process.send({ seq:msg.seq, version:instance.version, html:await response.text(), headers:Object.fromEntries(response.headers) });

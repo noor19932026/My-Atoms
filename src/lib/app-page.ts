@@ -14,7 +14,7 @@ export function applicationPage(project: Project, subject: string, env: Environm
   if (!version || !artifact) return new Response("版本产物不可用", { status: 503 });
   const diagnostics = preview && features().diagnostics;
   if (artifact.web) {
-    const page = { title: version.spec.appName, accent: version.spec.accent, diagnostics };
+    const page = { title: version.spec.appName, accent: version.spec.accent, diagnostics, picker:preview };
     if (diagnostics && !artifact.previewMap) {
       return import("./web/build").then(({ legacyPreview }) => legacyPreview(version.files, artifact))
         .catch(() => artifact).then(result => webResponse({ ...page, artifact: result }, true));
@@ -24,7 +24,7 @@ export function applicationPage(project: Project, subject: string, env: Environm
   if (version.spec.web) return new Response("Web 产物不匹配", { status: 503 });
 
   const html = renderPreviewHtml({
-    artifact, projectId: project.id, title: version.spec.appName, accent: version.spec.accent, diagnostics,
+    artifact, projectId: project.id, title: version.spec.appName, accent: version.spec.accent, diagnostics, picker:preview,
     token: issueGrant(project.id, subject, env, binding),
   });
   return serveApp(html, preview);

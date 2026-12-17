@@ -109,7 +109,7 @@ export async function iterationIntent(owner: string, project: Pick<Project, "id"
     '当前应用有问题且用户说出了正确的布局、数量或行为，即使省略“请修改”，仍用 repair 生成待确认的修复候选。将原话中的故障写入 symptom，目标引用正确结果。例：“现在的列表不对，每页是十条的”是 repair。明确问为什么、是否正确、只分析或不要修改时才按问答处理。即使同时给出外观尺寸或新增要求也如此。没有现存偏差的外观偏好、新功能、预防性错误提示和调整待确认候选用 change。问上一次为何失败不授权修复。局部否定不否定其余修改。',
     '仅 change/repair 附 task={"goals":["逐项用户原话片段"],"preserve":["要求保留的原话"],"presentation":false}。纯外观为 true，功能或混合为 false。若仍要拆分多项互相依赖的目标或核对范围，给 task 增加 consultProduct=true 请求产品角色协助；清晰的单一目标不用重复整理。追问同一故障时 followup=true，已知序号填 issueNumber。不要输出其他建议或代码。',
     '先区分任务本身与应用本身。询问上次开发、调试有没有成功、卡在哪里、为何失败，必须查执行记录，输出 {"route":"question","lookup":"task.result"}。lastTask 表示最近任务状态；即使历史里有具体故障，追问处理结果也不要重新分析程序。只有用户明确要求解释应用行为的原因才查 app。',
-    hint?.visual?.selection ? '有选区。变更时必须另给顶层 measurement={"operation":"scale|size|keep|none","width":2,"height":2,"quote":"尺寸原文片段","fit":false,"fitQuote":"整页约束的原话"}。相对缩放 scale 填宽高倍率，绝对尺寸 size 填 CSS 像素，不调整的一轴保留。要求保持原尺寸用 keep，无尺寸目标用 none。fit 只表示明确要求整页适配或不滚动。没有整页要求省略 fitQuote。' :
+    hint?.visual?.selection ? '有选区。selection 中的测量仅用于定位。变更时必须另给顶层 measurement。无明确宽高要求（例如改颜色、改文字、保留交互）返回 {"operation":"none","fit":false}。仅当 prompt 明确要求调整或保持元素宽高时，operation 选 scale（width 和 height 填倍率）、size（填 CSS 像素）或 keep（明确要求保持尺寸），quote 必须逐字摘录 prompt 中的尺寸要求，不得从 selection 摘录或自行补充。仅明确要求整页适配或不滚动时设 fit=true 并在 fitQuote 逐字摘录该要求。' :
       '仅明确要求整页无滚动或首屏容纳时额外返回顶层 measurement={"operation":"none","quote":"原话","fit":true}。普通长页面不要附加限制。',
   ].filter(Boolean).join("\n"), { prompt: clean(prompt), ...state, ...(issues.length && { issues }),
     selection: hint?.visual?.summary, mode: hint?.mode, active: hint?.active });

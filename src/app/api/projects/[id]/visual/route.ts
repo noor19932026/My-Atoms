@@ -2,7 +2,9 @@ import { accessProjectScope, missing } from "@/lib/session";
 import { digest, getArtifact, getVersion, ownedProject, reserveRequest, uid } from "@/lib/store";
 import { capturePreview, type CapturedPreview } from "@/lib/qa/debug";
 import { analyzeVisual, authorizeVisualImages, selectionOf, visualRequest, VisualError } from "@/lib/visual";
-import { issueVisualContext, revokeVisualCapture } from "@/lib/agents/visual";
+import { liveSelection } from "@/lib/live-selection";
+import { sourceHints } from "@/lib/qa/source-hints";
+import { issueLiveContext, issueVisualContext, revokeVisualCapture } from "@/lib/agents/visual";
 import { projectTurn } from "@/lib/usage";
 import { visionStatus } from "@/lib/llm";
 
@@ -81,7 +83,16 @@ async function inspect(req: Request, ctx: Context) {
   if (busy.has(id) || busy.size >= 2) return response({ error: "视觉分析繁忙，请稍后再试。" }, 429);
   busy.add(id);
   try {
-    const parsed = visualRequest.safeParse(await body(req));
+    const input = await body(req);
+    if (input?.kind === "live") {
+      const live = liveSelection.safeParse(input);
+      if (!live.success) return response({ error: "请在当前预览中重新点选元素。" }, 400);
+      if (live.data.versionId !== scope.project.draftVersionId) return stale();
+      const version = getVersion(id, live.data.versionId);
+      if (!version) return stale();
+      return response(issueLiveContext({ pid: id, owner: scope.owner }, live.data, sourceHints(version.spec.web)));
+    }
+    const parsed = visualRequest.safeParse(input);
     if (!parsed.success) return response({ error: "请重新选择截图和区域。" }, 400);
     const data = parsed.data;
     const shot = shots.get(data.captureId);

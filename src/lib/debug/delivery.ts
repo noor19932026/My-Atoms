@@ -44,7 +44,7 @@ export async function checkDelivery(input: Delivery, reserve: () => boolean,
   const { spec, artifact, files, prompt, task, signal } = input;
   const layout = layoutGoal(task);
   const visual = visualRequest(clean(prompt), layout);
-  const mandatory = !!(visual?.size || layout?.fit || layout?.preserveSize);
+  const mandatory = !!(layout?.live?.needsEntry || visual?.size || layout?.fit || layout?.preserveSize);
   const checks: Summary[] = [];
   let correctedFrom: string | undefined;
   function record(rows: Observation[], plan?: DebugPlan) {

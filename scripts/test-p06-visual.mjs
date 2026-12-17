@@ -11,8 +11,8 @@ const hooks = registerHooks({ resolve(name, ctx, next) {
     name += name.endsWith("/modules") ? "/index.ts" : ".ts";
   return next(name, ctx);
 } });
-const [visual, adapter, { firstTurn }, { visualRequest }] = await Promise.all([
-  "visual", "agents/visual", "agents/contracts", "debug/visual-request",
+const [visual, adapter, { firstTurn }, { visualRequest }, { freezeGoals }, { sourceHints }, { verifyVisualGoal }] = await Promise.all([
+  "visual", "agents/visual", "agents/contracts", "debug/visual-request", "agents/goals", "qa/source-hints", "debug/plan",
 ].map(file => import("../src/lib/" + file + ".ts")));
 hooks.deregister();
 
@@ -58,7 +58,27 @@ try {
   const advice = { ...prior, suggestions: ["统一三个按钮的颜色。", "密钥=private_token"] };
   const issue = (request = query, ttl = 300000) =>
     adapter.issueVisualContext(scope, page, request, advice, Date.now() + ttl);
+  const node = { tag: "canvas", order: 1, width: 216, height: 216, x: 10, y: 20, font: 16, keys: [], dialog: false };
+  const live = adapter.issueLiveContext(scope, { versionId, viewport: "desktop", width: 700, height: 400,
+    nodes: [{ ...node, tag: "section", dialog: true }, node], trail: [{ ...node, tag: "button" }] }, sourceHints(site.spec.web));
+  const selected = adapter.resolveVisualInput(scope, prompt, live.context);
+  assert.match(selected.summary, /实时预览.*弹窗内的画布/);
+  assert.doesNotMatch(JSON.stringify(selected), /nth-child|App.tsx|vis_/);
+  const enriched = adapter.visualChangePrompt(selected);
+  assert.match(enriched, /canvas:nth-child\(1\) App.tsx:1/);
+  const { layout } = freezeGoals(prompt, undefined, selected,
+    {operation:"scale", width:2, height:2, quote:prompt, fit:false}, false);
+  assert.equal(layout.size,"432x432");
+  assert.equal(layout.live.needsEntry,true);
+  assert.equal(visualRequest(enriched,layout).request,prompt);
+  const plan = { viewport:"desktop", steps:[{action:"wait"}], checks:[
+    { required:true, role:"goal", after:1, assert:"layout", target:"@canvas", expected:"size=432x432" }] };
+  assert.throws(()=>verifyVisualGoal(plan,enriched,layout), /进入实时/);
+  plan.steps[0].action="click";
+  verifyVisualGoal(plan,enriched,layout);
   const token = issue();
+  reject(() => adapter.visualChangePrompt(selected));
+  console.log("PASS 实时节点仅在决策后带入源码线索，交互验收不能只等待首屏，重选撤销旧引用");
   const resolve = (context, text = prompt, actor = scope) => adapter.resolveVisualInput(actor, text, context);
   const materialize = adapter.visualChangePrompt;
   assert.deepEqual(Object.keys(token).sort(), ["adoption", "ref", "versionId", "viewport"]);

@@ -82,7 +82,7 @@ export type DebugJob = {
     rejectedDigest?: string;
     presentation?: boolean; goals: string[]; preserve: string[];
     grounded?: boolean; criteria?: { quote:string; type:"goal"|"preserve" }[];
-    layout?: { viewport: "desktop" | "mobile"; selected?: string; target?: string; size?: string;
+    layout?: { live?: { path: string; needsEntry: boolean }; viewport: "desktop" | "mobile"; selected?: string; target?: string; size?: string;
       fit?: boolean; preserveSize?: boolean; baseline?: string; allowOverflowX?: boolean };
   };
   issueId: string;

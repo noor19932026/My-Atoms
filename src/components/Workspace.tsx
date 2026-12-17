@@ -127,6 +127,7 @@ export default function Workspace(props: {
   const [projectMenu, setProjectMenu] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [activity, setActivity] = useState(false);
+  const [pickLive, setPickLive] = useState(false);
   const [visual, setVisual] = useState<string>();
   const [otherProjects, setOtherProjects] = useState<Project[]>([]);
   const [toast, setToast] = useState("");
@@ -262,6 +263,7 @@ export default function Workspace(props: {
   }
   const askingDiagnosis = !!debug.job?.diagnosis && debug.job.baseVersionId === project.draftVersionId &&
     draft.message === diagnosisQuestion && debugMode === "auto" && !manual;
+  const canPick = !locked && !proposal && !manual && !questions.length && reference?.kind !== "history";
   const canSend = !uploads.pending && !(uploads.payload && debugMode !== "auto") &&
     (props.modelEnabled || askingDiagnosis) && !locked && !!draft.message && draft.message.length <= 4000 &&
     !(debugMode !== "auto" && proposal) && !referenceChanged;
@@ -1015,6 +1017,17 @@ export default function Workspace(props: {
           <div className="preview-slot" hidden={tab !== "preview"}>
             <PreviewPane key={project.draftVersionId + ":" + reload} url={preview} webLabel={webLabel} onLoaded={setLoadedVersion}
               sync={refresh}
+              picker={canPick && tab === "preview" && project.draftVersionId ? {
+                versionId: project.draftVersionId, projectUrl, start: pickLive, consume: () => setPickLive(false),
+                attach: attachment => {
+                  setFocus(false);
+                  setIssueId(undefined);
+                  setMessageError(undefined);
+                  setReference({ kind: "visual", attachment });
+                  if (window.matchMedia("(max-width: 820px)").matches) setReading(true);
+                  inputRef.current?.focus();
+                },
+              } : undefined}
               insights={!viewer && project.draftVersionId && tab === "preview" ? {
                 url: projectUrl, version: project.draftVersionId, number: versionNumber(project.draftVersionId),
                 enabled: capabilities.diagnostics, blocked: !props.modelEnabled || locked || !!proposal || !!questions.length || discussing,
@@ -1054,6 +1067,13 @@ export default function Workspace(props: {
         </section>
       </main>
       {visual && visual === project.draftVersionId && <VisualCheck key={visual} projectUrl={projectUrl}
+        pickLive={canPick ? extra => {
+          if (extra.trim()) setInput([input, extra].filter(Boolean).join("\n"));
+          setVisual(undefined);
+          setTab("preview");
+          setReading(false);
+          setPickLive(true);
+        } : undefined}
         versionId={visual} version={versionNumber(visual)} original={input}
         disabled={!props.modelEnabled ? "开发模型未配置。可以查看和复制检查结果。" :
           locked ? "请等待当前任务结束。" : proposal || questions.length ? "请先处理待确认方案或问题。" :

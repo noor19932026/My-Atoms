@@ -31,6 +31,100 @@ export function previewMap(outputs: OutputFile[] = []): PreviewMap | undefined {
   } catch { return; } // 诊断元数据不可用时保留可执行的产物。
 }
 
+// Injected before user code in editable draft previews only. Keep this function self-contained.
+function livePicker() {
+  if (parent === window) return;
+  const tags = new Set(("main section article header footer nav aside div form label h1 h2 h3 h4 h5 h6 " +
+    "p span button a input textarea select canvas img output ul ol li table tr td th svg dialog").split(" "));
+  const hash = (s:string) => {
+    let n=2166136261;
+    for(let i=0;i<s.length;i++) n=Math.imul(n^s.charCodeAt(i),16777619);
+    return "e"+(n>>>0).toString(16).padStart(8,"0");
+  };
+  const excluded='script,style,template,input[type=password],input[type=file],[data-private],[data-sensitive],[data-mask]';
+  function describe(el:Element) {
+    const r=el.getBoundingClientRect();
+    const tag=tags.has(el.localName)?el.localName:"other";
+    const keys=[el.localName,...Array.from(el.classList).slice(0,20).map(c=>"."+c)];
+    if (el.id) keys.push("#"+el.id);
+    return {tag,keys:keys.filter(k=>k.length<=120).map(hash),width:Math.round(r.width),height:Math.round(r.height),
+      x:Math.round(r.x),y:Math.round(r.y),font:Math.round(parseFloat(getComputedStyle(el).fontSize)||0),
+      dialog:el.matches("dialog,[role=dialog],[aria-modal=true]"),
+      order:Array.from(el.parentElement?.children??[]).indexOf(el)+1};
+  }
+  let token="", chosen:Element[]=[];
+  const trail:ReturnType<typeof describe>[]=[];
+  let marked:HTMLElement|SVGElement|undefined;
+  let prior:string[][]=[];
+  function highlight(el?:Element) {
+    if (el===marked) return;
+    if (marked) for(const [key,value,priority] of prior) marked.style.setProperty(key,value,priority);
+    marked=el instanceof HTMLElement || el instanceof SVGElement ? el : undefined;
+    if (!marked) return;
+    const style=marked.style;
+    prior=["outline","outline-offset"].map(k=>[k,style.getPropertyValue(k),style.getPropertyPriority(k)]);
+    style.setProperty("outline","3px solid #5364ff","important");
+    style.setProperty("outline-offset","-3px","important");
+  }
+  function send(type:string, extra={}) { parent.postMessage({type:"atoms:live:"+type,token,...extra},"*"); }
+  function clearSelection() { highlight(); chosen=[]; }
+  function stop() { clearSelection(); token=""; }
+  function lost() { clearSelection(); send("lost"); }
+  window.addEventListener("message",e=>{
+    const d=e.data;
+    if (e.source!==parent || d?.type!=="atoms:live" || !/^[a-zA-Z0-9_-]{12,80}$/.test(d.token)) return;
+    if (d.action==="start") { stop();token=d.token;send("ready"); }
+    else if (token && token===d.token) {
+      if (d.action==="end") stop();
+      else if (d.action==="focus" && Number.isInteger(d.index)) highlight(chosen[d.index]);
+      else if (d.action==="read" && Number.isInteger(d.index)) {
+        const el=chosen[d.index];
+        if (!el?.isConnected || !el.getClientRects().length || el.closest(excluded)) { lost(); return; }
+        const nodes=chosen.slice(0,d.index+1);
+        if (nodes.some((n,i)=>i && n.parentElement!==nodes[i-1])) { lost(); return; }
+        send("read",{nodes:nodes.map(describe),trail,width:innerWidth,height:innerHeight});
+      }
+    }
+  });
+  const target=(e:Event)=>{
+    const n=e.composedPath()[0];
+    if (!(n instanceof Element) || n.closest(excluded) || n===document.body || n===document.documentElement) return;
+    return n.closest("svg") ?? n;
+  };
+  window.addEventListener("keydown",e=>{
+    if (token && e.key==="Escape") { e.stopImmediatePropagation();e.preventDefault();send("exit");stop(); }
+  },true);
+  for(const type of ["pointermove","pointerdown","pointerup","mousedown","mouseup","click","dblclick","submit","contextmenu","touchstart","touchend"]) {
+    window.addEventListener(type,e=>{
+      if (!e.isTrusted) return;
+      if (!token && type!=="click") return;
+      const el=target(e);
+      if (!token) {
+        if (type==="click" && el) {
+          const button=el.closest("button,a,[role=button],[role=tab],summary");
+          if (button && !button.closest(excluded)) { trail.push(describe(button));if(trail.length>4) trail.shift(); }
+        }
+        return;
+      }
+      e.stopImmediatePropagation();
+      if (type==="pointermove") { if (!chosen.length) highlight(el); return; }
+      if (type!=="touchstart" && type!=="touchend") e.preventDefault();
+      if (type!=="click") return;
+      if (!el) { lost(); return; }
+      const path:Element[]=[];
+      for(let p:Element|null=el;p && p!==document.body && p!==document.documentElement && path.length<16;p=p.parentElement)
+        path.unshift(p);
+      chosen=path;
+      const outer=el.closest("button,a,label");
+      const index=outer && path.includes(outer)?path.indexOf(outer):path.length-1;
+      highlight(path[index]);
+      send("selected",{nodes:path.map(describe),index});
+    },{capture:true,passive:false});
+  }
+}
+
+export const pickerScript = () => "(" + livePicker.toString() + ")();\n";
+
 // 仅用于已授权的当前草稿。函数会原样内联到沙箱，不捕获服务端的闭包或数据。
 function monitor(map: PreviewMap | null, offset: number, clean: typeof redactLog) {
   if (parent === window) return;
@@ -130,8 +224,8 @@ function monitor(map: PreviewMap | null, offset: number, clean: typeof redactLog
 }
 
 // 内联脚本的位置相对整页。计算时包含样式和引导脚本的实际行数，产物须另起一行。
-export function previewMonitor(map: PreviewMap | undefined, before: string, after: string) {
-  const start = "(" + monitor.toString() + ")(" + JSON.stringify(map ?? null).replaceAll("<", "\\u003c") + ",";
+export function previewMonitor(map: PreviewMap | undefined, before: string, after: string, picker = false) {
+  const start = (picker ? pickerScript() : "") + "(" + monitor.toString() + ")(" + JSON.stringify(map ?? null).replaceAll("<", "\\u003c") + ",";
   const end = "," + redactLog.toString() + ");";
   const offset = (before + start + end + after).split(/\r\n?|\n/).length - 1;
   return start + offset + end;
